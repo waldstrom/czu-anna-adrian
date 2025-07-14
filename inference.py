@@ -33,7 +33,7 @@ X_infer, _, timestamps = extract_features(df_processed, cfg['model']['feature_wi
 feature_path = os.path.join(os.path.dirname(cfg['inference']['weights_path']), 'feature_names.npy')
 if os.path.exists(feature_path):
     feature_order = np.load(feature_path, allow_pickle=True)
-    X_infer = X_infer[feature_order]
+    X_infer = X_infer.reindex(columns=feature_order, fill_value=0)
 
 print("Loading trained model from disk…")
 model = XGBClassifier()
