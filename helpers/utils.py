@@ -1,48 +1,144 @@
-# helpers/utils.py
-
 import os
 from datetime import datetime
+from typing import Dict, List, Tuple
 
-def create_experiment_folder(base_dir):
+import numpy as np
+import pandas as pd
+from scipy.signal import savgol_filter
+
+
+def create_experiment_folder(base_dir: str) -> str:
+    """Create an experiment folder with timestamped subdirectories."""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     exp_path = os.path.join(base_dir, f"experiment_{timestamp}")
-    os.makedirs(exp_path, exist_ok=True)
     for sub in ["logs", "models", "metrics", "plots"]:
         os.makedirs(os.path.join(exp_path, sub), exist_ok=True)
     return exp_path
 
 
-from scipy.signal import savgol_filter
+# ---------------------------------------------------------------------------
+# Data Processing Helpers
+# ---------------------------------------------------------------------------
 
-def smooth_signal(df, columns, window_size, poly_order):
-    df_smoothed = df.copy()
+def load_sensor_data(path: str, date_format: str = None) -> pd.DataFrame:
+    """Load sensor CSV and construct a ``timestamp`` column."""
+    df = pd.read_csv(path, low_memory=False)
+    df.columns = df.columns.str.strip()
+
+    if {"Date", "Time hh:mm:ss"}.issubset(df.columns):
+        fmt = f"{date_format} %H:%M:%S" if date_format else None
+        df["timestamp"] = pd.to_datetime(
+            df["Date"].astype(str) + " " + df["Time hh:mm:ss"].astype(str),
+            format=fmt,
+            errors="coerce",
+        )
+    elif "timestamp" in df.columns:
+        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
+    else:
+        raise ValueError("CSV must contain timestamp information")
+
+    df.dropna(subset=["timestamp"], inplace=True)
+
+    if "Category" in df.columns:
+        df["behavior"] = df["Category"].astype(str).str.strip()
+
+    return df
+
+
+def smooth_signal(df: pd.DataFrame, columns: List[str], window_size: int, poly_order: int) -> pd.DataFrame:
+    """Apply Savitzky-Golay smoothing to specified columns."""
+    result = df.copy()
     for col in columns:
-        df_smoothed[f'smoothed_{col}'] = savgol_filter(df[col], window_size, poly_order)
-    return df_smoothed
+        if col not in result:
+            continue
+        series = pd.to_numeric(result[col], errors="coerce").fillna(0)
+        w = window_size + 1 if window_size % 2 == 0 else window_size
+        if len(series) >= w:
+            result[f"smoothed_{col}"] = savgol_filter(series.to_numpy(), w, poly_order)
+        else:
+            result[f"smoothed_{col}"] = series
+    return result
 
-def downsample_to_1hz_median(df):
-    df['second'] = df['timestamp'].dt.floor('S')
-    return df.groupby('second').median().reset_index().rename(columns={'second':'timestamp'})
 
-def extract_features(df, window_size):
-    features, behaviors, timestamps = [], [], []
-    for i in range(0, len(df)-window_size+1, window_size):
-        window = df.iloc[i:i+window_size]
-        features.append(window.mean().to_dict())
-        behaviors.append(window['Category'].mode()[0])
-        timestamps.append(window['timestamp'].iloc[0])
-    return pd.DataFrame(features), behaviors, timestamps
+def downsample_to_1hz_median(df: pd.DataFrame) -> pd.DataFrame:
+    """Downsample dataframe to 1 Hz using the median for numeric columns."""
+    if "timestamp" not in df.columns:
+        raise ValueError("timestamp column required for downsampling")
 
-def oversample_minority(X, y):
-    df = X.copy(); df['y'] = y
-    max_size = df['y'].value_counts().max()
-    return pd.concat([grp.sample(max_size, replace=True) for _, grp in df.groupby('y')]).drop(columns='y'), df['y']
+    res = df.copy()
+    res["second"] = res["timestamp"].dt.floor("s")
 
-def enforce_min_duration(df, min_duration):
-    df['group'] = (df.predicted_behavior != df.predicted_behavior.shift()).cumsum()
-    corrected = df.copy()
-    for grp, data in df.groupby('group'):
-        behav = data.predicted_behavior.iloc[0]
-        if len(data) < min_duration.get(behav, 1):
-            corrected.loc[data.index, 'predicted_behavior'] = corrected.predicted_behavior.iloc[max(0, data.index[0]-1)]
-    return corrected.drop('group', axis=1)
+    numeric_cols = res.select_dtypes(include=np.number).columns
+    non_numeric = res.select_dtypes(exclude=np.number).columns.difference(["timestamp", "second"])
+
+    agg: Dict[str, str] = {c: "median" for c in numeric_cols}
+    agg.update({c: "first" for c in non_numeric})
+    if "behavior" in res.columns:
+        agg["behavior"] = lambda x: x.mode()[0] if not x.mode().empty else x.iloc[0]
+
+    resampled = res.groupby("second", as_index=False).agg(agg)
+    return resampled.rename(columns={"second": "timestamp"})
+
+
+def extract_features(df: pd.DataFrame, window_size: int) -> Tuple[pd.DataFrame, List[str], List[pd.Timestamp]]:
+    """Extract statistical features from smoothed sensor data."""
+    acc_cols = ["smoothed_Acc_x sm", "smoothed_Acc_y sm", "smoothed_Acc_z sm"]
+    mag_cols = ["smoothed_Mag_x", "smoothed_Mag_y", "smoothed_Mag_z"]
+    vedba_col = "smoothed_VeDBA"
+    required = acc_cols + mag_cols + [vedba_col]
+
+    for c in required:
+        if c not in df.columns:
+            raise ValueError(f"Missing column {c} for feature extraction")
+
+    feats, behaviors, ts = [], [], []
+    for i in range(0, len(df) - window_size + 1, window_size):
+        window = df.iloc[i : i + window_size]
+        feature: Dict[str, float] = {}
+        for col in required:
+            feature[f"mean_{col}"] = window[col].mean()
+            feature[f"std_{col}"] = window[col].std()
+            feature[f"min_{col}"] = window[col].min()
+            feature[f"max_{col}"] = window[col].max()
+        feats.append(feature)
+        if "behavior" in df.columns:
+            behaviors.append(window["behavior"].iloc[-1])
+        ts.append(window["timestamp"].iloc[0])
+
+    features_df = pd.DataFrame(feats).fillna(0)
+    return features_df, behaviors, ts
+
+
+def oversample_minority(X: pd.DataFrame, y: np.ndarray) -> Tuple[pd.DataFrame, np.ndarray]:
+    """Randomly oversample minority classes."""
+    df = X.copy()
+    df["label"] = y
+    class_counts = df["label"].value_counts()
+    max_size = class_counts.max()
+    parts = [df]
+    for cls, count in class_counts.items():
+        if count < max_size:
+            parts.append(df[df["label"] == cls].sample(max_size - count, replace=True, random_state=42))
+    out = pd.concat(parts)
+    return out.drop(columns="label"), out["label"].to_numpy()
+
+
+def enforce_min_duration(df: pd.DataFrame, min_dur: Dict[str, int]) -> pd.DataFrame:
+    """Replace short predicted behavior segments with the preceding behavior."""
+    if df.empty:
+        return df
+
+    df = df.copy()
+    df["group"] = (df.predicted_behavior != df.predicted_behavior.shift()).cumsum()
+    corrected = []
+    prev_behavior = None
+    for _, grp in df.groupby("group"):
+        behav = grp.predicted_behavior.iloc[0]
+        required = min_dur.get(str(behav), 1)
+        if len(grp) < required and prev_behavior is not None:
+            corrected.extend([prev_behavior] * len(grp))
+        else:
+            corrected.extend([behav] * len(grp))
+            prev_behavior = behav
+    df["predicted_behavior"] = corrected
+    return df.drop(columns="group")

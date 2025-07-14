@@ -89,11 +89,14 @@ Outputs organized in:
 experiments/experiment_<timestamp>/
 ├── logs/training_log.txt
 ├── models/xgb_model.json
+├── models/classes.npy
 ├── metrics/confusion_matrix.csv
 └── plots/
 ```
 
 After training, **update `weights_path`** in `config.yaml`.
+The corresponding `classes.npy` file in the same folder is used
+automatically during inference.
 
 ---
 
