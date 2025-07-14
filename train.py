@@ -92,8 +92,19 @@ def main() -> None:
     X_train, X_test, y_train, y_test = train_test_split(
         X, y_encoded, stratify=y_encoded, test_size=0.35, random_state=42
     )
+    overs_cfg = cfg.get("model", {}).get("oversampling", {})
+    os_enabled = overs_cfg.get("enabled", True)
+    os_mode = overs_cfg.get("mode", "strict")
+    os_ratio = overs_cfg.get("moderate_ratio", 1.0)
+
     log("Balancing classes so rare behaviors are learned just as well…")
-    X_train_bal, y_train_bal = oversample_minority(X_train, y_train)
+    X_train_bal, y_train_bal = oversample_minority(
+        X_train,
+        y_train,
+        enabled=os_enabled,
+        strategy=os_mode,
+        ratio=os_ratio,
+    )
 
     log("Class distribution after oversampling (encoded):")
     log(pd.Series(y_train_bal, name="label").value_counts())

@@ -113,16 +113,51 @@ def extract_features(df: pd.DataFrame, window_size: int) -> Tuple[pd.DataFrame, 
     return features_df, behaviors, ts
 
 
-def oversample_minority(X: pd.DataFrame, y: np.ndarray) -> Tuple[pd.DataFrame, np.ndarray]:
-    """Randomly oversample minority classes."""
+def oversample_minority(
+    X: pd.DataFrame,
+    y: np.ndarray,
+    *,
+    enabled: bool = True,
+    strategy: str = "strict",
+    ratio: float = 1.0,
+) -> Tuple[pd.DataFrame, np.ndarray]:
+    """Oversample minority classes with configurable strictness.
+
+    Parameters
+    ----------
+    X, y : training data and labels
+    enabled : whether oversampling should be performed. If ``False`` the input
+        is returned unchanged.
+    strategy : ``"strict"`` to equalise all class counts to the majority count
+        or ``"moderate"`` to oversample up to ``ratio`` of the majority size.
+    ratio : fraction of the majority class size to target when ``strategy`` is
+        ``"moderate"``. Ignored for ``"strict"``.
+    """
+
+    if not enabled:
+        return X, y
+
     df = X.copy()
     df["label"] = y
     class_counts = df["label"].value_counts()
     max_size = class_counts.max()
+
+    if strategy not in {"strict", "moderate"}:
+        raise ValueError("strategy must be 'strict' or 'moderate'")
+
+    target_size = max_size if strategy == "strict" else int(max_size * ratio)
+    target_size = max(target_size, 1)
+
     parts = [df]
     for cls, count in class_counts.items():
-        if count < max_size:
-            parts.append(df[df["label"] == cls].sample(max_size - count, replace=True, random_state=42))
+        desired = max_size if strategy == "strict" else min(target_size, max_size)
+        if count < desired:
+            parts.append(
+                df[df["label"] == cls].sample(
+                    desired - count, replace=True, random_state=42
+                )
+            )
+
     out = pd.concat(parts)
     return out.drop(columns="label"), out["label"].to_numpy()
 

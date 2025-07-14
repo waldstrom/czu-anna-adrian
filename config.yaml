@@ -11,6 +11,10 @@ model:
   smoothing_window: 5
   smoothing_polyorder: 2
   feature_window: 4
+  oversampling:
+    enabled: true
+    mode: strict  # 'strict' or 'moderate'
+    moderate_ratio: 0.5
   xgboost_params:
     n_estimators: 200
     learning_rate: 0.1
