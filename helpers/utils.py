@@ -201,3 +201,46 @@ def enforce_min_duration(df: pd.DataFrame, min_dur: Dict[str, int]) -> pd.DataFr
             prev_behavior = behav
     df["predicted_behavior"] = corrected
     return df.drop(columns="group")
+
+
+def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
+    """Save prediction dataframe to the ethogram CSV format used by collar software."""
+
+    header = [
+        "type;code;red (0-255);green (0-255);blue (0-255);",
+        "Vigilance;1;255;0;0;",
+        "Walking;2;0;255;0;",
+        "Running;3;0;0;255;",
+        "Foraging;4;255;255;0;",
+        "Resting;5;0;255;255;",
+        "Trotting;6;255;0;255;",
+        "Other;7;128;0;255;",
+        "Sleeping;8;0;128;255;",
+        ";;;;;",
+        ";;;;;",
+        ";;;;;",
+        ";;;;;",
+        ";;;;;",
+        ";;;;;",
+        (
+            "DO NOT MOVE THIS LINE OR DELETE ANY OF THE LINES ABOVE IT. "
+            "Note that if a value in the events column below > 0 then duration (seconds) "
+            "is ignored and the width is calculated from the events value;;;;;"
+        ),
+        "date;start;duration;behavior;decimal;events width",
+    ]
+
+    df = df.copy()
+    df["date"] = df["timestamp"].dt.strftime("%d/%m/%Y")
+    df["start"] = df["timestamp"].dt.strftime("%H:%M:%S")
+    df["duration"] = 1
+    df["behavior"] = df["predicted_behavior"]
+    df["decimal"] = ""
+    df["events width"] = ""
+
+    with open(path, "w", newline="") as f:
+        for line in header:
+            f.write(line + "\n")
+        df[["date", "start", "duration", "behavior", "decimal", "events width"]].to_csv(
+            f, sep=";", index=False, header=False
+        )

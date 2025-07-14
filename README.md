@@ -99,6 +99,12 @@ experiments/experiment_<timestamp>/
 ├── models/feature_names.npy
 ├── metrics/confusion_matrix.csv
 └── plots/
+    ├── confusion_matrix.png
+    ├── confusion_matrix_normalized.png
+    ├── classification_report.png
+    ├── roc_curves.png
+    ├── precision_recall_curves.png
+    └── feature_importance.png
 ```
 
 After training, **update `weights_path`** in `config.yaml`.
@@ -149,7 +155,8 @@ project/
 ### Model Training
 - **Split data** first, then balance training set (preventing leakage).
 - **XGBoost** multiclass classifier with tuned hyperparameters.
-- Evaluation on strictly reserved test set (accuracy with 95% CI, AUC, Cohen's kappa, approximate AIC, confusion matrix and classification report). A confusion matrix plot is stored in each experiment folder.
+- Evaluation on strictly reserved test set (accuracy with 95% CI, AUC, Cohen's kappa, approximate AIC, and a suite of visual reports).
+  Confusion matrices (raw and normalised), per-class ROC and precision-recall curves, feature importance, and a bar-chart view of the classification report are automatically saved in each experiment folder.
 
 ### Ethogram Generation
 - **Min-duration enforcement:** avoids unrealistic short behavior predictions.
