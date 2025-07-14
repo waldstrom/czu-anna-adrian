@@ -85,6 +85,7 @@ This generates:
 Performs smoothing, downsampling, feature extraction, class balancing, and training an XGBoost classifier.
 Oversampling of minority classes can be toggled or relaxed via the new
 `model.oversampling` section in `config.yaml`.
+The configuration file used for the run is copied to the experiment folder for reproducibility.
 
 ```bash
 python train.py
@@ -93,11 +94,15 @@ python train.py
 Outputs organized in:
 ```
 experiments/experiment_<timestamp>/
+├── config.yaml
 ├── logs/training_log.txt
 ├── models/xgb_model.json
 ├── models/classes.npy
 ├── models/feature_names.npy
-├── metrics/confusion_matrix.csv
+├── metrics/
+│   ├── summary.csv
+│   ├── confusion_matrix.csv
+│   └── classification_report.csv
 └── plots/
     ├── confusion_matrix.png
     ├── confusion_matrix_normalized.png
