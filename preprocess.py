@@ -1,9 +1,7 @@
 """Prepare raw data for model training and testing with plenty of context.
 
 This script reads the location of the raw CSV file from ``config.yaml``, splits
-the data into a training and a testing portion and saves them to disk.  It prints
-explanations along the way so that even readers with minimal Python knowledge can
-follow what is happening.
+the data into a training and a testing portion and saves them to disk.  
 """
 
 import os
