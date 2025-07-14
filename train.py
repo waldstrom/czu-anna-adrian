@@ -15,6 +15,9 @@ from sklearn.metrics import (
     confusion_matrix,
     roc_auc_score,
     cohen_kappa_score,
+    roc_curve,
+    precision_recall_curve,
+    auc,
 )
 from statsmodels.stats.proportion import proportion_confint
 from xgboost import XGBClassifier
@@ -28,6 +31,7 @@ from helpers.utils import (
     oversample_minority,
     clean_numeric_columns,
     enforce_min_duration,
+    save_ethogram_csv,
 )
 
 
@@ -170,6 +174,84 @@ def main() -> None:
     plt.close(fig)
     log(f"Confusion matrix plot saved to {plot_path}")
 
+    # normalized confusion matrix
+    fig, ax = plt.subplots(figsize=(6, 6))
+    cm_norm = confusion_matrix(y_test, y_pred, normalize="true")
+    im = ax.imshow(cm_norm, cmap="Blues")
+    ax.set_xticks(range(len(le.classes_)))
+    ax.set_yticks(range(len(le.classes_)))
+    ax.set_xticklabels(le.classes_, rotation=45, ha="right")
+    ax.set_yticklabels(le.classes_)
+    for i in range(cm_norm.shape[0]):
+        for j in range(cm_norm.shape[1]):
+            ax.text(j, i, f"{cm_norm[i, j]:.2f}", ha="center", va="center", color="black")
+    ax.set_xlabel("Predicted")
+    ax.set_ylabel("True")
+    fig.tight_layout()
+    plot_path = os.path.join(exp_dir, "plots", "confusion_matrix_normalized.png")
+    fig.savefig(plot_path)
+    plt.close(fig)
+    log(f"Normalized confusion matrix plot saved to {plot_path}")
+
+    # classification report plot
+    report = classification_report(y_test, y_pred, target_names=le.classes_, output_dict=True)
+    rep_df = pd.DataFrame(report).transpose()
+    fig, ax = plt.subplots(figsize=(8, 6))
+    rep_df.loc[le.classes_, ["precision", "recall", "f1-score"]].plot.bar(ax=ax)
+    ax.set_ylim(0, 1)
+    ax.set_ylabel("score")
+    ax.set_title("Classification Report")
+    fig.tight_layout()
+    rep_path = os.path.join(exp_dir, "plots", "classification_report.png")
+    fig.savefig(rep_path)
+    plt.close(fig)
+    log(f"Classification report plot saved to {rep_path}")
+
+    # ROC curve plot
+    fig, ax = plt.subplots(figsize=(8, 6))
+    for i, cls in enumerate(le.classes_):
+        fpr, tpr, _ = roc_curve(y_test_onehot.iloc[:, i], probs[:, i])
+        roc_auc = auc(fpr, tpr)
+        ax.plot(fpr, tpr, label=f"{cls} (AUC={roc_auc:.2f})")
+    ax.plot([0, 1], [0, 1], "k--")
+    ax.set_xlabel("False Positive Rate")
+    ax.set_ylabel("True Positive Rate")
+    ax.legend()
+    fig.tight_layout()
+    roc_path = os.path.join(exp_dir, "plots", "roc_curves.png")
+    fig.savefig(roc_path)
+    plt.close(fig)
+    log(f"ROC curve plot saved to {roc_path}")
+
+    # precision-recall curve plot
+    fig, ax = plt.subplots(figsize=(8, 6))
+    for i, cls in enumerate(le.classes_):
+        prec, rec, _ = precision_recall_curve(y_test_onehot.iloc[:, i], probs[:, i])
+        pr_auc = auc(rec, prec)
+        ax.plot(rec, prec, label=f"{cls} (AUC={pr_auc:.2f})")
+    ax.set_xlabel("Recall")
+    ax.set_ylabel("Precision")
+    ax.legend()
+    fig.tight_layout()
+    pr_path = os.path.join(exp_dir, "plots", "precision_recall_curves.png")
+    fig.savefig(pr_path)
+    plt.close(fig)
+    log(f"Precision-recall curve plot saved to {pr_path}")
+
+    # feature importance plot
+    fig, ax = plt.subplots(figsize=(8, 6))
+    sorted_idx = np.argsort(model.feature_importances_)[::-1][:10]
+    imp = model.feature_importances_[sorted_idx]
+    names = np.array(feature_order)[sorted_idx]
+    ax.barh(names[::-1], imp[::-1])
+    ax.set_xlabel("Importance")
+    ax.set_title("Top 10 Feature Importances")
+    fig.tight_layout()
+    fi_path = os.path.join(exp_dir, "plots", "feature_importance.png")
+    fig.savefig(fi_path)
+    plt.close(fig)
+    log(f"Feature importance plot saved to {fi_path}")
+
     # ------------------------------------------------------------------
     # 3. Load prediction data
     # ------------------------------------------------------------------
@@ -204,11 +286,23 @@ def main() -> None:
     )
     log("Applying minimum-duration rules to smooth out short bursts of behavior…")
     final = enforce_min_duration(results, min_dur)
-    expanded = pd.DataFrame([row for _, row in final.iterrows() for _ in range(10)])
 
-    out_path = cfg["inference"]["output_file"].replace("<timestamp>", os.path.basename(exp_dir))
+    # also generate predictions on the training data for a full ethogram
+    log("Generating ethogram for the training data as well…")
+    X_train_full, _, ts_train = extract_features(train_df, cfg["model"]["feature_window"])
+    X_train_full = X_train_full.reindex(columns=feature_order, fill_value=0)
+    preds_train = model.predict(X_train_full)
+    train_behav = le.inverse_transform(preds_train)
+    train_results = pd.DataFrame({"timestamp": ts_train, "predicted_behavior": train_behav})
+    train_final = enforce_min_duration(train_results, min_dur)
+
+    combined = pd.concat([train_final, final]).sort_values("timestamp").reset_index(drop=True)
+    expanded = pd.DataFrame([row for _, row in combined.iterrows() for _ in range(10)])
+
+    timestamp = os.path.basename(exp_dir).split("experiment_")[-1]
+    out_path = cfg["inference"]["output_file"].replace("<timestamp>", timestamp)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    expanded.to_csv(out_path, sep=";", index=False)
+    save_ethogram_csv(expanded, out_path)
     log(f"Predictions saved to {out_path}")
 
 
