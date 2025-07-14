@@ -1,0 +1,6 @@
+# Data directories
+data/
+processed_data/
+
+# Experiment outputs
+experiments/

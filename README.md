@@ -1,0 +1,155 @@
+
+# Animal Behavior Classification with XGBoost  
+_A structured machine learning pipeline for animal behavioral classification using accelerometer and magnetometer data._
+
+---
+
+## 📖 Overview
+
+This repository provides a comprehensive pipeline to classify animal behaviors from accelerometer and magnetometer sensor data. The pipeline includes:
+
+- **Data preprocessing:** smoothing, downsampling, feature extraction.
+- **XGBoost model training:** balancing classes, correct evaluation.
+- **Inference workflow:** generating ethograms compatible with radio-collar analysis software.
+- **Organized experiment logging:** reproducible results, detailed console logs, metrics, and visualizations.
+
+---
+
+## 🚀 Quick Start
+
+### 1. Clone the Repository
+```bash
+git clone <repo_url>
+cd animal-behavior-classification
+```
+
+### 2. Install Dependencies
+```bash
+pip install -r requirements.txt
+```
+
+### 3. Configure `config.yaml`
+
+Update paths and parameters in `config.yaml` to match your local environment:
+```yaml
+data:
+  raw_data_path: "./data/export_training_172.csv"
+  min_duration_path: "./data/min_duration_behav.csv"
+  train_output_path: "./processed_data/train.csv"
+  test_output_path: "./processed_data/test.csv"
+
+experiment:
+  base_dir: "./experiments"
+
+model:
+  smoothing_window: 5
+  smoothing_polyorder: 2
+  feature_window: 4
+  xgboost_params:
+    n_estimators: 200
+    learning_rate: 0.1
+    max_depth: 7
+    subsample: 0.8
+    colsample_bytree: 0.8
+    random_state: 42
+    n_jobs: -1
+
+inference:
+  weights_path: "<update_after_training>"
+  input_file: "./processed_data/test.csv"
+  output_file: "<experiment_folder>/predicted_ethogram.csv"
+```
+
+---
+
+## ⚙️ Workflow
+
+### Step 1: Preprocess Data
+Creates stratified train/test datasets with proper timestamp handling.
+
+```bash
+python preprocess.py
+```
+
+This generates:
+- `./processed_data/train.csv`
+- `./processed_data/test.csv`
+
+---
+
+### Step 2: Train Model
+Performs smoothing, downsampling, feature extraction, class balancing, and training an XGBoost classifier.
+
+```bash
+python train.py
+```
+
+Outputs organized in:
+```
+experiments/experiment_<timestamp>/
+├── logs/training_log.txt
+├── models/xgb_model.json
+├── metrics/confusion_matrix.csv
+└── plots/
+```
+
+After training, **update `weights_path`** in `config.yaml`.
+
+---
+
+### Step 3: Run Inference
+Generates ethogram predictions at 10 Hz, ensuring compatibility with analysis software.
+
+```bash
+python inference.py
+```
+
+Results stored at:
+```
+<experiment_folder>/predicted_ethogram.csv
+```
+
+---
+
+## 📁 Project Structure
+
+```
+project/
+├── data/                   # Raw data files
+├── processed_data/         # Train/test CSV files
+├── experiments/            # Logs, models, results
+├── helpers/                # Utility scripts
+├── config.yaml             # Configuration
+├── preprocess.py           # Data preparation
+├── train.py                # Model training
+├── inference.py            # Ethogram generation
+├── requirements.txt        # Dependencies
+└── README.md               # Project documentation
+```
+
+---
+
+## 📊 Methodology Details
+
+### Data Preprocessing
+- **Smoothing:** Savitzky-Golay filter (`scipy`).
+- **Downsampling:** Aggregation to 1Hz (median).
+- **Feature Extraction:** Statistical features over defined windows.
+
+### Model Training
+- **Split data** first, then balance training set (preventing leakage).
+- **XGBoost** multiclass classifier with tuned hyperparameters.
+- Evaluation on strictly reserved test set (accuracy, confusion matrix, classification report).
+
+### Ethogram Generation
+- **Min-duration enforcement:** avoids unrealistic short behavior predictions.
+- **Upsampling to 10Hz:** repeats classification results to match required software format.
+
+---
+
+## 📌 Reproducibility
+- **Detailed logging:** Comprehensive console logs for reproducibility.
+- **Visualization and Metrics:** All results clearly saved and documented.
+- **Structure suitable for publication** in behavioral ecology and remote sensing contexts.
+
+✅ **Ready-to-use pipeline for scientifically rigorous animal behavior classification.**
