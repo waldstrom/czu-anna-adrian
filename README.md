@@ -45,6 +45,10 @@ model:
   smoothing_window: 5
   smoothing_polyorder: 2
   feature_window: 4
+  oversampling:
+    enabled: true
+    mode: strict  # 'strict' or 'moderate'
+    moderate_ratio: 0.5
   xgboost_params:
     n_estimators: 200
     learning_rate: 0.1
@@ -79,6 +83,8 @@ This generates:
 
 ### Step 2: Train Model
 Performs smoothing, downsampling, feature extraction, class balancing, and training an XGBoost classifier.
+Oversampling of minority classes can be toggled or relaxed via the new
+`model.oversampling` section in `config.yaml`.
 
 ```bash
 python train.py
