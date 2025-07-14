@@ -3,6 +3,7 @@
 import os
 import sys
 import logging
+import shutil
 import yaml
 import numpy as np
 import pandas as pd
@@ -60,6 +61,12 @@ def main() -> None:
     # All results will be stored in a fresh experiment folder so nothing gets
     # accidentally overwritten.
     exp_dir = create_experiment_folder(cfg["experiment"]["base_dir"])
+
+    # Save the exact configuration used for this run inside the experiment
+    # directory so results can always be traced back to the settings that
+    # produced them.
+    shutil.copy("config.yaml", os.path.join(exp_dir, "config.yaml"))
+
     logger = setup_logger(os.path.join(exp_dir, "logs", "training_log.txt"))
     log = logger.info
 
@@ -155,9 +162,24 @@ def main() -> None:
     log(f"95% CI for accuracy: ({ci_low:.3f}, {ci_high:.3f})")
     log(f"Approx. AIC: {aic:.1f}\n")
 
+    # Store the computed metrics so they can be inspected later without parsing
+    # the log file.
+    metrics_df = pd.DataFrame({
+        "accuracy": [acc],
+        "auc": [auc_score],
+        "cohen_kappa": [kappa],
+        "ci_low": [ci_low],
+        "ci_high": [ci_high],
+        "aic": [aic],
+    })
+    metrics_df.to_csv(os.path.join(exp_dir, "metrics", "summary.csv"), index=False)
+
     # save confusion matrix plot
     fig, ax = plt.subplots(figsize=(6, 6))
     cm = confusion_matrix(y_test, y_pred)
+    pd.DataFrame(cm, index=le.classes_, columns=le.classes_).to_csv(
+        os.path.join(exp_dir, "metrics", "confusion_matrix.csv")
+    )
     im = ax.imshow(cm, cmap="Blues")
     ax.set_xticks(range(len(le.classes_)))
     ax.set_yticks(range(len(le.classes_)))
@@ -196,6 +218,7 @@ def main() -> None:
     # classification report plot
     report = classification_report(y_test, y_pred, target_names=le.classes_, output_dict=True)
     rep_df = pd.DataFrame(report).transpose()
+    rep_df.to_csv(os.path.join(exp_dir, "metrics", "classification_report.csv"))
     fig, ax = plt.subplots(figsize=(8, 6))
     rep_df.loc[le.classes_, ["precision", "recall", "f1-score"]].plot.bar(ax=ax)
     ax.set_ylim(0, 1)
