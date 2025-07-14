@@ -21,18 +21,22 @@ def create_experiment_folder(base_dir: str) -> str:
 # ---------------------------------------------------------------------------
 
 def load_sensor_data(path: str, date_format: str = None) -> pd.DataFrame:
-    """Load sensor CSV and construct a ``timestamp`` column."""
+    """Load sensor CSV and construct a ``timestamp`` column with verbose logging."""
     df = pd.read_csv(path, low_memory=False)
     df.columns = df.columns.str.strip()
 
     if {"Date", "Time hh:mm:ss"}.issubset(df.columns):
         fmt = f"{date_format} %H:%M:%S" if date_format else None
+        print(
+            f"Attempting to parse 'Date' + 'Time hh:mm:ss' from {path} with format: {fmt}"
+        )
         df["timestamp"] = pd.to_datetime(
             df["Date"].astype(str) + " " + df["Time hh:mm:ss"].astype(str),
             format=fmt,
             errors="coerce",
         )
     elif "timestamp" in df.columns:
+        print(f"Attempting to parse 'timestamp' from {path}")
         df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
     else:
         raise ValueError("CSV must contain timestamp information")
@@ -121,6 +125,26 @@ def oversample_minority(X: pd.DataFrame, y: np.ndarray) -> Tuple[pd.DataFrame, n
             parts.append(df[df["label"] == cls].sample(max_size - count, replace=True, random_state=42))
     out = pd.concat(parts)
     return out.drop(columns="label"), out["label"].to_numpy()
+
+
+def clean_numeric_columns(df: pd.DataFrame, columns: List[str]) -> pd.DataFrame:
+    """Convert columns to numeric with verbose logging and fill NaNs with the median."""
+    print("--- Cleaning and converting prediction columns to numeric for smoothing ---")
+    for col in columns:
+        if col not in df:
+            continue
+        orig_dtype = df[col].dtype
+        print(f"Processing column: {col} (Original Dtype: {orig_dtype})")
+        series = pd.to_numeric(df[col], errors="coerce")
+        n_na = series.isna().sum()
+        if n_na > 0:
+            print(f"  Warning: Coerced {n_na} non-numeric to NaN in '{col}'.")
+            median = series.median()
+            series = series.fillna(median)
+            print(f"  Filled NaNs in '{col}' with median: {median:.4f}")
+        df[col] = series
+        print(f"  Column {col} Dtype after cleaning: {df[col].dtype}")
+    return df
 
 
 def enforce_min_duration(df: pd.DataFrame, min_dur: Dict[str, int]) -> pd.DataFrame:
