@@ -1,0 +1,26 @@
+data:
+  raw_data_path: "./data/export_training_172.csv"
+  min_duration_path: "./data/min_duration_behav.csv"
+  train_output_path: "./processed_data/train.csv"
+  test_output_path: "./processed_data/test.csv"
+
+experiment:
+  base_dir: "./experiments"
+
+model:
+  smoothing_window: 5
+  smoothing_polyorder: 2
+  feature_window: 4
+  xgboost_params:
+    n_estimators: 200
+    learning_rate: 0.1
+    max_depth: 7
+    subsample: 0.8
+    colsample_bytree: 0.8
+    random_state: 42
+    n_jobs: -1
+
+inference:
+  weights_path: "./experiments/experiment_<timestamp>/models/xgb_model.json"
+  input_file: "./processed_data/test.csv"
+  output_file: "./experiments/experiment_<timestamp>/predicted_ethogram.csv"

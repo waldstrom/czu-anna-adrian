@@ -1,0 +1,8 @@
+pandas
+numpy
+pyyaml
+scipy
+xgboost
+scikit-learn
+matplotlib
+tensorboard
