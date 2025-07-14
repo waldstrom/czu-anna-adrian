@@ -30,6 +30,11 @@ df_processed = downsample_to_1hz_median(df_smoothed)
 print("Extracting features used by the model…")
 X_infer, _, timestamps = extract_features(df_processed, cfg['model']['feature_window'])
 
+feature_path = os.path.join(os.path.dirname(cfg['inference']['weights_path']), 'feature_names.npy')
+if os.path.exists(feature_path):
+    feature_order = np.load(feature_path, allow_pickle=True)
+    X_infer = X_infer[feature_order]
+
 print("Loading trained model from disk…")
 model = XGBClassifier()
 model.load_model(cfg["inference"]["weights_path"])

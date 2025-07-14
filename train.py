@@ -77,6 +77,7 @@ def main() -> None:
 
     log("Extracting statistical features from each short window of data…")
     X, y, _ = extract_features(train_df, cfg["model"]["feature_window"])
+    feature_order = X.columns.tolist()
     log("Encoding behavior labels into numbers the model can understand…")
     le = LabelEncoder()
     y_encoded = le.fit_transform(y)
@@ -104,6 +105,7 @@ def main() -> None:
     model_path = os.path.join(exp_dir, "models", "xgb_model.json")
     model.save_model(model_path)
     np.save(os.path.join(exp_dir, "models", "classes.npy"), le.classes_)
+    np.save(os.path.join(exp_dir, "models", "feature_names.npy"), feature_order)
     log(f"Model saved to {model_path}")
 
     # evaluation
@@ -138,6 +140,7 @@ def main() -> None:
     )
     pred_df = downsample_to_1hz_median(pred_df)
     X_inf, _, timestamps = extract_features(pred_df, cfg["model"]["feature_window"])
+    X_inf = X_inf[feature_order]
     log("Running the model to get a behavior prediction for each time window…")
     preds_encoded = model.predict(X_inf)
     behaviors = le.inverse_transform(preds_encoded)
