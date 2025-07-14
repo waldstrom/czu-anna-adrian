@@ -143,14 +143,14 @@ def main() -> None:
     log("\nAdditional Metrics:")
     probs = model.predict_proba(X_test)
     y_test_onehot = pd.get_dummies(y_test)
-    auc = roc_auc_score(y_test_onehot, probs, multi_class="ovr")
+    auc_score = roc_auc_score(y_test_onehot, probs, multi_class="ovr")
     kappa = cohen_kappa_score(y_test, y_pred)
     ci_low, ci_high = proportion_confint(count=acc * len(y_test), nobs=len(y_test), alpha=0.05, method="normal")
     # pseudo AIC based on negative log-likelihood
     ll = np.sum(np.log(probs[np.arange(len(y_test)), y_test]))
     n_params = model.n_estimators * X.shape[1]
     aic = 2 * n_params - 2 * ll
-    log(f"AUC: {auc:.3f}")
+    log(f"AUC: {auc_score:.3f}")
     log(f"Cohen's kappa: {kappa:.3f}")
     log(f"95% CI for accuracy: ({ci_low:.3f}, {ci_high:.3f})")
     log(f"Approx. AIC: {aic:.1f}\n")
