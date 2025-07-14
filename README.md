@@ -90,13 +90,14 @@ experiments/experiment_<timestamp>/
 ├── logs/training_log.txt
 ├── models/xgb_model.json
 ├── models/classes.npy
+├── models/feature_names.npy
 ├── metrics/confusion_matrix.csv
 └── plots/
 ```
 
 After training, **update `weights_path`** in `config.yaml`.
-The corresponding `classes.npy` file in the same folder is used
-automatically during inference.
+The corresponding `classes.npy` and `feature_names.npy` files in the same
+folder are used automatically during inference.
 
 ---
 
