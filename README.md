@@ -143,7 +143,7 @@ project/
 ### Model Training
 - **Split data** first, then balance training set (preventing leakage).
 - **XGBoost** multiclass classifier with tuned hyperparameters.
-- Evaluation on strictly reserved test set (accuracy, confusion matrix, classification report).
+- Evaluation on strictly reserved test set (accuracy with 95% CI, AUC, Cohen's kappa, approximate AIC, confusion matrix and classification report). A confusion matrix plot is stored in each experiment folder.
 
 ### Ethogram Generation
 - **Min-duration enforcement:** avoids unrealistic short behavior predictions.

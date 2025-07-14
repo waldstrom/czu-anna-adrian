@@ -6,13 +6,17 @@ import logging
 import yaml
 import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 from sklearn.metrics import (
     classification_report,
     accuracy_score,
     confusion_matrix,
+    roc_auc_score,
+    cohen_kappa_score,
 )
+from statsmodels.stats.proportion import proportion_confint
 from xgboost import XGBClassifier
 
 from helpers.utils import (
@@ -113,11 +117,47 @@ def main() -> None:
 
     log("\n--- Model Evaluation ---")
     log("The following metrics tell us how well the model performs on unseen data:")
-    log(f"Accuracy: {accuracy_score(y_test, y_pred):.3f}\n")
+    acc = accuracy_score(y_test, y_pred)
+    log(f"Accuracy: {acc:.3f}")
     log("Confusion Matrix:")
     log(pd.DataFrame(confusion_matrix(y_test, y_pred), index=le.classes_, columns=le.classes_))
     log("\nClassification Report:")
     log(classification_report(y_test, y_pred, target_names=le.classes_))
+
+    # additional metrics
+    log("\nAdditional Metrics:")
+    probs = model.predict_proba(X_test)
+    y_test_onehot = pd.get_dummies(y_test)
+    auc = roc_auc_score(y_test_onehot, probs, multi_class="ovr")
+    kappa = cohen_kappa_score(y_test, y_pred)
+    ci_low, ci_high = proportion_confint(count=acc * len(y_test), nobs=len(y_test), alpha=0.05, method="normal")
+    # pseudo AIC based on negative log-likelihood
+    ll = np.sum(np.log(probs[np.arange(len(y_test)), y_test]))
+    n_params = model.n_estimators * X.shape[1]
+    aic = 2 * n_params - 2 * ll
+    log(f"AUC: {auc:.3f}")
+    log(f"Cohen's kappa: {kappa:.3f}")
+    log(f"95% CI for accuracy: ({ci_low:.3f}, {ci_high:.3f})")
+    log(f"Approx. AIC: {aic:.1f}\n")
+
+    # save confusion matrix plot
+    fig, ax = plt.subplots(figsize=(6, 6))
+    cm = confusion_matrix(y_test, y_pred)
+    im = ax.imshow(cm, cmap="Blues")
+    ax.set_xticks(range(len(le.classes_)))
+    ax.set_yticks(range(len(le.classes_)))
+    ax.set_xticklabels(le.classes_, rotation=45, ha="right")
+    ax.set_yticklabels(le.classes_)
+    for i in range(cm.shape[0]):
+        for j in range(cm.shape[1]):
+            ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
+    ax.set_xlabel("Predicted")
+    ax.set_ylabel("True")
+    fig.tight_layout()
+    plot_path = os.path.join(exp_dir, "plots", "confusion_matrix.png")
+    fig.savefig(plot_path)
+    plt.close(fig)
+    log(f"Confusion matrix plot saved to {plot_path}")
 
     # ------------------------------------------------------------------
     # 3. Load prediction data
@@ -140,7 +180,7 @@ def main() -> None:
     )
     pred_df = downsample_to_1hz_median(pred_df)
     X_inf, _, timestamps = extract_features(pred_df, cfg["model"]["feature_window"])
-    X_inf = X_inf[feature_order]
+    X_inf = X_inf.reindex(columns=feature_order, fill_value=0)
     log("Running the model to get a behavior prediction for each time window…")
     preds_encoded = model.predict(X_inf)
     behaviors = le.inverse_transform(preds_encoded)
