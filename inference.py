@@ -1,7 +1,16 @@
-import pandas as pd, yaml
+import os
+import yaml
+import numpy as np
+import pandas as pd
 from xgboost import XGBClassifier
 from sklearn.preprocessing import LabelEncoder
-from utils import smooth_signal, downsample_to_1hz_median, extract_features, enforce_min_duration
+
+from helpers.utils import (
+    smooth_signal,
+    downsample_to_1hz_median,
+    extract_features,
+    enforce_min_duration,
+)
 
 with open("config.yaml") as f:
     cfg = yaml.safe_load(f)
@@ -16,10 +25,13 @@ X_infer, _, timestamps = extract_features(df_processed, cfg['model']['feature_wi
 
 model = XGBClassifier()
 model.load_model(cfg["inference"]["weights_path"])
-preds_encoded = model.predict(X_infer)
 
+# load label classes saved during training
+classes_path = os.path.join(os.path.dirname(cfg["inference"]["weights_path"]), "classes.npy")
 le = LabelEncoder()
-le.classes_ = model.classes_
+le.classes_ = np.load(classes_path)
+
+preds_encoded = model.predict(X_infer)
 behaviors = le.inverse_transform(preds_encoded)
 
 results = pd.DataFrame({'timestamp': timestamps, 'predicted_behavior': behaviors})
