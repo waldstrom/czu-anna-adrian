@@ -32,16 +32,15 @@ pip install -r requirements.txt
 
 Update paths and parameters in `config.yaml` to match your local environment:
 ```yaml
-data:
+preprocess:
   raw_data_path: "./data/export_training_172.csv"
-  min_duration_path: "./data/min_duration_behav.csv"
   train_output_path: "./processed_data/train.csv"
   test_output_path: "./processed_data/test.csv"
 
-experiment:
-  base_dir: "./experiments"
-
-model:
+train:
+  raw_data_path: "./data/export_training_172.csv"
+  min_duration_path: "./data/min_duration_behav.csv"
+  experiment_base_dir: "./experiments"
   smoothing_window: 5
   smoothing_polyorder: 2
   feature_window: 4
@@ -62,6 +61,15 @@ inference:
   weights_path: "<update_after_training>"
   input_file: "./processed_data/test.csv"
   output_file: "<experiment_folder>/predicted_ethogram.csv"
+  smoothing_window: 5
+  smoothing_polyorder: 2
+  feature_window: 4
+  min_duration_path: "./data/min_duration_behav.csv"
+
+tune:
+  n_trials: 20
+  direction: maximize
+  port: 8080
 ```
 
 ---
@@ -83,8 +91,8 @@ This generates:
 
 ### Step 2: Train Model
 Performs smoothing, downsampling, feature extraction, class balancing, and training an XGBoost classifier.
-Oversampling of minority classes can be toggled or relaxed via the new
-`model.oversampling` section in `config.yaml`.
+Oversampling of minority classes can be toggled or relaxed via the
+`train.oversampling` section in `config.yaml`.
 The configuration file used for the run is copied to the experiment folder for reproducibility.
 
 ```bash
@@ -116,6 +124,14 @@ After training, **update `weights_path`** in `config.yaml`.
 The corresponding `classes.npy` and `feature_names.npy` files in the same
 folder are used automatically during inference.
 
+### Step 2b: Hyperparameter Tuning
+Run an Optuna search over XGBoost parameters. The study database and dashboard
+are stored in a new experiment folder.
+
+```bash
+python tune.py
+```
+
 ---
 
 ### Step 3: Run Inference
@@ -144,6 +160,7 @@ project/
 ├── config.yaml             # Configuration
 ├── preprocess.py           # Data preparation
 ├── train.py                # Model training
+├── tune.py                 # Hyperparameter search
 ├── inference.py            # Ethogram generation
 ├── requirements.txt        # Dependencies
 └── README.md               # Project documentation

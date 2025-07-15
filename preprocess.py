@@ -13,11 +13,11 @@ from helpers.utils import load_sensor_data
 
 print("🔍 Loading configuration from config.yaml so we know where the data lives…")
 with open("config.yaml") as f:
-    cfg = yaml.safe_load(f)
+    cfg = yaml.safe_load(f)["preprocess"]
 
-raw_path = cfg["data"]["raw_data_path"]
-train_out = cfg["data"]["train_output_path"]
-test_out = cfg["data"]["test_output_path"]
+raw_path = cfg["raw_data_path"]
+train_out = cfg["train_output_path"]
+test_out = cfg["test_output_path"]
 
 print(f"📂 Reading raw data from: {raw_path}")
 # Load raw data (assume day-first dates by default)
