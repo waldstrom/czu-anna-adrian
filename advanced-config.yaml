@@ -52,3 +52,13 @@ tune:
   n_trials: 50
   direction: maximize
   port: 8080
+  search_space:
+    n_estimators: {min: 200, max: 2000}
+    learning_rate: {min: 0.01, max: 0.3}
+    max_depth: {min: 3, max: 10}
+    subsample: {min: 0.5, max: 1.0}
+    colsample_bytree: {min: 0.5, max: 1.0}
+    gamma: {min: 0.0, max: 5.0}
+    min_child_weight: {min: 1, max: 10}
+    reg_alpha: {min: 0.0, max: 1.0}
+    reg_lambda: {min: 0.0, max: 5.0}
