@@ -120,6 +120,7 @@ folder are used automatically during inference.
 
 ### Step 3: Run Inference
 Generates ethogram predictions at 10 Hz, ensuring compatibility with analysis software.
+Rows in the final CSV are sorted chronologically so behaviors play back in order.
 
 ```bash
 python inference.py
