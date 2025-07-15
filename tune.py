@@ -12,10 +12,6 @@ from xgboost import XGBClassifier
 
 from helpers.utils import (
     create_experiment_folder,
-    load_sensor_data,
-    smooth_signal,
-    downsample_to_1hz_median,
-    extract_features,
     oversample_minority,
 )
 
@@ -47,16 +43,13 @@ def main() -> None:
     log = logger.info
 
     log("Loading and preparing data for tuning...")
-    train_df = load_sensor_data(train_cfg["train_data_path"], date_format="%d/%m/%Y")
-    test_df = load_sensor_data(train_cfg["test_data_path"], date_format="%d/%m/%Y")
+    train_df = pd.read_csv(train_cfg["train_data_path"], parse_dates=["timestamp"])
+    test_df = pd.read_csv(train_cfg["test_data_path"], parse_dates=["timestamp"])
 
-    train_df = smooth_signal(train_df, COLUMNS, train_cfg["smoothing_window"], train_cfg["smoothing_polyorder"])
-    train_df = downsample_to_1hz_median(train_df)
-    test_df = smooth_signal(test_df, COLUMNS, train_cfg["smoothing_window"], train_cfg["smoothing_polyorder"])
-    test_df = downsample_to_1hz_median(test_df)
-
-    X_train, y_train, _ = extract_features(train_df, train_cfg["feature_window"])
-    X_test, y_test, _ = extract_features(test_df, train_cfg["feature_window"])
+    X_train = train_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+    y_train = train_df["behavior"].tolist()
+    X_test = test_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+    y_test = test_df["behavior"].tolist()
     le = LabelEncoder()
     le.fit(pd.concat([pd.Series(y_train), pd.Series(y_test)]))
     y_train = le.transform(y_train)
@@ -72,11 +65,11 @@ def main() -> None:
     )
 
     search_space = {
-        "n_estimators": {"min": 200, "max": 2000},
-        "learning_rate": {"min": 0.01, "max": 0.3},
-        "max_depth": {"min": 3, "max": 10},
-        "subsample": {"min": 0.5, "max": 1.0},
-        "colsample_bytree": {"min": 0.5, "max": 1.0},
+        "n_estimators": {"min": 500, "max": 2000},
+        "learning_rate": {"min": 0.01, "max": 0.2},
+        "max_depth": {"min": 6, "max": 15},
+        "subsample": {"min": 0.7, "max": 1.0},
+        "colsample_bytree": {"min": 0.6, "max": 1.0},
         "gamma": {"min": 0.0, "max": 5.0},
         "min_child_weight": {"min": 1, "max": 10},
         "reg_alpha": {"min": 0.0, "max": 1.0},
