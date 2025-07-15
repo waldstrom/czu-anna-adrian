@@ -16,6 +16,7 @@ from helpers.utils import (
     extract_one_second_features,
     enforce_min_duration,
     clean_numeric_columns,
+    plot_hourly_comparison,
 )
 
 def main(config_path: str = "config.yaml") -> None:
@@ -48,7 +49,10 @@ def main(config_path: str = "config.yaml") -> None:
     print("Extracting 1-second statistical features…")
     smoothed_cols = [f"smoothed_{c}" for c in COLUMNS_TO_SMOOTH]
     features_df = extract_one_second_features(
-        df_smoothed, smoothed_cols, num_workers=os.cpu_count()
+        df_smoothed,
+        smoothed_cols,
+        num_workers=os.cpu_count(),
+        progress=True,
     )
     X_infer = features_df.drop(columns=["behavior", "timestamp"], errors="ignore")
     timestamps = features_df["timestamp"]
@@ -87,6 +91,13 @@ def main(config_path: str = "config.yaml") -> None:
 
     final_results.to_csv(cfg["output_file"], sep=";", index=False)
     print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
+
+    if "behavior" in features_df.columns:
+        comp_df = features_df[["timestamp", "behavior"]].copy()
+        comp_df["predicted_behavior"] = final_results["predicted_behavior"]
+        pdf_path = cfg.get("comparison_plot_path", "hourly_comparison.pdf")
+        print(f"Creating hourly comparison plot at {pdf_path}…")
+        plot_hourly_comparison(comp_df, pdf_path)
 
 
 if __name__ == "__main__":
