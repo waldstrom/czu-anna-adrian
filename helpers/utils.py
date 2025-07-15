@@ -8,6 +8,9 @@ import numpy as np
 import pandas as pd
 from scipy.signal import savgol_filter
 from scipy.stats import skew, kurtosis
+from matplotlib.backends.backend_pdf import PdfPages
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
 
 
 def create_experiment_folder(base_dir: str) -> str:
@@ -141,6 +144,8 @@ def extract_one_second_features(
     df: pd.DataFrame,
     numeric_cols: List[str],
     num_workers: int = 1,
+    *,
+    progress: bool = False,
 ) -> pd.DataFrame:
     """Compute statistical features for each exact 1-second window.
 
@@ -162,18 +167,30 @@ def extract_one_second_features(
     res["second"] = res["timestamp"].dt.floor("s")
 
     grouped = list(res.groupby("second"))
+    total = len(grouped)
 
     if num_workers and num_workers > 1:
         ctx = multiprocessing.get_context("spawn")
         with ctx.Pool(processes=num_workers) as pool:
-            rows = pool.map(
+            iterator = pool.imap_unordered(
                 functools.partial(_calc_second_features, numeric_cols=numeric_cols),
                 grouped,
             )
+            if progress:
+                from tqdm import tqdm
+
+                rows = list(tqdm(iterator, total=total, desc="Feature extraction"))
+            else:
+                rows = list(iterator)
     else:
+        iterator = grouped
+        if progress:
+            from tqdm import tqdm
+
+            iterator = tqdm(iterator, total=total, desc="Feature extraction")
         rows = [
             _calc_second_features(g, numeric_cols=numeric_cols)
-            for g in grouped
+            for g in iterator
         ]
 
     features = pd.DataFrame(rows)
@@ -340,3 +357,49 @@ def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
         df[["date", "start", "duration", "behavior", "decimal", "events width"]].to_csv(
             f, sep=";", index=False, header=False
         )
+
+
+def plot_hourly_comparison(
+    df: pd.DataFrame,
+    output_pdf: str,
+    ground_truth_col: str = "behavior",
+    pred_col: str = "predicted_behavior",
+) -> None:
+    """Save a side-by-side hourly comparison of ground truth vs predictions."""
+
+    if ground_truth_col not in df.columns or pred_col not in df.columns:
+        raise ValueError("DataFrame must contain ground truth and prediction columns")
+
+    data = df.dropna(subset=["timestamp"]).copy()
+    data["hour"] = data["timestamp"].dt.floor("H")
+    categories = sorted(set(data[ground_truth_col]).union(set(data[pred_col])))
+    cmap = ListedColormap(plt.get_cmap("tab20").colors[: len(categories)])
+    cat_to_idx = {c: i for i, c in enumerate(categories)}
+
+    with PdfPages(output_pdf) as pdf:
+        for hour, grp in data.groupby("hour"):
+            fig, axes = plt.subplots(1, 2, figsize=(10, 2), sharey=True)
+            for ax, col, title in zip(
+                axes,
+                [ground_truth_col, pred_col],
+                ["Ground Truth", "Prediction"],
+            ):
+                codes = [cat_to_idx.get(b, 0) for b in grp[col]]
+                ax.imshow([codes], aspect="auto", cmap=cmap, vmin=0, vmax=len(categories) - 1)
+                ax.set_title(title, fontsize=8)
+                ax.set_yticks([])
+                ticks = np.linspace(0, len(codes) - 1, 7, dtype=int)
+                ax.set_xticks(ticks)
+                labels = [
+                    (grp["timestamp"].iloc[0] + pd.Timedelta(seconds=int(t))).strftime("%H:%M")
+                    for t in ticks
+                ]
+                ax.set_xticklabels(labels, rotation=45, fontsize=6)
+
+            handles = [plt.Rectangle((0, 0), 1, 1, color=cmap(i)) for i in range(len(categories))]
+            axes[-1].legend(handles, categories, bbox_to_anchor=(1.05, 1), loc="upper left", fontsize=6)
+            fig.suptitle(hour.strftime("%Y-%m-%d %H:00"), fontsize=10)
+            fig.tight_layout()
+            pdf.savefig(fig)
+            plt.close(fig)
+
