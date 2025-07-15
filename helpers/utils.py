@@ -117,6 +117,19 @@ def extract_one_second_features(
         out: Dict[str, any] = {"timestamp": sec}
         try:
             for col in numeric_cols:
+                if col not in grp.columns:
+                    print(f"Warning: column '{col}' missing for second {sec}")
+                    out.update({
+                        f"mean_{col}": np.nan,
+                        f"median_{col}": np.nan,
+                        f"std_{col}": np.nan,
+                        f"min_{col}": np.nan,
+                        f"max_{col}": np.nan,
+                        f"skew_{col}": np.nan,
+                        f"kurtosis_{col}": np.nan,
+                    })
+                    continue
+
                 arr = pd.to_numeric(grp[col], errors="coerce").dropna().to_numpy()
                 if arr.size == 0:
                     out.update({
