@@ -1,13 +1,12 @@
-data:
+preprocess:
   raw_data_path: "./data/export_training_172.csv"
-  min_duration_path: "./data/min_duration_behav.csv"
   train_output_path: "./processed_data/train.csv"
   test_output_path: "./processed_data/test.csv"
 
-experiment:
-  base_dir: "./experiments"
-
-model:
+train:
+  raw_data_path: "./data/export_training_172.csv"
+  min_duration_path: "./data/min_duration_behav.csv"
+  experiment_base_dir: "./experiments"
   smoothing_window: 5
   smoothing_polyorder: 2
   feature_window: 4
@@ -28,3 +27,12 @@ inference:
   weights_path: "./experiments/experiment_<timestamp>/models/xgb_model.json"
   input_file: "./processed_data/test.csv"
   output_file: "./experiments/experiment_<timestamp>/predicted_ethogram.csv"
+  smoothing_window: 5
+  smoothing_polyorder: 2
+  feature_window: 4
+  min_duration_path: "./data/min_duration_behav.csv"
+
+tune:
+  n_trials: 20
+  direction: maximize
+  port: 8080

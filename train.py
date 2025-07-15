@@ -56,11 +56,13 @@ def main() -> None:
     # Load the configuration file which tells us where data is stored and how to
     # set up the model. Think of this as the recipe for the whole pipeline.
     with open("config.yaml") as f:
-        cfg = yaml.safe_load(f)
+        all_cfg = yaml.safe_load(f)
+    cfg = all_cfg["train"]
+    infer_cfg = all_cfg["inference"]
 
     # All results will be stored in a fresh experiment folder so nothing gets
     # accidentally overwritten.
-    exp_dir = create_experiment_folder(cfg["experiment"]["base_dir"])
+    exp_dir = create_experiment_folder(cfg["experiment_base_dir"])
 
     # Save the exact configuration used for this run inside the experiment
     # directory so results can always be traced back to the settings that
@@ -75,7 +77,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # 1. Load and process training data
     # ------------------------------------------------------------------
-    train_path = cfg["data"]["raw_data_path"]
+    train_path = cfg["raw_data_path"]
     log(f"--- 1. Loading and Processing Training Data: {train_path} ---")
     log("Reading the raw CSV and parsing timestamps…")
     train_df = load_sensor_data(train_path, date_format="%d/%m/%Y")
@@ -83,7 +85,7 @@ def main() -> None:
     columns = ["Acc_x sm", "Acc_y sm", "Acc_z sm", "Mag_x", "Mag_y", "Mag_z", "VeDBA"]
     log("Applying smoothing to remove sensor noise…")
     train_df = smooth_signal(
-        train_df, columns, cfg["model"]["smoothing_window"], cfg["model"]["smoothing_polyorder"]
+        train_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
     )
     log("Downsampling to 1 Hz so each second has a single summary row…")
     train_df = downsample_to_1hz_median(train_df)
@@ -91,7 +93,7 @@ def main() -> None:
     log(train_df["behavior"].value_counts())
 
     log("Extracting statistical features from each short window of data…")
-    X, y, _ = extract_features(train_df, cfg["model"]["feature_window"])
+    X, y, _ = extract_features(train_df, cfg["feature_window"])
     feature_order = X.columns.tolist()
     log("Encoding behavior labels into numbers the model can understand…")
     le = LabelEncoder()
@@ -107,7 +109,7 @@ def main() -> None:
     X_train, X_test, y_train, y_test = train_test_split(
         X, y_encoded, stratify=y_encoded, test_size=0.35, random_state=42
     )
-    overs_cfg = cfg.get("model", {}).get("oversampling", {})
+    overs_cfg = cfg.get("oversampling", {})
     os_enabled = overs_cfg.get("enabled", True)
     os_mode = overs_cfg.get("mode", "strict")
     os_ratio = overs_cfg.get("moderate_ratio", 1.0)
@@ -125,7 +127,7 @@ def main() -> None:
     log(pd.Series(y_train_bal, name="label").value_counts())
 
     log("Training the XGBoost model — this may take a moment…")
-    model = XGBClassifier(**cfg["model"]["xgboost_params"])
+    model = XGBClassifier(**cfg["xgboost_params"])
     model.fit(X_train_bal, y_train_bal)
 
     model_path = os.path.join(exp_dir, "models", "xgb_model.json")
@@ -278,7 +280,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # 3. Load prediction data
     # ------------------------------------------------------------------
-    pred_path = cfg["inference"]["input_file"]
+    pred_path = infer_cfg["input_file"]
     log(
         f"\n--- 3. Loading and Processing Prediction Data: {pred_path} ---"
     )
@@ -292,10 +294,10 @@ def main() -> None:
     log("\n--- 4. Predicting Behaviors on New Data ---")
     log("Applying the same preprocessing steps as before to the prediction data…")
     pred_df = smooth_signal(
-        pred_df, columns, cfg["model"]["smoothing_window"], cfg["model"]["smoothing_polyorder"]
+        pred_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
     )
     pred_df = downsample_to_1hz_median(pred_df)
-    X_inf, _, timestamps = extract_features(pred_df, cfg["model"]["feature_window"])
+    X_inf, _, timestamps = extract_features(pred_df, cfg["feature_window"])
     X_inf = X_inf.reindex(columns=feature_order, fill_value=0)
     log("Running the model to get a behavior prediction for each time window…")
     preds_encoded = model.predict(X_inf)
@@ -303,7 +305,7 @@ def main() -> None:
     results = pd.DataFrame({"timestamp": timestamps, "predicted_behavior": behaviors})
 
     min_dur = (
-        pd.read_csv(cfg["data"]["min_duration_path"])\
+        pd.read_csv(cfg["min_duration_path"])\
         .set_index("Behaviour")["min_duration_sec"]\
         .to_dict()
     )
@@ -312,7 +314,7 @@ def main() -> None:
 
     # also generate predictions on the training data for a full ethogram
     log("Generating ethogram for the training data as well…")
-    X_train_full, _, ts_train = extract_features(train_df, cfg["model"]["feature_window"])
+    X_train_full, _, ts_train = extract_features(train_df, cfg["feature_window"])
     X_train_full = X_train_full.reindex(columns=feature_order, fill_value=0)
     preds_train = model.predict(X_train_full)
     train_behav = le.inverse_transform(preds_train)
@@ -329,7 +331,7 @@ def main() -> None:
     expanded = expanded.sort_values("timestamp").reset_index(drop=True)
 
     timestamp = os.path.basename(exp_dir).split("experiment_")[-1]
-    out_path = cfg["inference"]["output_file"].replace("<timestamp>", timestamp)
+    out_path = infer_cfg["output_file"].replace("<timestamp>", timestamp)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     save_ethogram_csv(expanded, out_path)
     log(f"Predictions saved to {out_path}")

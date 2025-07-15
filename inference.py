@@ -16,31 +16,31 @@ from helpers.utils import (
 
 print("🔍 Reading configuration for inference…")
 with open("config.yaml") as f:
-    cfg = yaml.safe_load(f)
+    cfg = yaml.safe_load(f)["inference"]
 
-print(f"📄 Loading data to predict from: {cfg['inference']['input_file']}")
-df = pd.read_csv(cfg["inference"]["input_file"], parse_dates=["timestamp"])
+print(f"📄 Loading data to predict from: {cfg['input_file']}")
+df = pd.read_csv(cfg["input_file"], parse_dates=["timestamp"])
 COLUMNS_TO_SMOOTH = ['Acc_x sm', 'Acc_y sm', 'Acc_z sm', 'Mag_x', 'Mag_y', 'Mag_z', 'VeDBA']
 
 print("Applying smoothing filter to reduce noise…")
-df_smoothed = smooth_signal(df, COLUMNS_TO_SMOOTH, cfg['model']['smoothing_window'], cfg['model']['smoothing_polyorder'])
+df_smoothed = smooth_signal(df, COLUMNS_TO_SMOOTH, cfg['smoothing_window'], cfg['smoothing_polyorder'])
 print("Downsampling to 1 Hz…")
 df_processed = downsample_to_1hz_median(df_smoothed)
 
 print("Extracting features used by the model…")
-X_infer, _, timestamps = extract_features(df_processed, cfg['model']['feature_window'])
+X_infer, _, timestamps = extract_features(df_processed, cfg['feature_window'])
 
-feature_path = os.path.join(os.path.dirname(cfg['inference']['weights_path']), 'feature_names.npy')
+feature_path = os.path.join(os.path.dirname(cfg['weights_path']), 'feature_names.npy')
 if os.path.exists(feature_path):
     feature_order = np.load(feature_path, allow_pickle=True)
     X_infer = X_infer.reindex(columns=feature_order, fill_value=0)
 
 print("Loading trained model from disk…")
 model = XGBClassifier()
-model.load_model(cfg["inference"]["weights_path"])
+model.load_model(cfg["weights_path"])
 
 # load label classes saved during training
-classes_path = os.path.join(os.path.dirname(cfg["inference"]["weights_path"]), "classes.npy")
+classes_path = os.path.join(os.path.dirname(cfg["weights_path"]), "classes.npy")
 le = LabelEncoder()
 le.classes_ = np.load(classes_path)
 print("Label classes loaded:", list(le.classes_))
@@ -51,7 +51,7 @@ behaviors = le.inverse_transform(preds_encoded)
 
 results = pd.DataFrame({'timestamp': timestamps, 'predicted_behavior': behaviors})
 
-min_durations = pd.read_csv(cfg["data"]["min_duration_path"]).set_index('Behaviour')['min_duration_sec'].to_dict()
+min_durations = pd.read_csv(cfg["min_duration_path"]).set_index('Behaviour')["min_duration_sec"].to_dict()
 print("Ensuring predicted behaviors last at least the minimum duration…")
 final_results = enforce_min_duration(results, min_durations)
 
@@ -62,5 +62,5 @@ final_results_expanded = pd.DataFrame([
     row for _, row in final_results.iterrows() for _ in range(10)
 ])
 
-final_results_expanded.to_csv(cfg["inference"]["output_file"], sep=";", index=False)
-print(f"✅ Ethogram generated and saved to {cfg['inference']['output_file']}")
+final_results_expanded.to_csv(cfg["output_file"], sep=";", index=False)
+print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
