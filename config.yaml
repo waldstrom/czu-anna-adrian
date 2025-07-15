@@ -5,6 +5,8 @@ preprocess:
   # Portion of the raw data to allocate to the test set (between 0 and 1).
   # The remaining data is used for training. Default is 15%.
   test_size: 0.15
+  smoothing_window: 5
+  smoothing_polyorder: 2
 
 train:
   train_data_path: "./processed_data/train.csv"

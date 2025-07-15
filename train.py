@@ -84,16 +84,6 @@ def main() -> None:
     test_df = load_sensor_data(test_path, date_format="%d/%m/%Y")
 
     columns = ["Acc_x sm", "Acc_y sm", "Acc_z sm", "Mag_x", "Mag_y", "Mag_z", "VeDBA"]
-    log("Applying smoothing to remove sensor noise…")
-    train_df = smooth_signal(
-        train_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
-    )
-    log("Downsampling to 1 Hz so each second has a single summary row…")
-    train_df = downsample_to_1hz_median(train_df)
-    test_df = smooth_signal(
-        test_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
-    )
-    test_df = downsample_to_1hz_median(test_df)
     log("\nTraining data behavior counts (1Hz):")
     log(train_df["behavior"].value_counts())
     log("\nTest data behavior counts (1Hz):")
