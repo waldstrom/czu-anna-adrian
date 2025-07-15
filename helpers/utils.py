@@ -2,6 +2,7 @@ import os
 from datetime import datetime
 from typing import Dict, List, Tuple
 import multiprocessing
+import functools
 
 import numpy as np
 import pandas as pd
@@ -86,6 +87,56 @@ def downsample_to_1hz_median(df: pd.DataFrame) -> pd.DataFrame:
     return resampled.rename(columns={"second": "timestamp"})
 
 
+def _calc_second_features(
+    group_data: Tuple[pd.Timestamp, pd.DataFrame], numeric_cols: List[str]
+) -> Dict[str, any]:
+    """Helper for ``extract_one_second_features`` computing stats for one second.
+
+    Parameters
+    ----------
+    group_data : Tuple[pd.Timestamp, DataFrame]
+        The timestamp second and the group of rows within that second.
+    numeric_cols : list
+        Numeric columns for which statistics should be calculated.
+    """
+
+    sec, grp = group_data
+    out: Dict[str, any] = {"timestamp": sec}
+    try:
+        for col in numeric_cols:
+            arr = pd.to_numeric(grp[col], errors="coerce").dropna().to_numpy()
+            if arr.size == 0:
+                out.update(
+                    {
+                        f"mean_{col}": np.nan,
+                        f"median_{col}": np.nan,
+                        f"std_{col}": np.nan,
+                        f"min_{col}": np.nan,
+                        f"max_{col}": np.nan,
+                        f"skew_{col}": np.nan,
+                        f"kurtosis_{col}": np.nan,
+                    }
+                )
+                continue
+            out[f"mean_{col}"] = arr.mean()
+            out[f"median_{col}"] = np.median(arr)
+            out[f"std_{col}"] = arr.std(ddof=1) if arr.size > 1 else 0.0
+            out[f"min_{col}"] = arr.min()
+            out[f"max_{col}"] = arr.max()
+            out[f"skew_{col}"] = skew(arr, bias=False) if arr.size > 2 else 0.0
+            out[f"kurtosis_{col}"] = (
+                kurtosis(arr, fisher=False, bias=False) if arr.size > 3 else 0.0
+            )
+        if "behavior" in grp.columns:
+            mode = grp["behavior"].mode()
+            out["behavior"] = (
+                mode.iloc[0] if not mode.empty else grp["behavior"].iloc[0]
+            )
+    except Exception as e:
+        print(f"Error processing second {sec}: {e}")
+    return out
+
+
 def extract_one_second_features(
     df: pd.DataFrame,
     numeric_cols: List[str],
@@ -112,45 +163,18 @@ def extract_one_second_features(
 
     grouped = list(res.groupby("second"))
 
-    def _calc(group_data: Tuple[pd.Timestamp, pd.DataFrame]) -> Dict[str, any]:
-        sec, grp = group_data
-        out: Dict[str, any] = {"timestamp": sec}
-        try:
-            for col in numeric_cols:
-                arr = pd.to_numeric(grp[col], errors="coerce").dropna().to_numpy()
-                if arr.size == 0:
-                    out.update({
-                        f"mean_{col}": np.nan,
-                        f"median_{col}": np.nan,
-                        f"std_{col}": np.nan,
-                        f"min_{col}": np.nan,
-                        f"max_{col}": np.nan,
-                        f"skew_{col}": np.nan,
-                        f"kurtosis_{col}": np.nan,
-                    })
-                    continue
-                out[f"mean_{col}"] = arr.mean()
-                out[f"median_{col}"] = np.median(arr)
-                out[f"std_{col}"] = arr.std(ddof=1) if arr.size > 1 else 0.0
-                out[f"min_{col}"] = arr.min()
-                out[f"max_{col}"] = arr.max()
-                out[f"skew_{col}"] = skew(arr, bias=False) if arr.size > 2 else 0.0
-                out[f"kurtosis_{col}"] = (
-                    kurtosis(arr, fisher=False, bias=False) if arr.size > 3 else 0.0
-                )
-            if "behavior" in grp.columns:
-                mode = grp["behavior"].mode()
-                out["behavior"] = mode.iloc[0] if not mode.empty else grp["behavior"].iloc[0]
-        except Exception as e:
-            print(f"Error processing second {sec}: {e}")
-        return out
-
     if num_workers and num_workers > 1:
         ctx = multiprocessing.get_context("spawn")
         with ctx.Pool(processes=num_workers) as pool:
-            rows = pool.map(_calc, grouped)
+            rows = pool.map(
+                functools.partial(_calc_second_features, numeric_cols=numeric_cols),
+                grouped,
+            )
     else:
-        rows = [_calc(g) for g in grouped]
+        rows = [
+            _calc_second_features(g, numeric_cols=numeric_cols)
+            for g in grouped
+        ]
 
     features = pd.DataFrame(rows)
     return features.sort_values("timestamp").reset_index(drop=True)
