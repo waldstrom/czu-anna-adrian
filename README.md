@@ -6,9 +6,9 @@ _A structured machine learning pipeline for animal behavioral classification usi
 
 ## 📖 Overview
 
-This repository provides a comprehensive pipeline to classify animal behaviors from accelerometer and magnetometer sensor data. The pipeline includes:
+-This repository provides a comprehensive pipeline to classify animal behaviors from accelerometer and magnetometer sensor data. The pipeline includes:
 
-- **Data preprocessing:** smoothing, downsampling, feature extraction.
+- **Data preprocessing:** smoothing, downsampling, and train/test splitting.
 - **XGBoost model training:** balancing classes, correct evaluation.
 - **Inference workflow:** generating ethograms compatible with radio-collar analysis software.
 - **Organized experiment logging:** reproducible results, detailed console logs, metrics, and visualizations.
@@ -80,7 +80,7 @@ tune:
 ## ⚙️ Workflow
 
 ### Step 1: Preprocess Data
-Creates stratified train/test datasets with proper timestamp handling.
+Applies smoothing and downsampling before splitting the data into stratified train/test CSV files. Verbose statistics describe each step.
 
 ```bash
 python preprocess.py
@@ -93,7 +93,7 @@ This generates:
 ---
 
 ### Step 2: Train Model
-Performs smoothing, downsampling, feature extraction, class balancing, and training an XGBoost classifier.
+Loads the fully preprocessed data, extracts statistical features, balances classes, and trains an XGBoost classifier.
 Oversampling of minority classes can be toggled or relaxed via the
 `train.oversampling` section in `config.yaml`.
 The configuration file used for the run is copied to the experiment folder for reproducibility.
