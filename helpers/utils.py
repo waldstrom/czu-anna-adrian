@@ -1,6 +1,7 @@
 import os
 from datetime import datetime
 from typing import Dict, List, Tuple
+import multiprocessing
 
 import numpy as np
 import pandas as pd
@@ -86,7 +87,9 @@ def downsample_to_1hz_median(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def extract_one_second_features(
-    df: pd.DataFrame, numeric_cols: List[str]
+    df: pd.DataFrame,
+    numeric_cols: List[str],
+    num_workers: int = 1,
 ) -> pd.DataFrame:
     """Compute statistical features for each exact 1-second window.
 
@@ -107,31 +110,50 @@ def extract_one_second_features(
     res = df.copy()
     res["second"] = res["timestamp"].dt.floor("s")
 
-    feature_dict: Dict[str, pd.Series] = {}
-    grouped = res.groupby("second")
+    grouped = list(res.groupby("second"))
 
-    for col in numeric_cols:
-        feature_dict[f"mean_{col}"] = grouped[col].mean()
-        feature_dict[f"median_{col}"] = grouped[col].median()
-        feature_dict[f"std_{col}"] = grouped[col].std()
-        feature_dict[f"min_{col}"] = grouped[col].min()
-        feature_dict[f"max_{col}"] = grouped[col].max()
-        feature_dict[f"skew_{col}"] = grouped[col].apply(lambda x: skew(x.dropna()))
-        feature_dict[f"kurtosis_{col}"] = grouped[col].apply(
-            lambda x: kurtosis(x.dropna(), fisher=False)
-        )
+    def _calc(group_data: Tuple[pd.Timestamp, pd.DataFrame]) -> Dict[str, any]:
+        sec, grp = group_data
+        out: Dict[str, any] = {"timestamp": sec}
+        try:
+            for col in numeric_cols:
+                arr = pd.to_numeric(grp[col], errors="coerce").dropna().to_numpy()
+                if arr.size == 0:
+                    out.update({
+                        f"mean_{col}": np.nan,
+                        f"median_{col}": np.nan,
+                        f"std_{col}": np.nan,
+                        f"min_{col}": np.nan,
+                        f"max_{col}": np.nan,
+                        f"skew_{col}": np.nan,
+                        f"kurtosis_{col}": np.nan,
+                    })
+                    continue
+                out[f"mean_{col}"] = arr.mean()
+                out[f"median_{col}"] = np.median(arr)
+                out[f"std_{col}"] = arr.std(ddof=1) if arr.size > 1 else 0.0
+                out[f"min_{col}"] = arr.min()
+                out[f"max_{col}"] = arr.max()
+                out[f"skew_{col}"] = skew(arr, bias=False) if arr.size > 2 else 0.0
+                out[f"kurtosis_{col}"] = (
+                    kurtosis(arr, fisher=False, bias=False) if arr.size > 3 else 0.0
+                )
+            if "behavior" in grp.columns:
+                mode = grp["behavior"].mode()
+                out["behavior"] = mode.iloc[0] if not mode.empty else grp["behavior"].iloc[0]
+        except Exception as e:
+            print(f"Error processing second {sec}: {e}")
+        return out
 
-    features = pd.DataFrame(feature_dict)
-    features.index.name = "timestamp"
-    features.reset_index(inplace=True)
+    if num_workers and num_workers > 1:
+        ctx = multiprocessing.get_context("spawn")
+        with ctx.Pool(processes=num_workers) as pool:
+            rows = pool.map(_calc, grouped)
+    else:
+        rows = [_calc(g) for g in grouped]
 
-    if "behavior" in res.columns:
-        behav = grouped["behavior"].agg(
-            lambda x: x.mode()[0] if not x.mode().empty else x.iloc[0]
-        )
-        features["behavior"] = behav.values
-
-    return features
+    features = pd.DataFrame(rows)
+    return features.sort_values("timestamp").reset_index(drop=True)
 
 
 def extract_features(df: pd.DataFrame, window_size: int) -> Tuple[pd.DataFrame, List[str], List[pd.Timestamp]]:

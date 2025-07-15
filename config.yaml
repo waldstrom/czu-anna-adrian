@@ -7,6 +7,8 @@ preprocess:
   test_size: 0.15
   smoothing_window: 5
   smoothing_polyorder: 2
+  # Number of CPU cores to use when extracting features (-1 = all cores)
+  num_workers: -1
 
 train:
   train_data_path: "./processed_data/train.csv"

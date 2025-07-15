@@ -26,6 +26,7 @@ test_out = cfg["test_output_path"]
 test_size = cfg.get("test_size", 0.15)
 smoothing_window = cfg.get("smoothing_window", 5)
 smoothing_polyorder = cfg.get("smoothing_polyorder", 2)
+num_workers = cfg.get("num_workers", os.cpu_count())
 
 print(f"📂 Reading raw data from: {raw_path}")
 # test_size is the proportion reserved for testing
@@ -42,7 +43,7 @@ print("Applying Savitzky-Golay smoothing…")
 raw_df = smooth_signal(raw_df, numeric_cols, smoothing_window, smoothing_polyorder)
 print("Extracting 1-second statistical features…")
 smoothed_cols = [f"smoothed_{c}" for c in numeric_cols]
-feature_df = extract_one_second_features(raw_df, smoothed_cols)
+feature_df = extract_one_second_features(raw_df, smoothed_cols, num_workers=num_workers)
 
 print(f"\nData after feature extraction: {len(feature_df)} rows")
 if "behavior" in feature_df.columns:
