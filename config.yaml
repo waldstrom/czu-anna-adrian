@@ -21,7 +21,6 @@ train:
   smoothing_polyorder: 2
   # Duration in seconds for each feature extraction window
   feature_duration: 1
-  feature_window: 4
   oversampling:
     enabled: true
     mode: strict  # 'strict' or 'moderate'
@@ -44,7 +43,6 @@ inference:
   smoothing_polyorder: 2
   # Duration in seconds for each feature extraction window
   feature_duration: 1
-  feature_window: 4
   min_duration_path: "./data/min_duration_behav.csv"
 
 tune:
