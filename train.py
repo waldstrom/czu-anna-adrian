@@ -285,18 +285,21 @@ def main() -> None:
     )
     log("This dataset is used just for generating example predictions.")
     pred_df = load_sensor_data(pred_path, date_format="%m/%d/%Y")
-    pred_df = clean_numeric_columns(pred_df, columns)
 
-    # ------------------------------------------------------------------
-    # 4. Predict behaviors on new data
-    # ------------------------------------------------------------------
-    log("\n--- 4. Predicting Behaviors on New Data ---")
-    log("Applying the same preprocessing steps as before to the prediction data…")
-    pred_df = smooth_signal(
-        pred_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
-    )
     smoothed_cols = [f"smoothed_{c}" for c in columns]
-    features_inf = extract_one_second_features(pred_df, smoothed_cols)
+    feature_cols = [f"mean_{c}" for c in smoothed_cols]
+
+    log("\n--- 4. Predicting Behaviors on New Data ---")
+    if all(col in pred_df.columns for col in feature_cols):
+        log("Prediction file already contains extracted features. Skipping preprocessing.")
+        features_inf = pred_df.copy()
+    else:
+        log("Applying the same preprocessing steps as before to the prediction data…")
+        pred_df = clean_numeric_columns(pred_df, columns)
+        pred_df = smooth_signal(
+            pred_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
+        )
+        features_inf = extract_one_second_features(pred_df, smoothed_cols)
     X_inf = features_inf.drop(columns=["behavior", "timestamp"], errors="ignore")
     timestamps = features_inf["timestamp"]
     X_inf = X_inf.reindex(columns=feature_order, fill_value=0)
