@@ -8,3 +8,4 @@ matplotlib
 tensorboard
 optuna
 optuna-dashboard
+statsmodels

@@ -1,9 +1,9 @@
 preprocess:
-  raw_data_path: "./data/export_training_172.csv"
+  raw_data_path: "./data/combined_168_182.csv"
   train_output_path: "./processed_data/train.csv"
   test_output_path: "./processed_data/test.csv"
   # Portion of the raw data to allocate to the test set (between 0 and 1).
-  test_size: 0.15
+  test_size: 0.25
   smoothing_window: 5
   smoothing_polyorder: 2
 
@@ -26,17 +26,17 @@ train:
     booster: gbtree
     tree_method: hist
     grow_policy: lossguide
-    max_depth: 8
-    learning_rate: 0.05
-    gamma: 0.5
-    min_child_weight: 3
-    subsample: 0.8
-    colsample_bytree: 0.7
-    reg_alpha: 0.1
-    reg_lambda: 2
+    max_depth: 9
+    learning_rate: 0.0653
+    gamma: 1.348
+    min_child_weight: 8
+    subsample: 0.82
+    colsample_bytree: 0.62
+    reg_alpha: 0.44
+    reg_lambda: 3.378
     scale_pos_weight: null
     n_estimators: 1000
-    early_stopping_rounds: 30
+    early_stopping_rounds: null
     n_jobs: -1
 
 inference:
