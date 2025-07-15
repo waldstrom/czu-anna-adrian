@@ -5,9 +5,7 @@ import subprocess
 
 import optuna
 import yaml
-import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 from sklearn.metrics import accuracy_score
 from xgboost import XGBClassifier
@@ -49,17 +47,20 @@ def main() -> None:
     log = logger.info
 
     log("Loading and preparing data for tuning...")
-    df = load_sensor_data(train_cfg["train_data_path"], date_format="%d/%m/%Y")
-    df = smooth_signal(df, COLUMNS, train_cfg["smoothing_window"], train_cfg["smoothing_polyorder"])
-    df = downsample_to_1hz_median(df)
+    train_df = load_sensor_data(train_cfg["train_data_path"], date_format="%d/%m/%Y")
+    test_df = load_sensor_data(train_cfg["test_data_path"], date_format="%d/%m/%Y")
 
-    X, y, _ = extract_features(df, train_cfg["feature_window"])
+    train_df = smooth_signal(train_df, COLUMNS, train_cfg["smoothing_window"], train_cfg["smoothing_polyorder"])
+    train_df = downsample_to_1hz_median(train_df)
+    test_df = smooth_signal(test_df, COLUMNS, train_cfg["smoothing_window"], train_cfg["smoothing_polyorder"])
+    test_df = downsample_to_1hz_median(test_df)
+
+    X_train, y_train, _ = extract_features(train_df, train_cfg["feature_window"])
+    X_test, y_test, _ = extract_features(test_df, train_cfg["feature_window"])
     le = LabelEncoder()
-    y = le.fit_transform(y)
-
-    X_train, X_valid, y_train, y_valid = train_test_split(
-        X, y, test_size=0.2, stratify=y, random_state=42
-    )
+    le.fit(pd.concat([pd.Series(y_train), pd.Series(y_test)]))
+    y_train = le.transform(y_train)
+    y_test = le.transform(y_test)
 
     os_cfg = train_cfg.get("oversampling", {})
     X_train, y_train = oversample_minority(
@@ -70,24 +71,73 @@ def main() -> None:
         ratio=os_cfg.get("moderate_ratio", 1.0),
     )
 
+    search_space = {
+        "n_estimators": {"min": 200, "max": 2000},
+        "learning_rate": {"min": 0.01, "max": 0.3},
+        "max_depth": {"min": 3, "max": 10},
+        "subsample": {"min": 0.5, "max": 1.0},
+        "colsample_bytree": {"min": 0.5, "max": 1.0},
+        "gamma": {"min": 0.0, "max": 5.0},
+        "min_child_weight": {"min": 1, "max": 10},
+        "reg_alpha": {"min": 0.0, "max": 1.0},
+        "reg_lambda": {"min": 0.0, "max": 5.0},
+    }
+    search_space.update(tune_cfg.get("search_space", {}))
+
     def objective(trial: optuna.Trial) -> float:
         params = {
-            "n_estimators": trial.suggest_int("n_estimators", 200, 2000),
-            "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.3),
-            "max_depth": trial.suggest_int("max_depth", 3, 10),
-            "subsample": trial.suggest_float("subsample", 0.5, 1.0),
-            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.5, 1.0),
-            "gamma": trial.suggest_float("gamma", 0, 5),
-            "min_child_weight": trial.suggest_int("min_child_weight", 1, 10),
-            "reg_alpha": trial.suggest_float("reg_alpha", 0, 1.0),
-            "reg_lambda": trial.suggest_float("reg_lambda", 0, 5.0),
+            "n_estimators": trial.suggest_int(
+                "n_estimators",
+                search_space["n_estimators"]["min"],
+                search_space["n_estimators"]["max"],
+            ),
+            "learning_rate": trial.suggest_float(
+                "learning_rate",
+                search_space["learning_rate"]["min"],
+                search_space["learning_rate"]["max"],
+            ),
+            "max_depth": trial.suggest_int(
+                "max_depth",
+                search_space["max_depth"]["min"],
+                search_space["max_depth"]["max"],
+            ),
+            "subsample": trial.suggest_float(
+                "subsample",
+                search_space["subsample"]["min"],
+                search_space["subsample"]["max"],
+            ),
+            "colsample_bytree": trial.suggest_float(
+                "colsample_bytree",
+                search_space["colsample_bytree"]["min"],
+                search_space["colsample_bytree"]["max"],
+            ),
+            "gamma": trial.suggest_float(
+                "gamma",
+                search_space["gamma"]["min"],
+                search_space["gamma"]["max"],
+            ),
+            "min_child_weight": trial.suggest_int(
+                "min_child_weight",
+                search_space["min_child_weight"]["min"],
+                search_space["min_child_weight"]["max"],
+            ),
+            "reg_alpha": trial.suggest_float(
+                "reg_alpha",
+                search_space["reg_alpha"]["min"],
+                search_space["reg_alpha"]["max"],
+            ),
+            "reg_lambda": trial.suggest_float(
+                "reg_lambda",
+                search_space["reg_lambda"]["min"],
+                search_space["reg_lambda"]["max"],
+            ),
             "random_state": 42,
             "n_jobs": -1,
         }
         model = XGBClassifier(**params)
         model.fit(X_train, y_train)
-        preds = model.predict(X_valid)
-        return accuracy_score(y_valid, preds)
+        preds = model.predict(X_test)
+        return accuracy_score(y_test, preds)
 
     storage_path = os.path.join(exp_dir, "optuna.db")
     study = optuna.create_study(
@@ -95,25 +145,28 @@ def main() -> None:
         study_name="xgb_tuning",
         storage=f"sqlite:///{storage_path}",
     )
+
+    port = str(tune_cfg.get("port", 8080))
+    try:
+        subprocess.Popen(
+            [
+                "optuna-dashboard",
+                f"sqlite:///{storage_path}",
+                "--port",
+                port,
+                "--quiet",
+            ]
+        )
+        log(f"Optuna dashboard running on http://localhost:{port}")
+    except FileNotFoundError:
+        log("optuna-dashboard command not found. Install optuna-dashboard to use the web UI.")
+
     study.optimize(objective, n_trials=tune_cfg.get("n_trials", 20))
 
     with open(os.path.join(exp_dir, "best_params.yaml"), "w") as f:
         yaml.safe_dump(study.best_params, f)
     log(f"Best params: {study.best_params}")
     log(f"Study database stored at {storage_path}")
-
-    port = str(tune_cfg.get("port", 8080))
-    try:
-        subprocess.Popen([
-            "optuna-dashboard",
-            f"sqlite:///{storage_path}",
-            "--port",
-            port,
-            "--quiet",
-        ])
-        log(f"Optuna dashboard running on http://localhost:{port}")
-    except FileNotFoundError:
-        log("optuna-dashboard command not found. Install optuna-dashboard to use the web UI.")
 
 
 if __name__ == "__main__":
