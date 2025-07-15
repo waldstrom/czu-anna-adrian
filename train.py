@@ -25,13 +25,12 @@ from xgboost import XGBClassifier
 from helpers.utils import (
     create_experiment_folder,
     load_sensor_data,
-    smooth_signal,
-    downsample_to_1hz_median,
-    extract_features,
+    extract_one_second_features,
     oversample_minority,
-    clean_numeric_columns,
     enforce_min_duration,
     save_ethogram_csv,
+    clean_numeric_columns,
+    smooth_signal,
 )
 
 
@@ -78,20 +77,21 @@ def main() -> None:
     # ------------------------------------------------------------------
     train_path = cfg["train_data_path"]
     test_path = cfg["test_data_path"]
-    log(f"--- 1. Loading and Processing Training Data: {train_path} ---")
-    train_df = load_sensor_data(train_path, date_format="%d/%m/%Y")
-    log(f"--- Loading and Processing Test Data: {test_path} ---")
-    test_df = load_sensor_data(test_path, date_format="%d/%m/%Y")
-
     columns = ["Acc_x sm", "Acc_y sm", "Acc_z sm", "Mag_x", "Mag_y", "Mag_z", "VeDBA"]
-    log("\nTraining data behavior counts (1Hz):")
+    log(f"--- 1. Loading Training Features: {train_path} ---")
+    train_df = pd.read_csv(train_path, parse_dates=["timestamp"])
+    log(f"--- Loading Test Features: {test_path} ---")
+    test_df = pd.read_csv(test_path, parse_dates=["timestamp"])
+
+    log("\nTraining data behavior counts:")
     log(train_df["behavior"].value_counts())
-    log("\nTest data behavior counts (1Hz):")
+    log("\nTest data behavior counts:")
     log(test_df["behavior"].value_counts())
 
-    log("Extracting statistical features from each short window of data…")
-    X_train_df, y_train, _ = extract_features(train_df, cfg["feature_window"])
-    X_test_df, y_test, _ = extract_features(test_df, cfg["feature_window"])
+    X_train_df = train_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+    y_train = train_df["behavior"].tolist()
+    X_test_df = test_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+    y_test = test_df["behavior"].tolist()
     feature_order = X_train_df.columns.tolist()
     log("Encoding behavior labels into numbers the model can understand…")
     le = LabelEncoder()
@@ -295,8 +295,10 @@ def main() -> None:
     pred_df = smooth_signal(
         pred_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
     )
-    pred_df = downsample_to_1hz_median(pred_df)
-    X_inf, _, timestamps = extract_features(pred_df, cfg["feature_window"])
+    smoothed_cols = [f"smoothed_{c}" for c in columns]
+    features_inf = extract_one_second_features(pred_df, smoothed_cols)
+    X_inf = features_inf.drop(columns=["behavior", "timestamp"], errors="ignore")
+    timestamps = features_inf["timestamp"]
     X_inf = X_inf.reindex(columns=feature_order, fill_value=0)
     log("Running the model to get a behavior prediction for each time window…")
     preds_encoded = model.predict(X_inf)
@@ -313,26 +315,17 @@ def main() -> None:
 
     # also generate predictions on the training data for a full ethogram
     log("Generating ethogram for the training data as well…")
-    X_train_full, _, ts_train = extract_features(train_df, cfg["feature_window"])
-    X_train_full = X_train_full.reindex(columns=feature_order, fill_value=0)
-    preds_train = model.predict(X_train_full)
+    preds_train = model.predict(X_train_df)
     train_behav = le.inverse_transform(preds_train)
-    train_results = pd.DataFrame({"timestamp": ts_train, "predicted_behavior": train_behav})
+    train_results = pd.DataFrame({"timestamp": train_df["timestamp"], "predicted_behavior": train_behav})
     train_final = enforce_min_duration(train_results, min_dur)
 
-    combined = (
-        pd.concat([train_final, final])
-        .sort_values("timestamp")
-        .reset_index(drop=True)
-    )
-
-    expanded = pd.DataFrame([row for _, row in combined.iterrows() for _ in range(10)])
-    expanded = expanded.sort_values("timestamp").reset_index(drop=True)
+    combined = pd.concat([train_final, final]).sort_values("timestamp").reset_index(drop=True)
 
     timestamp = os.path.basename(exp_dir).split("experiment_")[-1]
     out_path = infer_cfg["output_file"].replace("<timestamp>", timestamp)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    save_ethogram_csv(expanded, out_path)
+    save_ethogram_csv(combined, out_path)
     log(f"Predictions saved to {out_path}")
 
 

@@ -13,7 +13,7 @@ from helpers.utils import (
     load_sensor_data,
     clean_numeric_columns,
     smooth_signal,
-    downsample_to_1hz_median,
+    extract_one_second_features,
 )
 
 print("🔍 Loading configuration from config.yaml so we know where the data lives…")
@@ -40,30 +40,31 @@ numeric_cols = ["Acc_x sm", "Acc_y sm", "Acc_z sm", "Mag_x", "Mag_y", "Mag_z", "
 raw_df = clean_numeric_columns(raw_df, numeric_cols)
 print("Applying Savitzky-Golay smoothing…")
 raw_df = smooth_signal(raw_df, numeric_cols, smoothing_window, smoothing_polyorder)
-print("Downsampling to 1 Hz with median aggregation…")
-raw_df = downsample_to_1hz_median(raw_df)
+print("Extracting 1-second statistical features…")
+smoothed_cols = [f"smoothed_{c}" for c in numeric_cols]
+feature_df = extract_one_second_features(raw_df, smoothed_cols)
 
-print(f"\nData after smoothing and downsampling: {len(raw_df)} rows")
-if "behavior" in raw_df.columns:
-    print("Behavior counts after downsampling:")
-    print(raw_df["behavior"].value_counts())
-print("\n--- Processed Data Summary ---")
-print(raw_df.describe(include='all'))
+print(f"\nData after feature extraction: {len(feature_df)} rows")
+if "behavior" in feature_df.columns:
+    print("Behavior counts after feature extraction:")
+    print(feature_df["behavior"].value_counts())
+print("\n--- Feature Data Summary ---")
+print(feature_df.describe(include='all'))
 
 print(
     f"\nNow splitting into train and test sets (test size={test_size})…"
 )
 
-stratify = raw_df["behavior"] if "behavior" in raw_df.columns else None
+stratify = feature_df["behavior"] if "behavior" in feature_df.columns else None
 train_df, test_df = train_test_split(
-    raw_df,
+    feature_df,
     test_size=test_size,
     random_state=42,
     stratify=stratify,
 )
 
 print(f"Training rows: {len(train_df)} | Test rows: {len(test_df)}")
-if "behavior" in raw_df.columns:
+if "behavior" in feature_df.columns:
     print("Train behavior counts:")
     print(train_df["behavior"].value_counts())
     print("Test behavior counts:")

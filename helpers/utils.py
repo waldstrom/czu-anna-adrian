@@ -5,6 +5,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 import pandas as pd
 from scipy.signal import savgol_filter
+from scipy.stats import skew, kurtosis
 
 
 def create_experiment_folder(base_dir: str) -> str:
@@ -82,6 +83,55 @@ def downsample_to_1hz_median(df: pd.DataFrame) -> pd.DataFrame:
 
     resampled = res.groupby("second", as_index=False).agg(agg)
     return resampled.rename(columns={"second": "timestamp"})
+
+
+def extract_one_second_features(
+    df: pd.DataFrame, numeric_cols: List[str]
+) -> pd.DataFrame:
+    """Compute statistical features for each exact 1-second window.
+
+    Parameters
+    ----------
+    df : DataFrame with a ``timestamp`` column and smoothed sensor columns
+    numeric_cols : columns for which to compute statistics
+
+    Returns
+    -------
+    DataFrame with one row per second containing statistics and optionally a
+    behavior label.
+    """
+
+    if "timestamp" not in df.columns:
+        raise ValueError("timestamp column required for feature extraction")
+
+    res = df.copy()
+    res["second"] = res["timestamp"].dt.floor("s")
+
+    feature_dict: Dict[str, pd.Series] = {}
+    grouped = res.groupby("second")
+
+    for col in numeric_cols:
+        feature_dict[f"mean_{col}"] = grouped[col].mean()
+        feature_dict[f"median_{col}"] = grouped[col].median()
+        feature_dict[f"std_{col}"] = grouped[col].std()
+        feature_dict[f"min_{col}"] = grouped[col].min()
+        feature_dict[f"max_{col}"] = grouped[col].max()
+        feature_dict[f"skew_{col}"] = grouped[col].apply(lambda x: skew(x.dropna()))
+        feature_dict[f"kurtosis_{col}"] = grouped[col].apply(
+            lambda x: kurtosis(x.dropna(), fisher=False)
+        )
+
+    features = pd.DataFrame(feature_dict)
+    features.index.name = "timestamp"
+    features.reset_index(inplace=True)
+
+    if "behavior" in res.columns:
+        behav = grouped["behavior"].agg(
+            lambda x: x.mode()[0] if not x.mode().empty else x.iloc[0]
+        )
+        features["behavior"] = behav.values
+
+    return features
 
 
 def extract_features(df: pd.DataFrame, window_size: int) -> Tuple[pd.DataFrame, List[str], List[pd.Timestamp]]:
