@@ -9,6 +9,18 @@ import numpy as np
 import pandas as pd
 from xgboost import XGBClassifier
 from sklearn.preprocessing import LabelEncoder
+from sklearn.metrics import (
+    classification_report,
+    accuracy_score,
+    confusion_matrix,
+    roc_auc_score,
+    cohen_kappa_score,
+    roc_curve,
+    precision_recall_curve,
+    auc,
+)
+from statsmodels.stats.proportion import proportion_confint
+import matplotlib.pyplot as plt
 
 from helpers.utils import (
     load_sensor_data,
@@ -46,12 +58,13 @@ def main(config_path: str = "config.yaml") -> None:
         cfg["smoothing_window"],
         cfg["smoothing_polyorder"],
     )
-    print("Extracting 1-second statistical features…")
+    print(f"Extracting {cfg.get('feature_duration', 1)}-second statistical features…")
     smoothed_cols = [f"smoothed_{c}" for c in COLUMNS_TO_SMOOTH]
     features_df = extract_one_second_features(
         df_smoothed,
         smoothed_cols,
         num_workers=os.cpu_count(),
+        duration=cfg.get("feature_duration", 1),
         progress=True,
     )
     X_infer = features_df.drop(columns=["behavior", "timestamp"], errors="ignore")
@@ -89,13 +102,115 @@ def main(config_path: str = "config.yaml") -> None:
 # ensure rows are strictly ordered in time before expanding
     final_results = final_results.sort_values("timestamp").reset_index(drop=True)
 
+    out_dir = os.path.dirname(cfg["output_file"])
+    metrics_dir = os.path.join(out_dir, "inference_metrics")
+    plots_dir = os.path.join(out_dir, "inference_plots")
+    os.makedirs(metrics_dir, exist_ok=True)
+    os.makedirs(plots_dir, exist_ok=True)
+
     final_results.to_csv(cfg["output_file"], sep=";", index=False)
     print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
 
     if "behavior" in features_df.columns:
+        y_true = features_df["behavior"]
+        y_pred = behaviors
+
+        acc = accuracy_score(y_true, y_pred)
+        cm = confusion_matrix(y_true, y_pred)
+        report = classification_report(y_true, y_pred, target_names=le.classes_, output_dict=True)
+
+        probs = model.predict_proba(X_infer)
+        y_true_onehot = pd.get_dummies(y_true)
+        auc_score = roc_auc_score(y_true_onehot, probs, multi_class="ovr")
+        kappa = cohen_kappa_score(y_true, y_pred)
+        ci_low, ci_high = proportion_confint(count=acc * len(y_true), nobs=len(y_true), alpha=0.05, method="normal")
+        ll = np.sum(np.log(probs[np.arange(len(y_true)), le.transform(y_true)]))
+        n_params = model.n_estimators * X_infer.shape[1]
+        aic = 2 * n_params - 2 * ll
+
+        metrics_df = pd.DataFrame({
+            "accuracy": [acc],
+            "auc": [auc_score],
+            "cohen_kappa": [kappa],
+            "ci_low": [ci_low],
+            "ci_high": [ci_high],
+            "aic": [aic],
+        })
+        metrics_df.to_csv(os.path.join(metrics_dir, "summary.csv"), index=False)
+        pd.DataFrame(cm, index=le.classes_, columns=le.classes_).to_csv(os.path.join(metrics_dir, "confusion_matrix.csv"))
+        rep_df = pd.DataFrame(report).transpose()
+        rep_df.to_csv(os.path.join(metrics_dir, "classification_report.csv"))
+
+        # plots
+        fig, ax = plt.subplots(figsize=(6, 6))
+        im = ax.imshow(cm, cmap="Blues")
+        ax.set_xticks(range(len(le.classes_)))
+        ax.set_yticks(range(len(le.classes_)))
+        ax.set_xticklabels(le.classes_, rotation=45, ha="right")
+        ax.set_yticklabels(le.classes_)
+        for i in range(cm.shape[0]):
+            for j in range(cm.shape[1]):
+                ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
+        ax.set_xlabel("Predicted")
+        ax.set_ylabel("True")
+        fig.tight_layout()
+        fig.savefig(os.path.join(plots_dir, "confusion_matrix.png"))
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(6, 6))
+        cm_norm = confusion_matrix(y_true, y_pred, normalize="true")
+        im = ax.imshow(cm_norm, cmap="Blues")
+        ax.set_xticks(range(len(le.classes_)))
+        ax.set_yticks(range(len(le.classes_)))
+        ax.set_xticklabels(le.classes_, rotation=45, ha="right")
+        ax.set_yticklabels(le.classes_)
+        for i in range(cm_norm.shape[0]):
+            for j in range(cm_norm.shape[1]):
+                ax.text(j, i, f"{cm_norm[i, j]:.2f}", ha="center", va="center", color="black")
+        ax.set_xlabel("Predicted")
+        ax.set_ylabel("True")
+        fig.tight_layout()
+        fig.savefig(os.path.join(plots_dir, "confusion_matrix_normalized.png"))
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(8, 6))
+        rep_df.loc[le.classes_, ["precision", "recall", "f1-score"]].plot.bar(ax=ax)
+        ax.set_ylim(0, 1)
+        ax.set_ylabel("score")
+        ax.set_title("Classification Report")
+        fig.tight_layout()
+        fig.savefig(os.path.join(plots_dir, "classification_report.png"))
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(8, 6))
+        for i, cls in enumerate(le.classes_):
+            fpr, tpr, _ = roc_curve(y_true_onehot.iloc[:, i], probs[:, i])
+            roc_auc = auc(fpr, tpr)
+            ax.plot(fpr, tpr, label=f"{cls} (AUC={roc_auc:.2f})")
+        ax.plot([0, 1], [0, 1], "k--")
+        ax.set_xlabel("False Positive Rate")
+        ax.set_ylabel("True Positive Rate")
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(os.path.join(plots_dir, "roc_curves.png"))
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(8, 6))
+        for i, cls in enumerate(le.classes_):
+            prec, rec, _ = precision_recall_curve(y_true_onehot.iloc[:, i], probs[:, i])
+            pr_auc = auc(rec, prec)
+            ax.plot(rec, prec, label=f"{cls} (AUC={pr_auc:.2f})")
+        ax.set_xlabel("Recall")
+        ax.set_ylabel("Precision")
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(os.path.join(plots_dir, "precision_recall_curves.png"))
+        plt.close(fig)
+
         comp_df = features_df[["timestamp", "behavior"]].copy()
         comp_df["predicted_behavior"] = final_results["predicted_behavior"]
         pdf_path = cfg.get("comparison_plot_path", "hourly_comparison.pdf")
+        pdf_path = os.path.join(plots_dir, os.path.basename(pdf_path))
         print(f"Creating hourly comparison plot at {pdf_path}…")
         plot_hourly_comparison(comp_df, pdf_path)
 

@@ -6,6 +6,7 @@ preprocess:
   test_size: 0.25
   smoothing_window: 5
   smoothing_polyorder: 2
+  feature_duration: 1
   num_workers: -1
 
 train:
@@ -15,6 +16,7 @@ train:
   experiment_base_dir: "./experiments"
   smoothing_window: 5
   smoothing_polyorder: 2
+  feature_duration: 1
   feature_window: 4
   oversampling:
     enabled: true
@@ -47,6 +49,7 @@ inference:
   comparison_plot_path: "./experiments/experiment_<timestamp>/hourly_comparison.pdf"
   smoothing_window: 5
   smoothing_polyorder: 2
+  feature_duration: 1
   feature_window: 4
   min_duration_path: "./data/min_duration_behav.csv"
 

@@ -145,9 +145,10 @@ def extract_one_second_features(
     numeric_cols: List[str],
     num_workers: int = 1,
     *,
+    duration: int = 1,
     progress: bool = False,
 ) -> pd.DataFrame:
-    """Compute statistical features for each exact 1-second window.
+    """Compute statistical features for fixed-duration windows.
 
     Parameters
     ----------
@@ -156,7 +157,8 @@ def extract_one_second_features(
 
     Returns
     -------
-    DataFrame with one row per second containing statistics and optionally a
+    ``duration`` controls the size of each window in seconds. The returned
+    DataFrame contains one row per window with statistics and optionally a
     behavior label.
     """
 
@@ -164,7 +166,7 @@ def extract_one_second_features(
         raise ValueError("timestamp column required for feature extraction")
 
     res = df.copy()
-    res["second"] = res["timestamp"].dt.floor("s")
+    res["second"] = res["timestamp"].dt.floor(f"{duration}S")
 
     grouped = list(res.groupby("second"))
     total = len(grouped)

@@ -38,6 +38,9 @@ preprocess:
   test_output_path: "./processed_data/test.csv"
   # Fraction of data reserved for testing
   test_size: 0.15
+  smoothing_window: 5
+  smoothing_polyorder: 2
+  feature_duration: 1
 
 train:
   train_data_path: "./processed_data/train.csv"
@@ -46,6 +49,7 @@ train:
   experiment_base_dir: "./experiments"
   smoothing_window: 5
   smoothing_polyorder: 2
+  feature_duration: 1
   feature_window: 4
   oversampling:
     enabled: true
@@ -66,6 +70,7 @@ inference:
   output_file: "<experiment_folder>/predicted_ethogram.csv"
   smoothing_window: 5
   smoothing_polyorder: 2
+  feature_duration: 1
   feature_window: 4
   min_duration_path: "./data/min_duration_behav.csv"
 
