@@ -36,6 +36,8 @@ preprocess:
   raw_data_path: "./data/export_training_172.csv"
   train_output_path: "./processed_data/train.csv"
   test_output_path: "./processed_data/test.csv"
+  # Fraction of data reserved for testing
+  test_size: 0.15
 
 train:
   train_data_path: "./processed_data/train.csv"

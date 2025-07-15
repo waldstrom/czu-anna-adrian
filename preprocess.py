@@ -18,15 +18,22 @@ with open("config.yaml") as f:
 raw_path = cfg["raw_data_path"]
 train_out = cfg["train_output_path"]
 test_out = cfg["test_output_path"]
+test_size = cfg.get("test_size", 0.15)
 
 print(f"📂 Reading raw data from: {raw_path}")
+# test_size is the proportion reserved for testing
 # Load raw data (assume day-first dates by default)
 raw_df = load_sensor_data(raw_path, date_format="%d/%m/%Y")
-print(f"   Loaded {len(raw_df)} rows. Now splitting into train and test sets…")
+print(
+    f"   Loaded {len(raw_df)} rows. Now splitting into train and test sets (test size={test_size})…"
+)
 
 stratify = raw_df["behavior"] if "behavior" in raw_df.columns else None
 train_df, test_df = train_test_split(
-    raw_df, test_size=0.2, random_state=42, stratify=stratify
+    raw_df,
+    test_size=test_size,
+    random_state=42,
+    stratify=stratify,
 )
 
 print("   Saving the split datasets so they can be used later on…")
