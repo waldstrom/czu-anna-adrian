@@ -2,6 +2,9 @@ preprocess:
   raw_data_path: "./data/export_training_172.csv"
   train_output_path: "./processed_data/train.csv"
   test_output_path: "./processed_data/test.csv"
+  # Portion of the raw data to allocate to the test set (between 0 and 1).
+  # The remaining data is used for training. Default is 15%.
+  test_size: 0.15
 
 train:
   train_data_path: "./processed_data/train.csv"
