@@ -12,7 +12,6 @@ _A structured machine learning pipeline for animal behavioral classification usi
 - **XGBoost model training:** balancing classes, correct evaluation.
 - **Inference workflow:** generating ethograms compatible with radio-collar analysis software.
 - **Organized experiment logging:** reproducible results, detailed console logs, metrics, and visualizations.
-- **Refactored pipeline script:** `pipeline.py` orchestrates preprocessing, training, evaluation, and inference with strict temporal splits.
 
 ---
 

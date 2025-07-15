@@ -8,4 +8,3 @@ matplotlib
 tensorboard
 optuna
 optuna-dashboard
-imbalanced-learn
