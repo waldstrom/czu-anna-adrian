@@ -35,6 +35,7 @@ inference:
   weights_path: "./experiments/experiment_20250715_162919/models/xgb_model.json"
   input_file: "./data/export_training_172.csv"
   output_file: "./experiments/experiment_20250715_162919/predicted_ethogram_172.csv"
+  comparison_plot_path: "./experiments/experiment_20250715_162919/hourly_comparison.pdf"
   smoothing_window: 5
   smoothing_polyorder: 2
   feature_window: 4
