@@ -69,7 +69,7 @@ def main(config_path: str = "config.yaml") -> None:
     # load label classes saved during training
     classes_path = os.path.join(os.path.dirname(cfg["weights_path"]), "classes.npy")
     le = LabelEncoder()
-    le.classes_ = np.load(classes_path)
+    le.classes_ = np.load(classes_path, allow_pickle=True)
     print("Label classes loaded:", list(le.classes_))
 
     print("Running inference to classify each window…")
