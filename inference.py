@@ -55,6 +55,9 @@ min_durations = pd.read_csv(cfg["data"]["min_duration_path"]).set_index('Behavio
 print("Ensuring predicted behaviors last at least the minimum duration…")
 final_results = enforce_min_duration(results, min_durations)
 
+# ensure rows are strictly ordered in time before expanding
+final_results = final_results.sort_values("timestamp").reset_index(drop=True)
+
 final_results_expanded = pd.DataFrame([
     row for _, row in final_results.iterrows() for _ in range(10)
 ])

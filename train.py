@@ -319,8 +319,14 @@ def main() -> None:
     train_results = pd.DataFrame({"timestamp": ts_train, "predicted_behavior": train_behav})
     train_final = enforce_min_duration(train_results, min_dur)
 
-    combined = pd.concat([train_final, final]).sort_values("timestamp").reset_index(drop=True)
+    combined = (
+        pd.concat([train_final, final])
+        .sort_values("timestamp")
+        .reset_index(drop=True)
+    )
+
     expanded = pd.DataFrame([row for _, row in combined.iterrows() for _ in range(10)])
+    expanded = expanded.sort_values("timestamp").reset_index(drop=True)
 
     timestamp = os.path.basename(exp_dir).split("experiment_")[-1]
     out_path = cfg["inference"]["output_file"].replace("<timestamp>", timestamp)
