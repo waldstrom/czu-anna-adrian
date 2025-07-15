@@ -49,7 +49,7 @@ def main() -> None:
     log = logger.info
 
     log("Loading and preparing data for tuning...")
-    df = load_sensor_data(train_cfg["raw_data_path"], date_format="%d/%m/%Y")
+    df = load_sensor_data(train_cfg["train_data_path"], date_format="%d/%m/%Y")
     df = smooth_signal(df, COLUMNS, train_cfg["smoothing_window"], train_cfg["smoothing_polyorder"])
     df = downsample_to_1hz_median(df)
 

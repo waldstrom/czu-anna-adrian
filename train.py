@@ -8,7 +8,6 @@ import yaml
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 from sklearn.metrics import (
     classification_report,
@@ -77,10 +76,12 @@ def main() -> None:
     # ------------------------------------------------------------------
     # 1. Load and process training data
     # ------------------------------------------------------------------
-    train_path = cfg["raw_data_path"]
+    train_path = cfg["train_data_path"]
+    test_path = cfg["test_data_path"]
     log(f"--- 1. Loading and Processing Training Data: {train_path} ---")
-    log("Reading the raw CSV and parsing timestamps…")
     train_df = load_sensor_data(train_path, date_format="%d/%m/%Y")
+    log(f"--- Loading and Processing Test Data: {test_path} ---")
+    test_df = load_sensor_data(test_path, date_format="%d/%m/%Y")
 
     columns = ["Acc_x sm", "Acc_y sm", "Acc_z sm", "Mag_x", "Mag_y", "Mag_z", "VeDBA"]
     log("Applying smoothing to remove sensor noise…")
@@ -89,26 +90,34 @@ def main() -> None:
     )
     log("Downsampling to 1 Hz so each second has a single summary row…")
     train_df = downsample_to_1hz_median(train_df)
+    test_df = smooth_signal(
+        test_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
+    )
+    test_df = downsample_to_1hz_median(test_df)
     log("\nTraining data behavior counts (1Hz):")
     log(train_df["behavior"].value_counts())
+    log("\nTest data behavior counts (1Hz):")
+    log(test_df["behavior"].value_counts())
 
     log("Extracting statistical features from each short window of data…")
-    X, y, _ = extract_features(train_df, cfg["feature_window"])
-    feature_order = X.columns.tolist()
+    X_train_df, y_train, _ = extract_features(train_df, cfg["feature_window"])
+    X_test_df, y_test, _ = extract_features(test_df, cfg["feature_window"])
+    feature_order = X_train_df.columns.tolist()
     log("Encoding behavior labels into numbers the model can understand…")
     le = LabelEncoder()
-    y_encoded = le.fit_transform(y)
+    le.fit(pd.concat([pd.Series(y_train), pd.Series(y_test)]))
+    y_train_enc = le.transform(y_train)
+    y_test_enc = le.transform(y_test)
 
     # ------------------------------------------------------------------
     # 2. Train model
     # ------------------------------------------------------------------
     log("\n--- 2. Training Model (XGBoost) ---")
     log("Class distribution before oversampling (encoded):")
-    log(pd.Series(y_encoded).value_counts())
+    log(pd.Series(y_train_enc).value_counts())
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y_encoded, stratify=y_encoded, test_size=0.35, random_state=42
-    )
+    X_train, y_train = X_train_df, y_train_enc
+    X_test, y_test = X_test_df, y_test_enc
     overs_cfg = cfg.get("oversampling", {})
     os_enabled = overs_cfg.get("enabled", True)
     os_mode = overs_cfg.get("mode", "strict")
@@ -157,7 +166,7 @@ def main() -> None:
     ci_low, ci_high = proportion_confint(count=acc * len(y_test), nobs=len(y_test), alpha=0.05, method="normal")
     # pseudo AIC based on negative log-likelihood
     ll = np.sum(np.log(probs[np.arange(len(y_test)), y_test]))
-    n_params = model.n_estimators * X.shape[1]
+    n_params = model.n_estimators * X_train_bal.shape[1]
     aic = 2 * n_params - 2 * ll
     log(f"AUC: {auc_score:.3f}")
     log(f"Cohen's kappa: {kappa:.3f}")
