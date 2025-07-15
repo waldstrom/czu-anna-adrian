@@ -313,6 +313,7 @@ def main() -> None:
             pred_df,
             smoothed_cols,
             num_workers=os.cpu_count(),
+            duration=cfg.get("feature_duration", 1),
         )
     X_inf = features_inf.drop(columns=["behavior", "timestamp"], errors="ignore")
     timestamps = features_inf["timestamp"]

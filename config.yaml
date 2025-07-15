@@ -7,6 +7,8 @@ preprocess:
   test_size: 0.15
   smoothing_window: 5
   smoothing_polyorder: 2
+  # Duration in seconds for each feature extraction window
+  feature_duration: 1
   # Number of CPU cores to use when extracting features (-1 = all cores)
   num_workers: -1
 
@@ -17,6 +19,8 @@ train:
   experiment_base_dir: "./experiments"
   smoothing_window: 5
   smoothing_polyorder: 2
+  # Duration in seconds for each feature extraction window
+  feature_duration: 1
   feature_window: 4
   oversampling:
     enabled: true
@@ -38,6 +42,8 @@ inference:
   comparison_plot_path: "./experiments/experiment_20250715_162919/hourly_comparison.pdf"
   smoothing_window: 5
   smoothing_polyorder: 2
+  # Duration in seconds for each feature extraction window
+  feature_duration: 1
   feature_window: 4
   min_duration_path: "./data/min_duration_behav.csv"
 
