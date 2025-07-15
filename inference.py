@@ -36,7 +36,7 @@ print("Applying smoothing filter to reduce noise…")
 df_smoothed = smooth_signal(df, COLUMNS_TO_SMOOTH, cfg['smoothing_window'], cfg['smoothing_polyorder'])
 print("Extracting 1-second statistical features…")
 smoothed_cols = [f"smoothed_{c}" for c in COLUMNS_TO_SMOOTH]
-features_df = extract_one_second_features(df_smoothed, smoothed_cols)
+features_df = extract_one_second_features(df_smoothed, smoothed_cols, num_workers=os.cpu_count())
 X_infer = features_df.drop(columns=["behavior", "timestamp"], errors="ignore")
 timestamps = features_df["timestamp"]
 

@@ -296,7 +296,7 @@ def main() -> None:
         pred_df, columns, cfg["smoothing_window"], cfg["smoothing_polyorder"]
     )
     smoothed_cols = [f"smoothed_{c}" for c in columns]
-    features_inf = extract_one_second_features(pred_df, smoothed_cols)
+    features_inf = extract_one_second_features(pred_df, smoothed_cols, num_workers=os.cpu_count())
     X_inf = features_inf.drop(columns=["behavior", "timestamp"], errors="ignore")
     timestamps = features_inf["timestamp"]
     X_inf = X_inf.reindex(columns=feature_order, fill_value=0)

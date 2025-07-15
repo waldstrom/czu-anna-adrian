@@ -6,6 +6,7 @@ preprocess:
   test_size: 0.25
   smoothing_window: 5
   smoothing_polyorder: 2
+  num_workers: -1
 
 train:
   train_data_path: "./processed_data/train.csv"
