@@ -1,5 +1,5 @@
 preprocess:
-  raw_data_path: "./data/export_training_172.csv"
+  raw_data_path: "./data/combined_168_182.csv"
   train_output_path: "./processed_data/train.csv"
   test_output_path: "./processed_data/test.csv"
   # Portion of the raw data to allocate to the test set (between 0 and 1).
@@ -21,7 +21,7 @@ train:
     mode: strict  # 'strict' or 'moderate'
     moderate_ratio: 0.5
   xgboost_params:
-    n_estimators: 200
+    n_estimators: 1000
     learning_rate: 0.1
     max_depth: 7
     subsample: 0.8
