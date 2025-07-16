@@ -124,9 +124,7 @@ def main(config_path: str = "config.yaml") -> None:
         auc_score = roc_auc_score(y_true_onehot, probs, multi_class="ovr")
         kappa = cohen_kappa_score(y_true, y_pred)
         ci_low, ci_high = proportion_confint(count=acc * len(y_true), nobs=len(y_true), alpha=0.05, method="normal")
-        ll = np.sum(np.log(probs[np.arange(len(y_true)), le.transform(y_true)]))
-        n_params = model.n_estimators * X_infer.shape[1]
-        aic = 2 * n_params - 2 * ll
+
 
         metrics_df = pd.DataFrame({
             "accuracy": [acc],
@@ -134,7 +132,6 @@ def main(config_path: str = "config.yaml") -> None:
             "cohen_kappa": [kappa],
             "ci_low": [ci_low],
             "ci_high": [ci_high],
-            "aic": [aic],
         })
         metrics_df.to_csv(os.path.join(metrics_dir, "summary.csv"), index=False)
         pd.DataFrame(cm, index=le.classes_, columns=le.classes_).to_csv(os.path.join(metrics_dir, "confusion_matrix.csv"))
