@@ -1,8 +1,10 @@
 import os
+import io
 from datetime import datetime
 from typing import Dict, List, Tuple
 import multiprocessing
 import functools
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -12,6 +14,8 @@ from matplotlib.backends.backend_pdf import PdfPages
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
 from matplotlib.patches import Patch
+from PyPDF2 import PdfMerger
+from tqdm import tqdm
 
 # ---------------------------------------------------------------------------
 # Behaviour colour definitions used across the project
@@ -381,9 +385,113 @@ def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
     with open(path, "w", newline="") as f:
         for line in header:
             f.write(line + "\n")
-        df[["date", "start", "duration", "behavior", "decimal", "events width"]].to_csv(
-            f, sep=";", index=False, header=False
+    df[["date", "start", "duration", "behavior", "decimal", "events width"]].to_csv(
+        f, sep=";", index=False, header=False
+    )
+
+
+def _render_hour_page(args: Tuple[pd.Timestamp, Dict[str, List], str, str, List[str]]) -> bytes:
+    """Worker helper to render a single hour for ``plot_hourly_comparison``."""
+    hour, grp_dict, gt_col, pred_col, categories = args
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import ListedColormap
+
+    grp = pd.DataFrame(grp_dict)
+    cat_to_color = {
+        c: (np.array(BEHAVIOR_COLORS.get(c, plt.get_cmap("tab20")(i))) / 255.0)
+        for i, c in enumerate(categories)
+    }
+    cmap = ListedColormap([cat_to_color[c] for c in categories])
+    cat_to_idx = {c: i for i, c in enumerate(categories)}
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 2), sharey=True)
+    for ax, col, title in zip(
+        axes,
+        [gt_col, pred_col],
+        ["Ground Truth", "Prediction"],
+    ):
+        codes = [cat_to_idx.get(b, 0) for b in grp[col]]
+        ax.imshow([codes], aspect="auto", cmap=cmap, vmin=0, vmax=len(categories) - 1)
+        ax.set_title(title, fontsize=8)
+        ax.set_yticks([])
+        ticks = np.linspace(0, len(codes) - 1, 7, dtype=int)
+        ax.set_xticks(ticks)
+        labels = [
+            (grp["timestamp"].iloc[0] + pd.Timedelta(seconds=int(t))).strftime("%H:%M")
+            for t in ticks
+        ]
+        ax.set_xticklabels(labels, rotation=45, fontsize=6)
+
+    handles = [plt.Rectangle((0, 0), 1, 1, color=cmap(i)) for i in range(len(categories))]
+    axes[-1].legend(handles, categories, bbox_to_anchor=(1.05, 1), loc="upper left", fontsize=6)
+    fig.suptitle(pd.to_datetime(hour).strftime("%Y-%m-%d %H:00"), fontsize=10)
+    fig.tight_layout()
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="pdf")
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _render_matrix_page(args: Tuple[np.ndarray, np.ndarray | None, List[str], int, int, int]) -> bytes:
+    """Worker helper to render a single page for ``plot_ethogram_matrix``."""
+    pred_page, gt_page, page_labels, rows_per_page, seconds_per_row, feature_duration = args
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
+
+    if gt_page is not None:
+        fig, axes = plt.subplots(1, 2, figsize=(8.27, 11.69), sharey=True)
+        mats = [gt_page, pred_page]
+        titles = ["Ground Truth", "Prediction"]
+    else:
+        fig, axes = plt.subplots(1, 1, figsize=(8.27, 11.69))
+        axes = [axes]
+        mats = [pred_page]
+        titles = ["Prediction"]
+
+    for ax, mat, title in zip(axes, mats, titles):
+        ax.imshow(
+            mat,
+            aspect="auto",
+            interpolation="nearest",
+            cmap=BEHAVIOR_CMAP,
+            vmin=0,
+            vmax=len(BEHAVIOR_COLORS),
         )
+        for x in range(60, seconds_per_row, 60):
+            ax.axvline(x / feature_duration - 0.5, color="black", linewidth=0.2)
+        for y in range(1, mat.shape[0]):
+            ax.axhline(y - 0.5, color="black", linewidth=0.2)
+        ax.set_xlim(-0.5, mat.shape[1] - 0.5)
+
+        ax.set_yticks(np.arange(mat.shape[0]) + 0.5)
+        ax.set_yticklabels(page_labels, fontsize=6)
+        offset = 2.5 * rows_per_page / (fig.get_figheight() * 25.4)
+        for tick in ax.yaxis.get_major_ticks():
+            tick.label1.set_verticalalignment("center")
+            x, y = tick.label1.get_position()
+            tick.label1.set_y(y + offset)
+        ax.set_xticks([])
+        ax.set_title(title, fontsize=8)
+
+    handles = [Patch(facecolor=BEHAVIOR_CMAP(i + 1)) for i in range(len(BEHAVIOR_COLORS))]
+    axes[-1].legend(
+        handles,
+        list(BEHAVIOR_COLORS.keys()),
+        loc="upper center",
+        bbox_to_anchor=(0.5, 1.05),
+        ncol=4,
+        fontsize=6,
+    )
+
+    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    buf = io.BytesIO()
+    fig.savefig(buf, format="pdf")
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
 
 
 def plot_hourly_comparison(
@@ -391,6 +499,9 @@ def plot_hourly_comparison(
     output_pdf: str,
     ground_truth_col: str = "behavior",
     pred_col: str = "predicted_behavior",
+    *,
+    num_workers: int | None = 1,
+    progress: bool = True,
 ) -> None:
     """Save a side-by-side hourly comparison of ground truth vs predictions."""
 
@@ -401,42 +512,37 @@ def plot_hourly_comparison(
     data["hour"] = data["timestamp"].dt.floor("h")
     categories = sorted(set(data[ground_truth_col]).union(set(data[pred_col])))
 
-    cat_to_color = {}
-    for cat in categories:
-        if cat in BEHAVIOR_COLORS:
-            cat_to_color[cat] = tuple(np.array(BEHAVIOR_COLORS[cat]) / 255.0)
-        else:
-            cat_to_color[cat] = plt.get_cmap("tab20")(len(cat_to_color))
+    tasks = [
+        (
+            hour,
+            grp[["timestamp", ground_truth_col, pred_col]].to_dict("list"),
+            ground_truth_col,
+            pred_col,
+            categories,
+        )
+        for hour, grp in data.groupby("hour")
+    ]
 
-    cmap = ListedColormap([cat_to_color[c] for c in categories])
-    cat_to_idx = {c: i for i, c in enumerate(categories)}
+    results: list[bytes] = []
+    if num_workers and num_workers > 1:
+        with ProcessPoolExecutor(max_workers=num_workers) as exe:
+            iterator = exe.map(_render_hour_page, tasks)
+            if progress:
+                iterator = tqdm(iterator, total=len(tasks), desc="Hours")
+            for page in iterator:
+                results.append(page)
+    else:
+        iterator = tasks
+        if progress:
+            iterator = tqdm(iterator, total=len(tasks), desc="Hours")
+        for t in iterator:
+            results.append(_render_hour_page(t))
 
-    with PdfPages(output_pdf) as pdf:
-        for hour, grp in data.groupby("hour"):
-            fig, axes = plt.subplots(1, 2, figsize=(10, 2), sharey=True)
-            for ax, col, title in zip(
-                axes,
-                [ground_truth_col, pred_col],
-                ["Ground Truth", "Prediction"],
-            ):
-                codes = [cat_to_idx.get(b, 0) for b in grp[col]]
-                ax.imshow([codes], aspect="auto", cmap=cmap, vmin=0, vmax=len(categories) - 1)
-                ax.set_title(title, fontsize=8)
-                ax.set_yticks([])
-                ticks = np.linspace(0, len(codes) - 1, 7, dtype=int)
-                ax.set_xticks(ticks)
-                labels = [
-                    (grp["timestamp"].iloc[0] + pd.Timedelta(seconds=int(t))).strftime("%H:%M")
-                    for t in ticks
-                ]
-                ax.set_xticklabels(labels, rotation=45, fontsize=6)
-
-            handles = [plt.Rectangle((0, 0), 1, 1, color=cmap(i)) for i in range(len(categories))]
-            axes[-1].legend(handles, categories, bbox_to_anchor=(1.05, 1), loc="upper left", fontsize=6)
-            fig.suptitle(hour.strftime("%Y-%m-%d %H:00"), fontsize=10)
-            fig.tight_layout()
-            pdf.savefig(fig)
-            plt.close(fig)
+    merger = PdfMerger()
+    for page in results:
+        merger.append(io.BytesIO(page))
+    merger.write(output_pdf)
+    merger.close()
 
 
 def plot_ethogram_matrix(
@@ -448,6 +554,8 @@ def plot_ethogram_matrix(
     seconds_per_row: int = 300,
     rows_per_page: int = 40,
     feature_duration: int = 4,
+    num_workers: int | None = 1,
+    progress: bool = True,
 ) -> None:
     """Visualise predictions as a matrix of 5-minute bars.
 
@@ -548,70 +656,53 @@ def plot_ethogram_matrix(
     pred_matrix = np.array(pred_blocks)
     gt_matrix = np.array(gt_blocks) if gt_blocks is not None else None
 
-    with PdfPages(output_pdf) as pdf:
-        total_rows = len(pred_matrix)
-        for start_row in range(0, total_rows, rows_per_page):
-            pred_page = pred_matrix[start_row : start_row + rows_per_page]
-            gt_page = (
-                gt_matrix[start_row : start_row + rows_per_page]
-                if gt_matrix is not None
-                else None
-            )
-            page_labels = labels[start_row : start_row + len(pred_page)]
+    total_rows = len(pred_matrix)
+    tasks = []
+    for start_row in range(0, total_rows, rows_per_page):
+        pred_page = pred_matrix[start_row : start_row + rows_per_page]
+        gt_page = (
+            gt_matrix[start_row : start_row + rows_per_page]
+            if gt_matrix is not None
+            else None
+        )
+        page_labels = labels[start_row : start_row + len(pred_page)]
 
-            missing = rows_per_page - pred_page.shape[0]
-            if missing > 0:
-                pred_page = np.pad(pred_page, ((0, missing), (0, 0)), constant_values=0)
-                if gt_page is not None:
-                    gt_page = np.pad(gt_page, ((0, missing), (0, 0)), constant_values=0)
-                page_labels += [""] * missing
-
+        missing = rows_per_page - pred_page.shape[0]
+        if missing > 0:
+            pred_page = np.pad(pred_page, ((0, missing), (0, 0)), constant_values=0)
             if gt_page is not None:
-                fig, axes = plt.subplots(1, 2, figsize=(8.27, 11.69), sharey=True)
-                mats = [gt_page, pred_page]
-                titles = ["Ground Truth", "Prediction"]
-            else:
-                fig, axes = plt.subplots(1, 1, figsize=(8.27, 11.69))
-                axes = [axes]
-                mats = [pred_page]
-                titles = ["Prediction"]
+                gt_page = np.pad(gt_page, ((0, missing), (0, 0)), constant_values=0)
+            page_labels += [""] * missing
 
-            for ax, mat, title in zip(axes, mats, titles):
-                im = ax.imshow(
-                    mat,
-                    aspect="auto",
-                    interpolation="nearest",
-                    cmap=BEHAVIOR_CMAP,
-                    vmin=0,
-                    vmax=len(BEHAVIOR_COLORS),
-                )
-                for x in range(60, seconds_per_row, 60):
-                    ax.axvline(x / feature_duration - 0.5, color="black", linewidth=0.2)
-                for y in range(1, mat.shape[0]):
-                    ax.axhline(y - 0.5, color="black", linewidth=0.2)
-                ax.set_xlim(-0.5, mat.shape[1] - 0.5)
-
-                ax.set_yticks(np.arange(mat.shape[0]) + 0.5)
-                ax.set_yticklabels(page_labels, fontsize=6)
-                offset = 2.5 * rows_per_page / (fig.get_figheight() * 25.4)
-                for tick in ax.yaxis.get_major_ticks():
-                    tick.label1.set_verticalalignment("center")
-                    x, y = tick.label1.get_position()
-                    tick.label1.set_y(y + offset)
-                ax.set_xticks([])
-                ax.set_title(title, fontsize=8)
-
-            handles = [Patch(facecolor=BEHAVIOR_CMAP(i + 1)) for i in range(len(BEHAVIOR_COLORS))]
-            axes[-1].legend(
-                handles,
-                list(BEHAVIOR_COLORS.keys()),
-                loc="upper center",
-                bbox_to_anchor=(0.5, 1.05),
-                ncol=4,
-                fontsize=6,
+        tasks.append(
+            (
+                pred_page,
+                gt_page,
+                page_labels,
+                rows_per_page,
+                seconds_per_row,
+                feature_duration,
             )
+        )
 
-            fig.tight_layout(rect=[0, 0, 1, 0.95])
-            pdf.savefig(fig)
-            plt.close(fig)
+    results: list[bytes] = []
+    if num_workers and num_workers > 1:
+        with ProcessPoolExecutor(max_workers=num_workers) as exe:
+            iterator = exe.map(_render_matrix_page, tasks)
+            if progress:
+                iterator = tqdm(iterator, total=len(tasks), desc="Pages")
+            for page in iterator:
+                results.append(page)
+    else:
+        iterator = tasks
+        if progress:
+            iterator = tqdm(iterator, total=len(tasks), desc="Pages")
+        for t in iterator:
+            results.append(_render_matrix_page(t))
+
+    merger = PdfMerger()
+    for page in results:
+        merger.append(io.BytesIO(page))
+    merger.write(output_pdf)
+    merger.close()
 

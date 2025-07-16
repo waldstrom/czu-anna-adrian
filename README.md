@@ -157,8 +157,9 @@ python tune.py
 ### Step 3: Run Inference
 Generates ethogram predictions at 10 Hz, ensuring compatibility with analysis software.
 Rows in the final CSV are sorted chronologically so behaviors play back in order.
-Feature extraction now displays a progress bar and a multi-page PDF compares the
-ground truth categories with the new predictions.
+Both feature extraction and PDF generation now show progress bars. PDF creation
+uses multiple CPU cores for faster processing and outputs a multi-page
+comparison of ground truth categories with the new predictions.
 
 ```bash
 python inference.py

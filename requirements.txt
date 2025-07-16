@@ -9,3 +9,5 @@ tensorboard
 optuna
 optuna-dashboard
 statsmodels
+PyPDF2
+tqdm
