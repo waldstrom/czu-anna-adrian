@@ -16,6 +16,7 @@ train:
   train_data_path: "./processed_data/train_all_4s.csv"
   test_data_path: "./processed_data/test_all_4s.csv"
   min_duration_path: "./data/min_duration_behav.csv"
+  apply_min_duration: false
   experiment_base_dir: "./experiments"
   smoothing_window: 5
   smoothing_polyorder: 2
@@ -44,6 +45,7 @@ inference:
   # Duration in seconds for each feature extraction window
   feature_duration: 4
   min_duration_path: "./data/min_duration_behav.csv"
+  apply_min_duration: false
 
 tune:
   n_trials: 20

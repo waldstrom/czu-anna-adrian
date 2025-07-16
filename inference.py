@@ -29,6 +29,7 @@ from helpers.utils import (
     enforce_min_duration,
     clean_numeric_columns,
     plot_hourly_comparison,
+    plot_ethogram_matrix,
 )
 
 def main(config_path: str = "config.yaml") -> None:
@@ -91,13 +92,15 @@ def main(config_path: str = "config.yaml") -> None:
 
     results = pd.DataFrame({"timestamp": timestamps, "predicted_behavior": behaviors})
 
-    min_durations = (
-        pd.read_csv(cfg["min_duration_path"])
-        .set_index("Behaviour")["min_duration_sec"]
-        .to_dict()
-    )
-    print("Ensuring predicted behaviors last at least the minimum duration…")
-    final_results = enforce_min_duration(results, min_durations)
+    final_results = results
+    if cfg.get("apply_min_duration", False):
+        min_durations = (
+            pd.read_csv(cfg["min_duration_path"])
+            .set_index("Behaviour")["min_duration_sec"]
+            .to_dict()
+        )
+        print("Ensuring predicted behaviors last at least the minimum duration…")
+        final_results = enforce_min_duration(results, min_durations)
 
 # ensure rows are strictly ordered in time before expanding
     final_results = final_results.sort_values("timestamp").reset_index(drop=True)
@@ -110,6 +113,10 @@ def main(config_path: str = "config.yaml") -> None:
 
     final_results.to_csv(cfg["output_file"], sep=";", index=False)
     print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
+
+    matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
+    print(f"Creating matrix PDF at {matrix_pdf}…")
+    plot_ethogram_matrix(final_results, matrix_pdf)
 
     if "behavior" in features_df.columns:
         y_true = features_df["behavior"]
