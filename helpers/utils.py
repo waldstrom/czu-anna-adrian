@@ -439,6 +439,7 @@ def plot_ethogram_matrix(
     ground_truth_col: str | None = None,
     seconds_per_row: int = 300,
     rows_per_page: int = 40,
+    feature_duration: int = 4,
 ) -> None:
     """Visualise predictions as a matrix of 5-minute bars.
 
@@ -453,12 +454,16 @@ def plot_ethogram_matrix(
     behavior_col : column containing the behaviour labels.
     seconds_per_row : duration of each row in seconds (default 5 minutes).
     rows_per_page : how many rows to place on each A4 page.
+    feature_duration : length in seconds of each prediction window. Controls the
+        width of the blocks in the matrix.
     """
 
     if "timestamp" not in df.columns or behavior_col not in df.columns:
         raise ValueError("DataFrame must contain 'timestamp' and behaviour column")
     if ground_truth_col and ground_truth_col not in df.columns:
         raise ValueError("Ground truth column not found in DataFrame")
+    if feature_duration <= 0:
+        raise ValueError("feature_duration must be positive")
 
     data = df.dropna(subset=["timestamp"]).copy()
     data["timestamp"] = pd.to_datetime(data["timestamp"])
@@ -480,30 +485,56 @@ def plot_ethogram_matrix(
     if series_gt is not None:
         series_gt = series_gt.reindex(full_index)
 
-    pred_blocks = []
-    gt_blocks = [] if series_gt is not None else None
-    labels = []
+    pred_blocks: list[list[int]] = []
+    gt_blocks: list[list[int]] | None = [] if series_gt is not None else None
+    labels: list[str] = []
+    n_cols = int(np.ceil(seconds_per_row / feature_duration))
     t = start
     while t < end:
         seg_pred = series_pred[t : t + pd.Timedelta(seconds=seconds_per_row - 1)]
-        seg_gt = series_gt[t : t + pd.Timedelta(seconds=seconds_per_row - 1)] if series_gt is not None else None
+        seg_gt = (
+            series_gt[t : t + pd.Timedelta(seconds=seconds_per_row - 1)]
+            if series_gt is not None
+            else None
+        )
 
-        empty = seg_pred.isna().all() and (seg_gt.isna().all() if seg_gt is not None else True)
+        empty = seg_pred.isna().all() and (
+            seg_gt.isna().all() if seg_gt is not None else True
+        )
         if empty and labels and labels[-1] == "":
             t += pd.Timedelta(seconds=seconds_per_row)
             continue
+
+        row_pred: list[int] = []
+        row_gt: list[int] = [] if seg_gt is not None else None
+        for offset in range(0, seconds_per_row, feature_duration):
+            block_start = t + pd.Timedelta(seconds=offset)
+            block_end = block_start + pd.Timedelta(seconds=feature_duration - 1)
+            block_pred = seg_pred[block_start:block_end]
+            val_pred = block_pred.iloc[0] if not block_pred.empty else np.nan
+            row_pred.append(
+                BEHAVIOR_TO_IDX.get(val_pred, 0) if pd.notna(val_pred) else 0
+            )
+            if seg_gt is not None:
+                block_gt = seg_gt[block_start:block_end]
+                val_gt = block_gt.iloc[0] if not block_gt.empty else np.nan
+                row_gt.append(
+                    BEHAVIOR_TO_IDX.get(val_gt, 0) if pd.notna(val_gt) else 0
+                )
+
         if empty:
-            pred_blocks.append([0] * seconds_per_row)
-            if gt_blocks is not None:
-                gt_blocks.append([0] * seconds_per_row)
-            labels.append("")
-        else:
-            codes_pred = [BEHAVIOR_TO_IDX.get(x, 0) if pd.notna(x) else 0 for x in seg_pred]
-            pred_blocks.append(codes_pred)
-            if gt_blocks is not None:
-                codes_gt = [BEHAVIOR_TO_IDX.get(x, 0) if pd.notna(x) else 0 for x in seg_gt]
-                gt_blocks.append(codes_gt)
-            labels.append(f"{t.strftime('%H:%M')} - {(t + pd.Timedelta(seconds=seconds_per_row)).strftime('%H:%M')}")
+            row_pred = [0] * n_cols
+            if row_gt is not None:
+                row_gt = [0] * n_cols
+
+        pred_blocks.append(row_pred)
+        if gt_blocks is not None and row_gt is not None:
+            gt_blocks.append(row_gt)
+        labels.append(
+            f"{t.strftime('%H:%M')} - {(t + pd.Timedelta(seconds=seconds_per_row)).strftime('%H:%M')}"
+            if not empty
+            else ""
+        )
         t += pd.Timedelta(seconds=seconds_per_row)
 
     pred_matrix = np.array(pred_blocks)
@@ -513,8 +544,19 @@ def plot_ethogram_matrix(
         total_rows = len(pred_matrix)
         for start_row in range(0, total_rows, rows_per_page):
             pred_page = pred_matrix[start_row : start_row + rows_per_page]
-            gt_page = gt_matrix[start_row : start_row + rows_per_page] if gt_matrix is not None else None
+            gt_page = (
+                gt_matrix[start_row : start_row + rows_per_page]
+                if gt_matrix is not None
+                else None
+            )
             page_labels = labels[start_row : start_row + len(pred_page)]
+
+            missing = rows_per_page - pred_page.shape[0]
+            if missing > 0:
+                pred_page = np.pad(pred_page, ((0, missing), (0, 0)), constant_values=0)
+                if gt_page is not None:
+                    gt_page = np.pad(gt_page, ((0, missing), (0, 0)), constant_values=0)
+                page_labels += [""] * missing
 
             if gt_page is not None:
                 fig, axes = plt.subplots(1, 2, figsize=(8.27, 11.69), sharey=True)
@@ -536,15 +578,18 @@ def plot_ethogram_matrix(
                     vmax=len(BEHAVIOR_COLORS),
                 )
                 for x in range(60, seconds_per_row, 60):
-                    ax.axvline(x - 0.5, color="black", linewidth=0.2)
+                    ax.axvline(x / feature_duration - 0.5, color="black", linewidth=0.2)
                 for y in range(1, mat.shape[0]):
                     ax.axhline(y - 0.5, color="black", linewidth=0.2)
-                ax.set_xlim(-0.5, seconds_per_row - 0.5)
+                ax.set_xlim(-0.5, mat.shape[1] - 0.5)
 
                 ax.set_yticks(np.arange(mat.shape[0]) + 0.5)
                 ax.set_yticklabels(page_labels, fontsize=6)
+                offset = 2.5 * rows_per_page / (fig.get_figheight() * 25.4)
                 for tick in ax.yaxis.get_major_ticks():
                     tick.label1.set_verticalalignment("center")
+                    x, y = tick.label1.get_position()
+                    tick.label1.set_y(y + offset)
                 ax.set_xticks([])
                 ax.set_title(title, fontsize=8)
 

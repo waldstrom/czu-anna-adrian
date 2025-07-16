@@ -116,7 +116,23 @@ def main(config_path: str = "config.yaml") -> None:
 
     matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
     print(f"Creating matrix PDF at {matrix_pdf}…")
-    plot_ethogram_matrix(final_results, matrix_pdf)
+    if "behavior" in features_df.columns:
+        comp_df = features_df[["timestamp", "behavior"]].copy()
+        comp_df["predicted_behavior"] = final_results["predicted_behavior"]
+        plot_ethogram_matrix(
+            comp_df,
+            matrix_pdf,
+            behavior_col="predicted_behavior",
+            ground_truth_col="behavior",
+            feature_duration=cfg.get("feature_duration", 4),
+        )
+    else:
+        plot_ethogram_matrix(
+            final_results,
+            matrix_pdf,
+            behavior_col="predicted_behavior",
+            feature_duration=cfg.get("feature_duration", 4),
+        )
 
     if "behavior" in features_df.columns:
         y_true = features_df["behavior"]
