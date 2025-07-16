@@ -31,6 +31,7 @@ from helpers.utils import (
     save_ethogram_csv,
     clean_numeric_columns,
     smooth_signal,
+    plot_hourly_comparison,
 )
 
 
@@ -279,65 +280,66 @@ def main() -> None:
     # ------------------------------------------------------------------
     # 3. Load prediction data
     # ------------------------------------------------------------------
-    log(
-        f"\n--- 3. Loading and Processing Prediction Data: {test_path} ---"
-    )
-    log("Using the held-out test set for generating example predictions.")
-    features_inf = test_df.copy()
+    log("\n--- 3. Loading Prediction Data for Example Outputs ---")
+    features_test = test_df.copy()
+    features_train = train_df.copy()
     smoothed_cols = [f"smoothed_{c}" for c in columns]
 
     # ------------------------------------------------------------------
-    # 4. Predict behaviors on new data
+    # 4. Predict behaviors on Train and Test Data
     # ------------------------------------------------------------------
-    log("\n--- 4. Predicting Behaviors on Test Data ---")
+    log("\n--- 4. Predicting Behaviors on Train and Test Data ---")
 
-    feature_markers = [f"mean_{c}" for c in smoothed_cols]
-    has_features = all(col in features_inf.columns for col in feature_markers)
+    def predict_and_save(features_inf: pd.DataFrame, name: str) -> None:
+        feature_markers = [f"mean_{c}" for c in smoothed_cols]
+        local = features_inf.copy()
+        has_features = all(col in local.columns for col in feature_markers)
+        if not has_features:
+            log(f"Applying preprocessing steps to the {name.lower()} data…")
+            pred_df = smooth_signal(
+                local,
+                columns,
+                cfg["smoothing_window"],
+                cfg["smoothing_polyorder"],
+            )
+            local = extract_one_second_features(
+                pred_df,
+                smoothed_cols,
+                num_workers=os.cpu_count(),
+                duration=cfg.get("feature_duration", 1),
+            )
+        X_inf = local.drop(columns=["behavior", "timestamp"], errors="ignore")
+        timestamps = local["timestamp"]
+        X_inf = X_inf.reindex(columns=feature_order, fill_value=0)
+        log(f"Running the model to predict behaviors for the {name.lower()} data…")
+        preds_encoded = model.predict(X_inf)
+        behaviors = le.inverse_transform(preds_encoded)
+        results = pd.DataFrame({"timestamp": timestamps, "predicted_behavior": behaviors})
 
-    if not has_features:
-        log("Applying the same preprocessing steps as before to the test data…")
-        pred_df = smooth_signal(
-            features_inf,
-            columns,
-            cfg["smoothing_window"],
-            cfg["smoothing_polyorder"],
+        min_dur = (
+            pd.read_csv(cfg["min_duration_path"])
+            .set_index("Behaviour")["min_duration_sec"]
+            .to_dict()
         )
-        features_inf = extract_one_second_features(
-            pred_df,
-            smoothed_cols,
-            num_workers=os.cpu_count(),
-            duration=cfg.get("feature_duration", 1),
-        )
-    X_inf = features_inf.drop(columns=["behavior", "timestamp"], errors="ignore")
-    timestamps = features_inf["timestamp"]
-    X_inf = X_inf.reindex(columns=feature_order, fill_value=0)
-    log("Running the model to get a behavior prediction for each time window…")
-    preds_encoded = model.predict(X_inf)
-    behaviors = le.inverse_transform(preds_encoded)
-    results = pd.DataFrame({"timestamp": timestamps, "predicted_behavior": behaviors})
+        log("Applying minimum-duration rules…")
+        final = enforce_min_duration(results, min_dur)
 
-    min_dur = (
-        pd.read_csv(cfg["min_duration_path"])\
-        .set_index("Behaviour")["min_duration_sec"]\
-        .to_dict()
-    )
-    log("Applying minimum-duration rules to smooth out short bursts of behavior…")
-    final = enforce_min_duration(results, min_dur)
+        pred_dir = os.path.join(exp_dir, "predictions")
+        os.makedirs(pred_dir, exist_ok=True)
+        csv_path = os.path.join(pred_dir, f"predicted_{name.lower()}.csv")
+        save_ethogram_csv(final, csv_path)
+        log(f"Predictions for {name} saved to {csv_path}")
 
-    # also generate predictions on the training data for a full ethogram
-    log("Generating ethogram for the training data as well…")
-    preds_train = model.predict(X_train_df)
-    train_behav = le.inverse_transform(preds_train)
-    train_results = pd.DataFrame({"timestamp": train_df["timestamp"], "predicted_behavior": train_behav})
-    train_final = enforce_min_duration(train_results, min_dur)
+        if "behavior" in local.columns:
+            comp_df = local[["timestamp", "behavior"]].copy()
+            comp_df["predicted_behavior"] = final["predicted_behavior"]
+            pdf_path = os.path.join(pred_dir, f"hourly_comparison_{name.lower()}.pdf")
+            log(f"Generating hourly comparison plot for {name}…")
+            plot_hourly_comparison(comp_df, pdf_path)
+            log(f"Hourly comparison plot for {name} saved to {pdf_path}")
 
-    combined = pd.concat([train_final, final]).sort_values("timestamp").reset_index(drop=True)
-
-    timestamp = os.path.basename(exp_dir).split("experiment_")[-1]
-    out_path = infer_cfg["output_file"].replace("<timestamp>", timestamp)
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    save_ethogram_csv(combined, out_path)
-    log(f"Predictions saved to {out_path}")
+    predict_and_save(features_train, "Train")
+    predict_and_save(features_test, "Test")
 
 
 if __name__ == "__main__":
