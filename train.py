@@ -335,7 +335,23 @@ def main() -> None:
 
         matrix_path = os.path.join(pred_dir, f"ethogram_{name.lower()}.pdf")
         log(f"Creating matrix PDF for {name} at {matrix_path}…")
-        plot_ethogram_matrix(final, matrix_path)
+        if "behavior" in local.columns:
+            comp_df = local[["timestamp", "behavior"]].copy()
+            comp_df["predicted_behavior"] = final["predicted_behavior"]
+            plot_ethogram_matrix(
+                comp_df,
+                matrix_path,
+                behavior_col="predicted_behavior",
+                ground_truth_col="behavior",
+                feature_duration=cfg.get("feature_duration", 4),
+            )
+        else:
+            plot_ethogram_matrix(
+                final,
+                matrix_path,
+                behavior_col="predicted_behavior",
+                feature_duration=cfg.get("feature_duration", 4),
+            )
         log(f"Matrix PDF for {name} saved to {matrix_path}")
 
         if "behavior" in local.columns:
@@ -360,7 +376,12 @@ def main() -> None:
 
     comb_pdf = os.path.join(pred_dir, "ethogram_combined.pdf")
     log(f"Creating combined matrix PDF at {comb_pdf}…")
-    plot_ethogram_matrix(combined, comb_pdf)
+    plot_ethogram_matrix(
+        combined,
+        comb_pdf,
+        behavior_col="predicted_behavior",
+        feature_duration=cfg.get("feature_duration", 4),
+    )
     log(f"Combined matrix PDF saved to {comb_pdf}")
 
 
