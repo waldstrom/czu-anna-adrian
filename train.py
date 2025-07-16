@@ -32,6 +32,7 @@ from helpers.utils import (
     clean_numeric_columns,
     smooth_signal,
     plot_hourly_comparison,
+    plot_ethogram_matrix,
 )
 
 
@@ -290,7 +291,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     log("\n--- 4. Predicting Behaviors on Train and Test Data ---")
 
-    def predict_and_save(features_inf: pd.DataFrame, name: str) -> None:
+    def predict_and_save(features_inf: pd.DataFrame, name: str) -> pd.DataFrame:
         feature_markers = [f"mean_{c}" for c in smoothed_cols]
         local = features_inf.copy()
         has_features = all(col in local.columns for col in feature_markers)
@@ -316,19 +317,26 @@ def main() -> None:
         behaviors = le.inverse_transform(preds_encoded)
         results = pd.DataFrame({"timestamp": timestamps, "predicted_behavior": behaviors})
 
-        min_dur = (
-            pd.read_csv(cfg["min_duration_path"])
-            .set_index("Behaviour")["min_duration_sec"]
-            .to_dict()
-        )
-        log("Applying minimum-duration rules…")
-        final = enforce_min_duration(results, min_dur)
+        final = results
+        if cfg.get("apply_min_duration", False):
+            min_dur = (
+                pd.read_csv(cfg["min_duration_path"])
+                .set_index("Behaviour")["min_duration_sec"]
+                .to_dict()
+            )
+            log("Applying minimum-duration rules…")
+            final = enforce_min_duration(results, min_dur)
 
         pred_dir = os.path.join(exp_dir, "predictions")
         os.makedirs(pred_dir, exist_ok=True)
         csv_path = os.path.join(pred_dir, f"predicted_{name.lower()}.csv")
         save_ethogram_csv(final, csv_path)
         log(f"Predictions for {name} saved to {csv_path}")
+
+        matrix_path = os.path.join(pred_dir, f"ethogram_{name.lower()}.pdf")
+        log(f"Creating matrix PDF for {name} at {matrix_path}…")
+        plot_ethogram_matrix(final, matrix_path)
+        log(f"Matrix PDF for {name} saved to {matrix_path}")
 
         if "behavior" in local.columns:
             comp_df = local[["timestamp", "behavior"]].copy()
@@ -337,9 +345,23 @@ def main() -> None:
             log(f"Generating hourly comparison plot for {name}…")
             plot_hourly_comparison(comp_df, pdf_path)
             log(f"Hourly comparison plot for {name} saved to {pdf_path}")
+        return final
 
-    predict_and_save(features_train, "Train")
-    predict_and_save(features_test, "Test")
+    train_pred = predict_and_save(features_train, "Train")
+    test_pred = predict_and_save(features_test, "Test")
+
+    combined = (
+        pd.concat([train_pred, test_pred]).sort_values("timestamp").reset_index(drop=True)
+    )
+    pred_dir = os.path.join(exp_dir, "predictions")
+    comb_csv = os.path.join(pred_dir, "predicted_combined.csv")
+    save_ethogram_csv(combined, comb_csv)
+    log(f"Combined predictions saved to {comb_csv}")
+
+    comb_pdf = os.path.join(pred_dir, "ethogram_combined.pdf")
+    log(f"Creating combined matrix PDF at {comb_pdf}…")
+    plot_ethogram_matrix(combined, comb_pdf)
+    log(f"Combined matrix PDF saved to {comb_pdf}")
 
 
 if __name__ == "__main__":

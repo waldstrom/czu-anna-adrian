@@ -11,6 +11,31 @@ from scipy.stats import skew, kurtosis
 from matplotlib.backends.backend_pdf import PdfPages
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
+from matplotlib.patches import Patch
+
+# ---------------------------------------------------------------------------
+# Behaviour colour definitions used across the project
+# ---------------------------------------------------------------------------
+
+# Mapping of behaviour labels to RGB tuples (0-255 scale)
+BEHAVIOR_COLORS = {
+    "Vigilance": (255, 0, 0),
+    "Walking": (0, 255, 0),
+    "Running": (0, 0, 255),
+    "Foraging": (255, 255, 0),
+    "Resting": (0, 255, 255),
+    "Trotting": (255, 0, 255),
+    "Other": (128, 0, 255),
+    "Sleeping": (0, 128, 255),
+}
+
+# Normalised colour map (index 0 is white for gaps)
+BEHAVIOR_TO_IDX = {b: i + 1 for i, b in enumerate(BEHAVIOR_COLORS)}
+IDX_TO_BEHAVIOR = {i + 1: b for i, b in enumerate(BEHAVIOR_COLORS)}
+BEHAVIOR_CMAP = ListedColormap(
+    [(1, 1, 1)]
+    + [tuple(np.array(rgb) / 255.0) for rgb in BEHAVIOR_COLORS.values()]
+)
 
 
 def create_experiment_folder(base_dir: str) -> str:
@@ -401,6 +426,80 @@ def plot_hourly_comparison(
             handles = [plt.Rectangle((0, 0), 1, 1, color=cmap(i)) for i in range(len(categories))]
             axes[-1].legend(handles, categories, bbox_to_anchor=(1.05, 1), loc="upper left", fontsize=6)
             fig.suptitle(hour.strftime("%Y-%m-%d %H:00"), fontsize=10)
+            fig.tight_layout()
+            pdf.savefig(fig)
+            plt.close(fig)
+
+
+def plot_ethogram_matrix(
+    df: pd.DataFrame,
+    output_pdf: str,
+    *,
+    behavior_col: str = "predicted_behavior",
+    seconds_per_row: int = 300,
+    rows_per_page: int = 40,
+) -> None:
+    """Visualise predictions as a matrix of 5-minute bars.
+
+    Parameters
+    ----------
+    df : DataFrame with ``timestamp`` and behavior columns.
+    output_pdf : path where the PDF will be saved.
+    behavior_col : column containing the behaviour labels.
+    seconds_per_row : duration of each row in seconds (default 5 minutes).
+    rows_per_page : how many rows to place on each A4 page.
+    """
+
+    if "timestamp" not in df.columns or behavior_col not in df.columns:
+        raise ValueError("DataFrame must contain 'timestamp' and behaviour column")
+
+    data = df.dropna(subset=["timestamp"]).copy()
+    data["timestamp"] = pd.to_datetime(data["timestamp"])
+    data = data.sort_values("timestamp")
+    data.set_index("timestamp", inplace=True)
+
+    series = data[behavior_col].resample("1S").first()
+    start = series.index.min().floor("5T")
+    end = series.index.max().ceil("5T")
+    full_index = pd.date_range(start, end - pd.Timedelta(seconds=1), freq="1S")
+    series = series.reindex(full_index)
+
+    blocks = []
+    labels = []
+    t = start
+    while t < end:
+        seg = series[t : t + pd.Timedelta(seconds=seconds_per_row - 1)]
+        if seg.isna().all():
+            blocks.append([0] * seconds_per_row)
+            labels.append("")
+        else:
+            codes = [BEHAVIOR_TO_IDX.get(x, 0) if pd.notna(x) else 0 for x in seg]
+            blocks.append(codes)
+            labels.append(f"{t.strftime('%H:%M')} - {(t + pd.Timedelta(seconds=seconds_per_row)).strftime('%H:%M')}")
+        t += pd.Timedelta(seconds=seconds_per_row)
+
+    matrix = np.array(blocks)
+
+    with PdfPages(output_pdf) as pdf:
+        for start_row in range(0, len(matrix), rows_per_page):
+            page_rows = matrix[start_row : start_row + rows_per_page]
+            page_labels = labels[start_row : start_row + rows_per_page]
+
+            fig, ax = plt.subplots(figsize=(8.27, 11.69))
+            im = ax.imshow(page_rows, aspect="auto", cmap=BEHAVIOR_CMAP, vmin=0, vmax=len(BEHAVIOR_COLORS))
+
+            for x in range(60, seconds_per_row, 60):
+                ax.axvline(x - 0.5, color="black", linewidth=0.2)
+
+            ax.set_yticks(np.arange(len(page_rows)) + 0.5)
+            ax.set_yticklabels(page_labels, fontsize=6)
+            ax.set_xticks([])
+            ax.set_xlabel("")
+            ax.set_ylabel("")
+
+            handles = [Patch(facecolor=BEHAVIOR_CMAP(i + 1)) for i in range(len(BEHAVIOR_COLORS))]
+            ax.legend(handles, list(BEHAVIOR_COLORS.keys()), loc="upper center", bbox_to_anchor=(0.5, 1.02), ncol=4, fontsize=6)
+
             fig.tight_layout()
             pdf.savefig(fig)
             plt.close(fig)
