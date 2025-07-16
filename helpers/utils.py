@@ -191,7 +191,7 @@ def extract_one_second_features(
         raise ValueError("timestamp column required for feature extraction")
 
     res = df.copy()
-    res["second"] = res["timestamp"].dt.floor(f"{duration}S")
+    res["second"] = res["timestamp"].dt.floor(f"{duration}s")
 
     grouped = list(res.groupby("second"))
     total = len(grouped)
@@ -398,7 +398,7 @@ def plot_hourly_comparison(
         raise ValueError("DataFrame must contain ground truth and prediction columns")
 
     data = df.dropna(subset=["timestamp"]).copy()
-    data["hour"] = data["timestamp"].dt.floor("H")
+    data["hour"] = data["timestamp"].dt.floor("h")
     categories = sorted(set(data[ground_truth_col]).union(set(data[pred_col])))
     cmap = ListedColormap(plt.get_cmap("tab20").colors[: len(categories)])
     cat_to_idx = {c: i for i, c in enumerate(categories)}
@@ -436,10 +436,15 @@ def plot_ethogram_matrix(
     output_pdf: str,
     *,
     behavior_col: str = "predicted_behavior",
+    ground_truth_col: str | None = None,
     seconds_per_row: int = 300,
     rows_per_page: int = 40,
 ) -> None:
     """Visualise predictions as a matrix of 5-minute bars.
+
+    If ``ground_truth_col`` is provided, the function will show two matrices
+    side by side for comparison: ground truth on the left and predictions on the
+    right.
 
     Parameters
     ----------
@@ -452,55 +457,108 @@ def plot_ethogram_matrix(
 
     if "timestamp" not in df.columns or behavior_col not in df.columns:
         raise ValueError("DataFrame must contain 'timestamp' and behaviour column")
+    if ground_truth_col and ground_truth_col not in df.columns:
+        raise ValueError("Ground truth column not found in DataFrame")
 
     data = df.dropna(subset=["timestamp"]).copy()
     data["timestamp"] = pd.to_datetime(data["timestamp"])
     data = data.sort_values("timestamp")
     data.set_index("timestamp", inplace=True)
 
-    series = data[behavior_col].resample("1S").first()
-    start = series.index.min().floor("5T")
-    end = series.index.max().ceil("5T")
-    full_index = pd.date_range(start, end - pd.Timedelta(seconds=1), freq="1S")
-    series = series.reindex(full_index)
+    series_pred = data[behavior_col].resample("1s").first()
+    series_gt = None
+    if ground_truth_col:
+        series_gt = data[ground_truth_col].resample("1s").first()
+        start = min(series_pred.index.min(), series_gt.index.min()).floor("5min")
+        end = max(series_pred.index.max(), series_gt.index.max()).ceil("5min")
+    else:
+        start = series_pred.index.min().floor("5min")
+        end = series_pred.index.max().ceil("5min")
 
-    blocks = []
+    full_index = pd.date_range(start, end - pd.Timedelta(seconds=1), freq="1s")
+    series_pred = series_pred.reindex(full_index)
+    if series_gt is not None:
+        series_gt = series_gt.reindex(full_index)
+
+    pred_blocks = []
+    gt_blocks = [] if series_gt is not None else None
     labels = []
     t = start
     while t < end:
-        seg = series[t : t + pd.Timedelta(seconds=seconds_per_row - 1)]
-        if seg.isna().all():
-            blocks.append([0] * seconds_per_row)
+        seg_pred = series_pred[t : t + pd.Timedelta(seconds=seconds_per_row - 1)]
+        seg_gt = series_gt[t : t + pd.Timedelta(seconds=seconds_per_row - 1)] if series_gt is not None else None
+
+        empty = seg_pred.isna().all() and (seg_gt.isna().all() if seg_gt is not None else True)
+        if empty and labels and labels[-1] == "":
+            t += pd.Timedelta(seconds=seconds_per_row)
+            continue
+        if empty:
+            pred_blocks.append([0] * seconds_per_row)
+            if gt_blocks is not None:
+                gt_blocks.append([0] * seconds_per_row)
             labels.append("")
         else:
-            codes = [BEHAVIOR_TO_IDX.get(x, 0) if pd.notna(x) else 0 for x in seg]
-            blocks.append(codes)
+            codes_pred = [BEHAVIOR_TO_IDX.get(x, 0) if pd.notna(x) else 0 for x in seg_pred]
+            pred_blocks.append(codes_pred)
+            if gt_blocks is not None:
+                codes_gt = [BEHAVIOR_TO_IDX.get(x, 0) if pd.notna(x) else 0 for x in seg_gt]
+                gt_blocks.append(codes_gt)
             labels.append(f"{t.strftime('%H:%M')} - {(t + pd.Timedelta(seconds=seconds_per_row)).strftime('%H:%M')}")
         t += pd.Timedelta(seconds=seconds_per_row)
 
-    matrix = np.array(blocks)
+    pred_matrix = np.array(pred_blocks)
+    gt_matrix = np.array(gt_blocks) if gt_blocks is not None else None
 
     with PdfPages(output_pdf) as pdf:
-        for start_row in range(0, len(matrix), rows_per_page):
-            page_rows = matrix[start_row : start_row + rows_per_page]
-            page_labels = labels[start_row : start_row + rows_per_page]
+        total_rows = len(pred_matrix)
+        for start_row in range(0, total_rows, rows_per_page):
+            pred_page = pred_matrix[start_row : start_row + rows_per_page]
+            gt_page = gt_matrix[start_row : start_row + rows_per_page] if gt_matrix is not None else None
+            page_labels = labels[start_row : start_row + len(pred_page)]
 
-            fig, ax = plt.subplots(figsize=(8.27, 11.69))
-            im = ax.imshow(page_rows, aspect="auto", cmap=BEHAVIOR_CMAP, vmin=0, vmax=len(BEHAVIOR_COLORS))
+            if gt_page is not None:
+                fig, axes = plt.subplots(1, 2, figsize=(8.27, 11.69), sharey=True)
+                mats = [gt_page, pred_page]
+                titles = ["Ground Truth", "Prediction"]
+            else:
+                fig, axes = plt.subplots(1, 1, figsize=(8.27, 11.69))
+                axes = [axes]
+                mats = [pred_page]
+                titles = ["Prediction"]
 
-            for x in range(60, seconds_per_row, 60):
-                ax.axvline(x - 0.5, color="black", linewidth=0.2)
+            for ax, mat, title in zip(axes, mats, titles):
+                im = ax.imshow(
+                    mat,
+                    aspect="auto",
+                    interpolation="nearest",
+                    cmap=BEHAVIOR_CMAP,
+                    vmin=0,
+                    vmax=len(BEHAVIOR_COLORS),
+                )
+                for x in range(60, seconds_per_row, 60):
+                    ax.axvline(x - 0.5, color="black", linewidth=0.2)
+                for y in range(1, mat.shape[0]):
+                    ax.axhline(y - 0.5, color="black", linewidth=0.2)
+                ax.set_xlim(-0.5, seconds_per_row - 0.5)
 
-            ax.set_yticks(np.arange(len(page_rows)) + 0.5)
-            ax.set_yticklabels(page_labels, fontsize=6)
-            ax.set_xticks([])
-            ax.set_xlabel("")
-            ax.set_ylabel("")
+                ax.set_yticks(np.arange(mat.shape[0]) + 0.5)
+                ax.set_yticklabels(page_labels, fontsize=6)
+                for tick in ax.yaxis.get_major_ticks():
+                    tick.label1.set_verticalalignment("center")
+                ax.set_xticks([])
+                ax.set_title(title, fontsize=8)
 
             handles = [Patch(facecolor=BEHAVIOR_CMAP(i + 1)) for i in range(len(BEHAVIOR_COLORS))]
-            ax.legend(handles, list(BEHAVIOR_COLORS.keys()), loc="upper center", bbox_to_anchor=(0.5, 1.02), ncol=4, fontsize=6)
+            axes[-1].legend(
+                handles,
+                list(BEHAVIOR_COLORS.keys()),
+                loc="upper center",
+                bbox_to_anchor=(0.5, 1.05),
+                ncol=4,
+                fontsize=6,
+            )
 
-            fig.tight_layout()
+            fig.tight_layout(rect=[0, 0, 1, 0.95])
             pdf.savefig(fig)
             plt.close(fig)
 
