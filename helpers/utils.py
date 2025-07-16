@@ -400,7 +400,15 @@ def plot_hourly_comparison(
     data = df.dropna(subset=["timestamp"]).copy()
     data["hour"] = data["timestamp"].dt.floor("h")
     categories = sorted(set(data[ground_truth_col]).union(set(data[pred_col])))
-    cmap = ListedColormap(plt.get_cmap("tab20").colors[: len(categories)])
+
+    cat_to_color = {}
+    for cat in categories:
+        if cat in BEHAVIOR_COLORS:
+            cat_to_color[cat] = tuple(np.array(BEHAVIOR_COLORS[cat]) / 255.0)
+        else:
+            cat_to_color[cat] = plt.get_cmap("tab20")(len(cat_to_color))
+
+    cmap = ListedColormap([cat_to_color[c] for c in categories])
     cat_to_idx = {c: i for i, c in enumerate(categories)}
 
     with PdfPages(output_pdf) as pdf:
