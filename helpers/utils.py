@@ -385,9 +385,9 @@ def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
     with open(path, "w", newline="") as f:
         for line in header:
             f.write(line + "\n")
-    df[["date", "start", "duration", "behavior", "decimal", "events width"]].to_csv(
-        f, sep=";", index=False, header=False
-    )
+        df[
+            ["date", "start", "duration", "behavior", "decimal", "events width"]
+        ].to_csv(f, sep=";", index=False, header=False)
 
 
 def _render_hour_page(args: Tuple[pd.Timestamp, Dict[str, List], str, str, List[str]]) -> bytes:
