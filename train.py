@@ -279,32 +279,25 @@ def main() -> None:
     # ------------------------------------------------------------------
     # 3. Load prediction data
     # ------------------------------------------------------------------
-    pred_path = infer_cfg["input_file"]
     log(
-        f"\n--- 3. Loading and Processing Prediction Data: {pred_path} ---"
+        f"\n--- 3. Loading and Processing Prediction Data: {test_path} ---"
     )
-    log("This dataset is used just for generating example predictions.")
-    pred_df = load_sensor_data(pred_path, date_format="%m/%d/%Y")
-    pred_df = clean_numeric_columns(pred_df, columns)
+    log("Using the held-out test set for generating example predictions.")
+    features_inf = test_df.copy()
     smoothed_cols = [f"smoothed_{c}" for c in columns]
 
     # ------------------------------------------------------------------
     # 4. Predict behaviors on new data
     # ------------------------------------------------------------------
-    log("\n--- 4. Predicting Behaviors on New Data ---")
+    log("\n--- 4. Predicting Behaviors on Test Data ---")
 
     feature_markers = [f"mean_{c}" for c in smoothed_cols]
-    has_features = all(col in pred_df.columns for col in feature_markers)
+    has_features = all(col in features_inf.columns for col in feature_markers)
 
-    if has_features:
-        log("Prediction file already contains features – skipping preprocessing…")
-        features_inf = pred_df.copy()
-        if "timestamp" not in features_inf.columns:
-            raise ValueError("Pre-extracted features must include a 'timestamp' column")
-    else:
-        log("Applying the same preprocessing steps as before to the prediction data…")
+    if not has_features:
+        log("Applying the same preprocessing steps as before to the test data…")
         pred_df = smooth_signal(
-            pred_df,
+            features_inf,
             columns,
             cfg["smoothing_window"],
             cfg["smoothing_polyorder"],
