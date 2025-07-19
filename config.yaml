@@ -1,27 +1,27 @@
 preprocess:
-  raw_data_path: "./data/combined_168_182.csv"
-  train_output_path: "./processed_data/train_all_4s.csv"
-  test_output_path: "./processed_data/test_all_4s.csv"
+  raw_data_path: "./data/test_168-182_172as2025.csv"
+  train_output_path: "./processed_data/train_all_test.csv"
+  test_output_path: "./processed_data/test_all_test.csv"
   # Portion of the raw data to allocate to the test set (between 0 and 1).
   # The remaining data is used for training. Default is 15%.
   test_size: 0.15
   smoothing_window: 5
   smoothing_polyorder: 2
   # Duration in seconds for each feature extraction window
-  feature_duration: 4
+  feature_duration: 1
   # Number of CPU cores to use when extracting features (-1 = all cores)
   num_workers: -1
 
 train:
-  train_data_path: "./processed_data/train_all_4s.csv"
-  test_data_path: "./processed_data/test_all_4s.csv"
+  train_data_path: "./processed_data/train_all_test.csv"
+  test_data_path: "./processed_data/test_all_test.csv"
   min_duration_path: "./data/min_duration_behav.csv"
   apply_min_duration: false
   experiment_base_dir: "./experiments"
   smoothing_window: 5
   smoothing_polyorder: 2
   # Duration in seconds for each feature extraction window
-  feature_duration: 4
+  feature_duration: 1
   oversampling:
     enabled: true
     mode: strict  # 'strict' or 'moderate'
@@ -40,14 +40,14 @@ train:
     n_jobs: -1
 
 inference:
-  weights_path: "./experiments/experiment_20250716_150219/models/xgb_model.json"
+  weights_path: "./experiments/experiment_20250719_141220/models/xgb_model.json"
   input_file: "./data/export_training_172.csv"
-  output_file: "./experiments/experiment_20250716_150219/predicted_ethogram_172.csv"
-  comparison_plot_path: "./experiments/experiment_20250716_150219/hourly_comparison.pdf"
+  output_file: "./experiments/experiment_20250719_141220/predicted_ethogram_172.csv"
+  comparison_plot_path: "./experiments/experiment_20250719_141220/hourly_comparison.pdf"
   smoothing_window: 5
   smoothing_polyorder: 2
   # Duration in seconds for each feature extraction window
-  feature_duration: 4
+  feature_duration: 1
   min_duration_path: "./data/min_duration_behav.csv"
   apply_min_duration: false
 
