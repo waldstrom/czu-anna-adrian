@@ -327,6 +327,10 @@ def main() -> None:
             log("Applying minimum-duration rules…")
             final = enforce_min_duration(results, min_dur)
 
+        if "behavior" in local.columns:
+            # retain ground truth to allow later comparison
+            final["behavior"] = local["behavior"].to_numpy()
+
         pred_dir = os.path.join(exp_dir, "predictions")
         os.makedirs(pred_dir, exist_ok=True)
         csv_path = os.path.join(pred_dir, f"predicted_{name.lower()}.csv")
@@ -376,12 +380,21 @@ def main() -> None:
 
     comb_pdf = os.path.join(pred_dir, "ethogram_combined.pdf")
     log(f"Creating combined matrix PDF at {comb_pdf}…")
-    plot_ethogram_matrix(
-        combined,
-        comb_pdf,
-        behavior_col="predicted_behavior",
-        feature_duration=cfg.get("feature_duration", 4),
-    )
+    if "behavior" in combined.columns:
+        plot_ethogram_matrix(
+            combined,
+            comb_pdf,
+            behavior_col="predicted_behavior",
+            ground_truth_col="behavior",
+            feature_duration=cfg.get("feature_duration", 4),
+        )
+    else:
+        plot_ethogram_matrix(
+            combined,
+            comb_pdf,
+            behavior_col="predicted_behavior",
+            feature_duration=cfg.get("feature_duration", 4),
+        )
     log(f"Combined matrix PDF saved to {comb_pdf}")
 
 
