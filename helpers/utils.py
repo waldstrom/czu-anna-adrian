@@ -348,7 +348,13 @@ def enforce_min_duration(df: pd.DataFrame, min_dur: Dict[str, int]) -> pd.DataFr
 
 
 def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
-    """Save prediction dataframe to the ethogram CSV format used by collar software."""
+    """Save prediction dataframe to the ethogram CSV format used by collar software.
+
+    The collar software expects the behavior column in the data section to be a
+    numeric code rather than the human-readable label.  Codes are mapped using
+    :data:`BEHAVIOR_TO_IDX` so that exported ethograms contain integers between
+    1 and 14 instead of strings such as ``"Feeding"`` or ``"Running"``.
+    """
 
     header = [
         "type;code;red (0-255);green (0-255);blue (0-255);",
@@ -378,7 +384,7 @@ def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
     df["date"] = df["timestamp"].dt.strftime("%d/%m/%Y")
     df["start"] = df["timestamp"].dt.strftime("%H:%M:%S")
     df["duration"] = 1
-    df["behavior"] = df["predicted_behavior"]
+    df["behavior"] = df["predicted_behavior"].map(BEHAVIOR_TO_IDX).astype(int)
     df["decimal"] = ""
     df["events width"] = ""
 

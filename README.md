@@ -156,6 +156,8 @@ python tune.py
 
 ### Step 3: Run Inference
 Generates ethogram predictions at 10 Hz, ensuring compatibility with analysis software.
+Behaviors in the exported ethogram are written as numeric codes (1–14) rather
+than textual labels so the radio-collar software can correctly interpret them.
 Rows in the final CSV are sorted chronologically so behaviors play back in order.
 Both feature extraction and PDF generation now show progress bars. PDF creation
 uses multiple CPU cores for faster processing and outputs a multi-page
