@@ -384,7 +384,7 @@ def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
     df["date"] = df["timestamp"].dt.strftime("%d/%m/%Y")
     df["start"] = df["timestamp"].dt.strftime("%H:%M:%S")
     df["duration"] = 1
-    df["behavior"] = df["predicted_behavior"].map(BEHAVIOR_TO_IDX).astype(int)
+    df["behavior"] = df["predicted_behavior"].map(BEHAVIOR_TO_IDX).fillna(7).astype(int)
     df["decimal"] = ""
     df["events width"] = ""
 
