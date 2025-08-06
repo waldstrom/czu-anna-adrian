@@ -31,6 +31,7 @@ from helpers.utils import (
     plot_hourly_comparison,
     plot_ethogram_matrix,
     save_ethogram_csv,
+    prepare_ethogram_plot_data,
 )
 
 def main(config_path: str = "config.yaml") -> None:
@@ -116,25 +117,23 @@ def main(config_path: str = "config.yaml") -> None:
     save_ethogram_csv(final_results, cfg["output_file"])
     print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
 
-    matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
-    print(f"Creating matrix PDF at {matrix_pdf}…")
+    # Prepare a lightweight DataFrame for plotting
     if "behavior" in features_df.columns:
         comp_df = features_df[["timestamp", "behavior"]].copy()
         comp_df["predicted_behavior"] = final_results["predicted_behavior"]
-        plot_ethogram_matrix(
-            comp_df,
-            matrix_pdf,
-            behavior_col="predicted_behavior",
-            ground_truth_col="behavior",
-            feature_duration=cfg.get("feature_duration", 4),
-        )
+        plot_data = prepare_ethogram_plot_data(comp_df, ground_truth_col="behavior")
     else:
-        plot_ethogram_matrix(
-            final_results,
-            matrix_pdf,
-            behavior_col="predicted_behavior",
-            feature_duration=cfg.get("feature_duration", 4),
-        )
+        plot_data = prepare_ethogram_plot_data(final_results)
+
+    matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
+    print(f"Creating matrix PDF at {matrix_pdf}…")
+    plot_ethogram_matrix(
+        plot_data,
+        matrix_pdf,
+        behavior_col="predicted_behavior",
+        ground_truth_col="behavior" if "behavior" in plot_data.columns else None,
+        feature_duration=cfg.get("feature_duration", 4),
+    )
 
     if "behavior" in features_df.columns:
         y_true = features_df["behavior"]
@@ -231,10 +230,11 @@ def main(config_path: str = "config.yaml") -> None:
 
         comp_df = features_df[["timestamp", "behavior"]].copy()
         comp_df["predicted_behavior"] = final_results["predicted_behavior"]
+        comp_plot = prepare_ethogram_plot_data(comp_df, ground_truth_col="behavior")
         pdf_path = cfg.get("comparison_plot_path", "hourly_comparison.pdf")
         pdf_path = os.path.join(plots_dir, os.path.basename(pdf_path))
         print(f"Creating hourly comparison plot at {pdf_path}…")
-        plot_hourly_comparison(comp_df, pdf_path)
+        plot_hourly_comparison(comp_plot, pdf_path)
 
 
 if __name__ == "__main__":

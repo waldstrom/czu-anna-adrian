@@ -407,6 +407,33 @@ def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
         )
 
 
+def prepare_ethogram_plot_data(
+    df: pd.DataFrame,
+    *,
+    behavior_col: str = "predicted_behavior",
+    ground_truth_col: str | None = None,
+) -> pd.DataFrame:
+    """Return a lightweight, time-ordered DataFrame for plotting.
+
+    The function keeps only the necessary columns, converts the
+    ``timestamp`` column to ``datetime`` and sorts the rows.  Preparing
+    the data once allows the plotting utilities to operate on a compact
+    structure without additional preprocessing.
+    """
+
+    if behavior_col not in df.columns:
+        raise ValueError("DataFrame missing required behaviour column")
+
+    cols = ["timestamp", behavior_col]
+    if ground_truth_col and ground_truth_col in df.columns:
+        cols.append(ground_truth_col)
+
+    data = df[cols].copy()
+    data["timestamp"] = pd.to_datetime(data["timestamp"])
+    data = data.sort_values("timestamp").reset_index(drop=True)
+    return data
+
+
 def _render_hour_page(args: Tuple[pd.Timestamp, Dict[str, List], str, str, List[str]]) -> bytes:
     """Worker helper to render a single hour for ``plot_hourly_comparison``."""
     hour, grp_dict, gt_col, pred_col, categories = args
