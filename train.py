@@ -33,6 +33,7 @@ from helpers.utils import (
     smooth_signal,
     plot_hourly_comparison,
     plot_ethogram_matrix,
+    prepare_ethogram_plot_data,
 )
 
 
@@ -334,59 +335,94 @@ def main() -> None:
         # Replace missing predictions with the catch-all category before export
         final["predicted_behavior"] = final["predicted_behavior"].fillna("Other")
 
-        pred_dir = os.path.join(exp_dir, "predictions")
-        os.makedirs(pred_dir, exist_ok=True)
+        # Ensure predictions are in temporal order before saving
+        final = final.sort_values("timestamp").reset_index(drop=True)
+
         csv_path = os.path.join(pred_dir, f"predicted_{name.lower()}.csv")
         save_ethogram_csv(final, csv_path)
         log(f"Predictions for {name} saved to {csv_path}")
-
-        matrix_path = os.path.join(pred_dir, f"ethogram_{name.lower()}.pdf")
-        log(f"Creating matrix PDF for {name} at {matrix_path}…")
-        if "behavior" in local.columns:
-            comp_df = local[["timestamp", "behavior"]].copy()
-            comp_df["predicted_behavior"] = final["predicted_behavior"]
-            plot_ethogram_matrix(
-                comp_df,
-                matrix_path,
-                behavior_col="predicted_behavior",
-                ground_truth_col="behavior",
-                feature_duration=cfg.get("feature_duration", 4),
-            )
-        else:
-            plot_ethogram_matrix(
-                final,
-                matrix_path,
-                behavior_col="predicted_behavior",
-                feature_duration=cfg.get("feature_duration", 4),
-            )
-        log(f"Matrix PDF for {name} saved to {matrix_path}")
-
-        if "behavior" in local.columns:
-            comp_df = local[["timestamp", "behavior"]].copy()
-            comp_df["predicted_behavior"] = final["predicted_behavior"]
-            pdf_path = os.path.join(pred_dir, f"hourly_comparison_{name.lower()}.pdf")
-            log(f"Generating hourly comparison plot for {name}…")
-            plot_hourly_comparison(comp_df, pdf_path)
-            log(f"Hourly comparison plot for {name} saved to {pdf_path}")
         return final
+
+    pred_dir = os.path.join(exp_dir, "predictions")
+    os.makedirs(pred_dir, exist_ok=True)
 
     train_pred = predict_and_save(features_train, "Train")
     test_pred = predict_and_save(features_test, "Test")
 
-    combined = (
-        pd.concat([train_pred, test_pred]).sort_values("timestamp").reset_index(drop=True)
-    )
-    pred_dir = os.path.join(exp_dir, "predictions")
+    combined = pd.concat([train_pred, test_pred]).sort_values("timestamp").reset_index(drop=True)
     comb_csv = os.path.join(pred_dir, "predicted_combined.csv")
     combined["predicted_behavior"] = combined["predicted_behavior"].fillna("Other")
     save_ethogram_csv(combined, comb_csv)
     log(f"Combined predictions saved to {comb_csv}")
 
+    # ------------------------------------------------------------------
+    # Prepare data for plotting once all CSVs have been written
+    # ------------------------------------------------------------------
+    log("Preparing ethogram data for plotting…")
+    train_plot = prepare_ethogram_plot_data(
+        train_pred, ground_truth_col="behavior" if "behavior" in train_pred.columns else None
+    )
+    test_plot = prepare_ethogram_plot_data(
+        test_pred, ground_truth_col="behavior" if "behavior" in test_pred.columns else None
+    )
+    comb_plot = prepare_ethogram_plot_data(
+        combined, ground_truth_col="behavior" if "behavior" in combined.columns else None
+    )
+
+    # ------------------------------------------------------------------
+    # Now generate PDFs using the prepared datasets
+    # ------------------------------------------------------------------
+    matrix_path = os.path.join(pred_dir, "ethogram_train.pdf")
+    log(f"Creating matrix PDF for Train at {matrix_path}…")
+    if "behavior" in train_plot.columns:
+        plot_ethogram_matrix(
+            train_plot,
+            matrix_path,
+            behavior_col="predicted_behavior",
+            ground_truth_col="behavior",
+            feature_duration=cfg.get("feature_duration", 4),
+        )
+        comp_pdf = os.path.join(pred_dir, "hourly_comparison_train.pdf")
+        log("Generating hourly comparison plot for Train…")
+        plot_hourly_comparison(train_plot, comp_pdf)
+        log(f"Hourly comparison plot for Train saved to {comp_pdf}")
+    else:
+        plot_ethogram_matrix(
+            train_plot,
+            matrix_path,
+            behavior_col="predicted_behavior",
+            feature_duration=cfg.get("feature_duration", 4),
+        )
+    log(f"Matrix PDF for Train saved to {matrix_path}")
+
+    matrix_path = os.path.join(pred_dir, "ethogram_test.pdf")
+    log(f"Creating matrix PDF for Test at {matrix_path}…")
+    if "behavior" in test_plot.columns:
+        plot_ethogram_matrix(
+            test_plot,
+            matrix_path,
+            behavior_col="predicted_behavior",
+            ground_truth_col="behavior",
+            feature_duration=cfg.get("feature_duration", 4),
+        )
+        comp_pdf = os.path.join(pred_dir, "hourly_comparison_test.pdf")
+        log("Generating hourly comparison plot for Test…")
+        plot_hourly_comparison(test_plot, comp_pdf)
+        log(f"Hourly comparison plot for Test saved to {comp_pdf}")
+    else:
+        plot_ethogram_matrix(
+            test_plot,
+            matrix_path,
+            behavior_col="predicted_behavior",
+            feature_duration=cfg.get("feature_duration", 4),
+        )
+    log(f"Matrix PDF for Test saved to {matrix_path}")
+
     comb_pdf = os.path.join(pred_dir, "ethogram_combined.pdf")
     log(f"Creating combined matrix PDF at {comb_pdf}…")
-    if "behavior" in combined.columns:
+    if "behavior" in comb_plot.columns:
         plot_ethogram_matrix(
-            combined,
+            comb_plot,
             comb_pdf,
             behavior_col="predicted_behavior",
             ground_truth_col="behavior",
@@ -394,7 +430,7 @@ def main() -> None:
         )
     else:
         plot_ethogram_matrix(
-            combined,
+            comb_plot,
             comb_pdf,
             behavior_col="predicted_behavior",
             feature_duration=cfg.get("feature_duration", 4),
