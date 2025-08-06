@@ -331,6 +331,9 @@ def main() -> None:
             # retain ground truth to allow later comparison
             final["behavior"] = local["behavior"].to_numpy()
 
+        # Replace missing predictions with the catch-all category before export
+        final["predicted_behavior"] = final["predicted_behavior"].fillna("Other")
+
         pred_dir = os.path.join(exp_dir, "predictions")
         os.makedirs(pred_dir, exist_ok=True)
         csv_path = os.path.join(pred_dir, f"predicted_{name.lower()}.csv")
@@ -375,6 +378,7 @@ def main() -> None:
     )
     pred_dir = os.path.join(exp_dir, "predictions")
     comb_csv = os.path.join(pred_dir, "predicted_combined.csv")
+    combined["predicted_behavior"] = combined["predicted_behavior"].fillna("Other")
     save_ethogram_csv(combined, comb_csv)
     log(f"Combined predictions saved to {comb_csv}")
 
