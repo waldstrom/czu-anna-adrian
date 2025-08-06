@@ -30,6 +30,7 @@ from helpers.utils import (
     clean_numeric_columns,
     plot_hourly_comparison,
     plot_ethogram_matrix,
+    save_ethogram_csv,
 )
 
 def main(config_path: str = "config.yaml") -> None:
@@ -104,6 +105,7 @@ def main(config_path: str = "config.yaml") -> None:
 
 # ensure rows are strictly ordered in time before expanding
     final_results = final_results.sort_values("timestamp").reset_index(drop=True)
+    final_results["predicted_behavior"] = final_results["predicted_behavior"].fillna("Other")
 
     out_dir = os.path.dirname(cfg["output_file"])
     metrics_dir = os.path.join(out_dir, "inference_metrics")
@@ -111,7 +113,7 @@ def main(config_path: str = "config.yaml") -> None:
     os.makedirs(metrics_dir, exist_ok=True)
     os.makedirs(plots_dir, exist_ok=True)
 
-    final_results.to_csv(cfg["output_file"], sep=";", index=False)
+    save_ethogram_csv(final_results, cfg["output_file"])
     print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
 
     matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
