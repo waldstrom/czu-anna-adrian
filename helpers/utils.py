@@ -381,19 +381,30 @@ def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
     ]
 
     df = df.copy()
-    df["date"] = df["timestamp"].dt.strftime("%d/%m/%Y")
-    df["start"] = df["timestamp"].dt.strftime("%H:%M:%S")
+    df["behavior"] = (
+        df["predicted_behavior"].map(BEHAVIOR_TO_IDX).fillna(7).astype(int)
+    )
     df["duration"] = 1
-    df["behavior"] = df["predicted_behavior"].map(BEHAVIOR_TO_IDX).fillna(7).astype(int)
-    df["decimal"] = ""
-    df["events width"] = ""
+
+    # Collapse consecutive rows with the same behaviour into a single entry
+    grp = df["behavior"].ne(df["behavior"].shift()).cumsum()
+    agg = df.groupby(grp).agg(
+        timestamp=("timestamp", "first"),
+        behavior=("behavior", "first"),
+        duration=("duration", "sum"),
+    )
+
+    agg["date"] = agg["timestamp"].dt.strftime("%d/%m/%Y")
+    agg["start"] = agg["timestamp"].dt.strftime("%H:%M:%S")
+    agg["decimal"] = ""
+    agg["events width"] = ""
 
     with open(path, "w", newline="") as f:
         for line in header:
             f.write(line + "\n")
-        df[
-            ["date", "start", "duration", "behavior", "decimal", "events width"]
-        ].to_csv(f, sep=";", index=False, header=False)
+        agg[["date", "start", "duration", "behavior", "decimal", "events width"]].to_csv(
+            f, sep=";", index=False, header=False
+        )
 
 
 def _render_hour_page(args: Tuple[pd.Timestamp, Dict[str, List], str, str, List[str]]) -> bytes:
