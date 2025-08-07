@@ -4,6 +4,8 @@ import os
 import sys
 import logging
 import shutil
+from multiprocessing import freeze_support
+
 import yaml
 import numpy as np
 import pandas as pd
@@ -381,10 +383,11 @@ def main() -> None:
             behavior_col="predicted_behavior",
             ground_truth_col="behavior",
             feature_duration=cfg.get("feature_duration", 4),
+            num_workers=os.cpu_count(),
         )
         comp_pdf = os.path.join(pred_dir, "hourly_comparison_train.pdf")
         log("Generating hourly comparison plot for Train…")
-        plot_hourly_comparison(train_plot, comp_pdf)
+        plot_hourly_comparison(train_plot, comp_pdf, num_workers=os.cpu_count())
         log(f"Hourly comparison plot for Train saved to {comp_pdf}")
     else:
         plot_ethogram_matrix(
@@ -392,6 +395,7 @@ def main() -> None:
             matrix_path,
             behavior_col="predicted_behavior",
             feature_duration=cfg.get("feature_duration", 4),
+            num_workers=os.cpu_count(),
         )
     log(f"Matrix PDF for Train saved to {matrix_path}")
 
@@ -404,10 +408,11 @@ def main() -> None:
             behavior_col="predicted_behavior",
             ground_truth_col="behavior",
             feature_duration=cfg.get("feature_duration", 4),
+            num_workers=os.cpu_count(),
         )
         comp_pdf = os.path.join(pred_dir, "hourly_comparison_test.pdf")
         log("Generating hourly comparison plot for Test…")
-        plot_hourly_comparison(test_plot, comp_pdf)
+        plot_hourly_comparison(test_plot, comp_pdf, num_workers=os.cpu_count())
         log(f"Hourly comparison plot for Test saved to {comp_pdf}")
     else:
         plot_ethogram_matrix(
@@ -415,6 +420,7 @@ def main() -> None:
             matrix_path,
             behavior_col="predicted_behavior",
             feature_duration=cfg.get("feature_duration", 4),
+            num_workers=os.cpu_count(),
         )
     log(f"Matrix PDF for Test saved to {matrix_path}")
 
@@ -427,6 +433,7 @@ def main() -> None:
             behavior_col="predicted_behavior",
             ground_truth_col="behavior",
             feature_duration=cfg.get("feature_duration", 4),
+            num_workers=os.cpu_count(),
         )
     else:
         plot_ethogram_matrix(
@@ -434,11 +441,13 @@ def main() -> None:
             comb_pdf,
             behavior_col="predicted_behavior",
             feature_duration=cfg.get("feature_duration", 4),
+            num_workers=os.cpu_count(),
         )
     log(f"Combined matrix PDF saved to {comb_pdf}")
 
 
 if __name__ == "__main__":
+    freeze_support()
     main()
     print("🐗 Processing complete! 🦌")
 
