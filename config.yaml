@@ -52,6 +52,10 @@ inference:
   feature_duration: 1
   min_duration_path: "./data/min_duration_behav.csv"
   apply_min_duration: false
+  create_chunked_output: false
+  plausibility:
+    enforce_short_resting: false
+    sleeping_requires_resting: false
 
 tune:
   n_trials: 20

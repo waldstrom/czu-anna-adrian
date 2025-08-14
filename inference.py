@@ -34,6 +34,73 @@ from helpers.utils import (
     prepare_ethogram_plot_data,
 )
 
+
+def _replace_short_resting(
+    df: pd.DataFrame, *, min_duration: int = 5, lookback: int = 10
+) -> pd.DataFrame:
+    """Replace short ``Resting`` bouts with majority of preceding interval."""
+
+    res = df.copy()
+    grp = res["predicted_behavior"].ne(res["predicted_behavior"].shift()).cumsum()
+    segments = res.groupby(grp)
+    for _, seg in segments:
+        label = seg["predicted_behavior"].iloc[0]
+        if label != "Resting" or len(seg) >= min_duration:
+            continue
+        start = seg.index[0]
+        end = seg.index[-1]
+        prev_start = max(0, start - lookback)
+        preceding = res.loc[prev_start : start - 1, "predicted_behavior"]
+        if preceding.empty:
+            print(
+                f"⚠️ Warning: not enough data to replace short resting at "
+                f"{res.loc[start, 'timestamp']}"
+            )
+            continue
+        majority = preceding.mode()
+        if majority.empty:
+            print(
+                f"⚠️ Warning: could not determine majority behaviour before short "
+                f"resting at {res.loc[start, 'timestamp']}"
+            )
+            continue
+        res.loc[start:end, "predicted_behavior"] = majority.iloc[0]
+    return res
+
+
+def _validate_sleeping(
+    df: pd.DataFrame, *, required_rest: int = 10
+) -> pd.DataFrame:
+    """Ensure ``Sleeping`` is preceded by consecutive ``Resting``."""
+
+    res = df.copy()
+    grp = res["predicted_behavior"].ne(res["predicted_behavior"].shift()).cumsum()
+    segments = res.groupby(grp)
+    for _, seg in segments:
+        label = seg["predicted_behavior"].iloc[0]
+        if label != "Sleeping":
+            continue
+        start = seg.index[0]
+        prev_start = start - required_rest
+        if prev_start < 0:
+            print(
+                f"⚠️ Warning: insufficient data before sleeping at "
+                f"{res.loc[start, 'timestamp']}"
+            )
+            continue
+        preceding = res.loc[prev_start:start - 1, "predicted_behavior"]
+        if (preceding == "Resting").all():
+            continue
+        majority = "Vigilance"
+        if preceding.empty:
+            print(
+                f"⚠️ Warning: could not verify resting before sleeping at "
+                f"{res.loc[start, 'timestamp']}"
+            )
+            continue
+        res.loc[seg.index, "predicted_behavior"] = majority
+    return res
+
 def main(config_path: str = "config.yaml") -> None:
     """Run inference to generate an ethogram using a trained model."""
 
@@ -119,34 +186,81 @@ def main(config_path: str = "config.yaml") -> None:
             "Other"
         )
 
+    # optional plausibility checks
+    plaus_cfg = cfg.get("plausibility", {})
+    if plaus_cfg.get("enforce_short_resting", False):
+        final_results = _replace_short_resting(final_results)
+    if plaus_cfg.get("sleeping_requires_resting", False):
+        final_results = _validate_sleeping(final_results)
+
     out_dir = os.path.dirname(cfg["output_file"])
     metrics_dir = os.path.join(out_dir, "inference_metrics")
     plots_dir = os.path.join(out_dir, "inference_plots")
     os.makedirs(metrics_dir, exist_ok=True)
     os.makedirs(plots_dir, exist_ok=True)
 
-    save_ethogram_csv(final_results, cfg["output_file"], drop_other=drop_other)
-    print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
-
-    # Prepare a lightweight DataFrame for plotting
-    if "behavior" in features_df.columns:
-        comp_df = features_df[["timestamp", "behavior"]].copy()
-        if drop_other:
-            comp_df["behavior"] = comp_df["behavior"].replace("Other", pd.NA)
-        comp_df["predicted_behavior"] = final_results["predicted_behavior"]
-        plot_data = prepare_ethogram_plot_data(comp_df, ground_truth_col="behavior")
+    plot_chunks = []
+    if cfg.get("create_chunked_output", False):
+        final_results["chunk_day"] = final_results["timestamp"].dt.floor("D")
+        for day, grp in final_results.groupby("chunk_day"):
+            suffix = day.strftime("%Y%m%d")
+            out_csv = f"{os.path.splitext(cfg['output_file'])[0]}_{suffix}.csv"
+            save_ethogram_csv(grp.drop(columns="chunk_day"), out_csv, drop_other=drop_other)
+            print(f"✅ Ethogram generated and saved to {out_csv}")
+            if "behavior" in features_df.columns:
+                mask = features_df["timestamp"].dt.floor("D") == day
+                comp_df = features_df.loc[mask, ["timestamp", "behavior"]].copy()
+                if drop_other:
+                    comp_df["behavior"] = comp_df["behavior"].replace("Other", pd.NA)
+                comp_df["predicted_behavior"] = grp.drop(columns="chunk_day")[
+                    "predicted_behavior"
+                ].values
+                plot_df = prepare_ethogram_plot_data(comp_df, ground_truth_col="behavior")
+            else:
+                plot_df = prepare_ethogram_plot_data(grp.drop(columns="chunk_day"))
+            plot_chunks.append((suffix, plot_df))
+        # generate PDFs after all CSVs are written
+        for suffix, plot_df in plot_chunks:
+            matrix_pdf = os.path.join(plots_dir, f"ethogram_matrix_{suffix}.pdf")
+            print(f"Creating matrix PDF at {matrix_pdf}…")
+            plot_ethogram_matrix(
+                plot_df,
+                matrix_pdf,
+                behavior_col="predicted_behavior",
+                ground_truth_col="behavior" if "behavior" in plot_df.columns else None,
+                feature_duration=cfg.get("feature_duration", 4),
+            )
+            if "behavior" in plot_df.columns:
+                pdf_path = os.path.join(plots_dir, f"hourly_comparison_{suffix}.pdf")
+                print(f"Creating hourly comparison plot at {pdf_path}…")
+                plot_hourly_comparison(plot_df, pdf_path)
     else:
-        plot_data = prepare_ethogram_plot_data(final_results)
+        save_ethogram_csv(final_results, cfg["output_file"], drop_other=drop_other)
+        print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
 
-    matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
-    print(f"Creating matrix PDF at {matrix_pdf}…")
-    plot_ethogram_matrix(
-        plot_data,
-        matrix_pdf,
-        behavior_col="predicted_behavior",
-        ground_truth_col="behavior" if "behavior" in plot_data.columns else None,
-        feature_duration=cfg.get("feature_duration", 4),
-    )
+        if "behavior" in features_df.columns:
+            comp_df = features_df[["timestamp", "behavior"]].copy()
+            if drop_other:
+                comp_df["behavior"] = comp_df["behavior"].replace("Other", pd.NA)
+            comp_df["predicted_behavior"] = final_results["predicted_behavior"]
+            plot_data = prepare_ethogram_plot_data(comp_df, ground_truth_col="behavior")
+        else:
+            plot_data = prepare_ethogram_plot_data(final_results)
+
+        matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
+        print(f"Creating matrix PDF at {matrix_pdf}…")
+        plot_ethogram_matrix(
+            plot_data,
+            matrix_pdf,
+            behavior_col="predicted_behavior",
+            ground_truth_col="behavior" if "behavior" in plot_data.columns else None,
+            feature_duration=cfg.get("feature_duration", 4),
+        )
+        if "behavior" in features_df.columns:
+            pdf_path = cfg.get("comparison_plot_path", "hourly_comparison.pdf")
+            pdf_path = os.path.join(plots_dir, os.path.basename(pdf_path))
+            print(f"Creating hourly comparison plot at {pdf_path}…")
+            plot_hourly_comparison(plot_data, pdf_path)
 
     if "behavior" in features_df.columns:
         eval_df = pd.DataFrame({"y_true": features_df["behavior"], "y_pred": behaviors})
@@ -157,26 +271,40 @@ def main(config_path: str = "config.yaml") -> None:
 
         acc = accuracy_score(y_true, y_pred)
         cm = confusion_matrix(y_true, y_pred)
-        report = classification_report(y_true, y_pred, target_names=le.classes_, output_dict=True)
+        report = classification_report(
+            y_true,
+            y_pred,
+            labels=list(le.classes_),
+            target_names=list(le.classes_),
+            output_dict=True,
+            zero_division=0,
+        )
 
         probs = model.predict_proba(X_infer)
         y_true_onehot = pd.get_dummies(y_true)
         auc_score = roc_auc_score(y_true_onehot, probs, multi_class="ovr")
         kappa = cohen_kappa_score(y_true, y_pred)
-        ci_low, ci_high = proportion_confint(count=acc * len(y_true), nobs=len(y_true), alpha=0.05, method="normal")
+        ci_low, ci_high = proportion_confint(
+            count=acc * len(y_true), nobs=len(y_true), alpha=0.05, method="normal"
+        )
 
-
-        metrics_df = pd.DataFrame({
-            "accuracy": [acc],
-            "auc": [auc_score],
-            "cohen_kappa": [kappa],
-            "ci_low": [ci_low],
-            "ci_high": [ci_high],
-        })
+        metrics_df = pd.DataFrame(
+            {
+                "accuracy": [acc],
+                "auc": [auc_score],
+                "cohen_kappa": [kappa],
+                "ci_low": [ci_low],
+                "ci_high": [ci_high],
+            }
+        )
         metrics_df.to_csv(os.path.join(metrics_dir, "summary.csv"), index=False)
-        pd.DataFrame(cm, index=le.classes_, columns=le.classes_).to_csv(os.path.join(metrics_dir, "confusion_matrix.csv"))
+        pd.DataFrame(cm, index=le.classes_, columns=le.classes_).to_csv(
+            os.path.join(metrics_dir, "confusion_matrix.csv")
+        )
         rep_df = pd.DataFrame(report).transpose()
-        rep_df.to_csv(os.path.join(metrics_dir, "classification_report.csv"))
+        rep_df.to_csv(
+            os.path.join(metrics_dir, "classification_report.csv")
+        )
 
         # plots
         fig, ax = plt.subplots(figsize=(6, 6))
