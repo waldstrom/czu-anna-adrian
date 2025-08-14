@@ -60,6 +60,7 @@ def main() -> None:
     # set up the model. Think of this as the recipe for the whole pipeline.
     with open("config.yaml") as f:
         all_cfg = yaml.safe_load(f)
+    drop_other = all_cfg.get("replace_other_with_na", False)
     cfg = all_cfg["train"]
     infer_cfg = all_cfg["inference"]
 
@@ -87,6 +88,12 @@ def main() -> None:
     train_df = pd.read_csv(train_path, parse_dates=["timestamp"])
     log(f"--- Loading Test Features: {test_path} ---")
     test_df = pd.read_csv(test_path, parse_dates=["timestamp"])
+
+    if drop_other:
+        train_df["behavior"] = train_df["behavior"].replace("Other", pd.NA)
+        test_df["behavior"] = test_df["behavior"].replace("Other", pd.NA)
+        train_df = train_df.dropna(subset=["behavior"])
+        test_df = test_df.dropna(subset=["behavior"])
 
     log("\nTraining data behavior counts:")
     log(train_df["behavior"].value_counts())
@@ -334,14 +341,19 @@ def main() -> None:
             # retain ground truth to allow later comparison
             final["behavior"] = local["behavior"].to_numpy()
 
-        # Replace missing predictions with the catch-all category before export
-        final["predicted_behavior"] = final["predicted_behavior"].fillna("Other")
+        # Optionally remove the generic "Other" class
+        if drop_other:
+            final["predicted_behavior"] = final["predicted_behavior"].replace(
+                "Other", pd.NA
+            )
+        else:
+            final["predicted_behavior"] = final["predicted_behavior"].fillna("Other")
 
         # Ensure predictions are in temporal order before saving
         final = final.sort_values("timestamp").reset_index(drop=True)
 
         csv_path = os.path.join(pred_dir, f"predicted_{name.lower()}.csv")
-        save_ethogram_csv(final, csv_path)
+        save_ethogram_csv(final, csv_path, drop_other=drop_other)
         log(f"Predictions for {name} saved to {csv_path}")
         return final
 
@@ -351,10 +363,19 @@ def main() -> None:
     train_pred = predict_and_save(features_train, "Train")
     test_pred = predict_and_save(features_test, "Test")
 
-    combined = pd.concat([train_pred, test_pred]).sort_values("timestamp").reset_index(drop=True)
+    combined = pd.concat([train_pred, test_pred]).sort_values("timestamp").reset_index(
+        drop=True
+    )
     comb_csv = os.path.join(pred_dir, "predicted_combined.csv")
-    combined["predicted_behavior"] = combined["predicted_behavior"].fillna("Other")
-    save_ethogram_csv(combined, comb_csv)
+    if drop_other:
+        combined["predicted_behavior"] = combined["predicted_behavior"].replace(
+            "Other", pd.NA
+        )
+    else:
+        combined["predicted_behavior"] = combined["predicted_behavior"].fillna(
+            "Other"
+        )
+    save_ethogram_csv(combined, comb_csv, drop_other=drop_other)
     log(f"Combined predictions saved to {comb_csv}")
 
     # ------------------------------------------------------------------

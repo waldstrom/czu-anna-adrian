@@ -1,3 +1,5 @@
+replace_other_with_na: false  # replace 'Other' category with NA and exclude it
+
 preprocess:
   raw_data_path: "./data/test_168-182_172as2025.csv"
   train_output_path: "./processed_data/train_all_test.csv"
