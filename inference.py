@@ -39,10 +39,14 @@ def main(config_path: str = "config.yaml") -> None:
 
     print("🔍 Reading configuration for inference…")
     with open(config_path) as f:
-        cfg = yaml.safe_load(f)["inference"]
+        all_cfg = yaml.safe_load(f)
+    cfg = all_cfg["inference"]
+    drop_other = all_cfg.get("replace_other_with_na", False)
 
     print(f"📄 Loading data to predict from: {cfg['input_file']}")
     df = load_sensor_data(cfg["input_file"], date_format="%d/%m/%Y")
+    if drop_other and "behavior" in df.columns:
+        df["behavior"] = df["behavior"].replace("Other", pd.NA)
     COLUMNS_TO_SMOOTH = [
         "Acc_x sm",
         "Acc_y sm",
@@ -106,7 +110,14 @@ def main(config_path: str = "config.yaml") -> None:
 
 # ensure rows are strictly ordered in time before expanding
     final_results = final_results.sort_values("timestamp").reset_index(drop=True)
-    final_results["predicted_behavior"] = final_results["predicted_behavior"].fillna("Other")
+    if drop_other:
+        final_results["predicted_behavior"] = final_results["predicted_behavior"].replace(
+            "Other", pd.NA
+        )
+    else:
+        final_results["predicted_behavior"] = final_results["predicted_behavior"].fillna(
+            "Other"
+        )
 
     out_dir = os.path.dirname(cfg["output_file"])
     metrics_dir = os.path.join(out_dir, "inference_metrics")
@@ -114,12 +125,14 @@ def main(config_path: str = "config.yaml") -> None:
     os.makedirs(metrics_dir, exist_ok=True)
     os.makedirs(plots_dir, exist_ok=True)
 
-    save_ethogram_csv(final_results, cfg["output_file"])
+    save_ethogram_csv(final_results, cfg["output_file"], drop_other=drop_other)
     print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
 
     # Prepare a lightweight DataFrame for plotting
     if "behavior" in features_df.columns:
         comp_df = features_df[["timestamp", "behavior"]].copy()
+        if drop_other:
+            comp_df["behavior"] = comp_df["behavior"].replace("Other", pd.NA)
         comp_df["predicted_behavior"] = final_results["predicted_behavior"]
         plot_data = prepare_ethogram_plot_data(comp_df, ground_truth_col="behavior")
     else:
@@ -136,8 +149,11 @@ def main(config_path: str = "config.yaml") -> None:
     )
 
     if "behavior" in features_df.columns:
-        y_true = features_df["behavior"]
-        y_pred = behaviors
+        eval_df = pd.DataFrame({"y_true": features_df["behavior"], "y_pred": behaviors})
+        if drop_other:
+            eval_df = eval_df.dropna()
+        y_true = eval_df["y_true"]
+        y_pred = eval_df["y_pred"]
 
         acc = accuracy_score(y_true, y_pred)
         cm = confusion_matrix(y_true, y_pred)

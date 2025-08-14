@@ -347,11 +347,21 @@ def enforce_min_duration(df: pd.DataFrame, min_dur: Dict[str, int]) -> pd.DataFr
     return df.drop(columns="group")
 
 
-def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
+def save_ethogram_csv(df: pd.DataFrame, path: str, *, drop_other: bool = False) -> None:
     """Save prediction dataframe to the ethogram CSV format used by collar software.
 
+    Parameters
+    ----------
+    df : DataFrame
+        Prediction dataframe containing ``timestamp`` and ``predicted_behavior``.
+    path : str
+        Where to write the ethogram CSV.
+    drop_other : bool, optional
+        If ``True``, rows with the behaviour ``"Other"`` or missing labels are
+        removed and the "Other" class is omitted from the header.
+
     The collar software expects the behavior column in the data section to be a
-    numeric code rather than the human-readable label.  Codes are mapped using
+    numeric code rather than the human-readable label. Codes are mapped using
     :data:`BEHAVIOR_TO_IDX` so that exported ethograms contain integers between
     1 and 14 instead of strings such as ``"Feeding"`` or ``"Running"``.
     """
@@ -380,10 +390,18 @@ def save_ethogram_csv(df: pd.DataFrame, path: str) -> None:
         "date;start;duration;behavior;decimal;events width",
     ]
 
+    if drop_other:
+        header = [line for line in header if not line.startswith("Other;")]
+
     df = df.copy()
-    df["behavior"] = (
-        df["predicted_behavior"].map(BEHAVIOR_TO_IDX).fillna(7).astype(int)
-    )
+    if drop_other:
+        df = df[df["predicted_behavior"].notna()]
+    else:
+        df["predicted_behavior"] = df["predicted_behavior"].fillna("Other")
+
+    df["behavior"] = df["predicted_behavior"].map(BEHAVIOR_TO_IDX)
+    df = df.dropna(subset=["behavior"]).copy()
+    df["behavior"] = df["behavior"].astype(int)
     df["duration"] = 1
 
     # Collapse consecutive rows with the same behaviour into a single entry
@@ -554,7 +572,9 @@ def plot_hourly_comparison(
 
     data = df.dropna(subset=["timestamp"]).copy()
     data["hour"] = data["timestamp"].dt.floor("h")
-    categories = sorted(set(data[ground_truth_col]).union(set(data[pred_col])))
+    categories = sorted(
+        set(data[ground_truth_col].dropna()).union(set(data[pred_col].dropna()))
+    )
 
     tasks = [
         (
