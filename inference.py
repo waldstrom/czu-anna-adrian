@@ -281,8 +281,13 @@ def main(config_path: str = "config.yaml") -> None:
         )
 
         probs = model.predict_proba(X_infer)
-        y_true_onehot = pd.get_dummies(y_true)
-        auc_score = roc_auc_score(y_true_onehot, probs, multi_class="ovr")
+        y_true_onehot = pd.get_dummies(y_true).reindex(
+            columns=model.classes_, fill_value=0
+        )
+        try:
+            auc_score = roc_auc_score(y_true_onehot, probs, multi_class="ovr")
+        except ValueError:
+            auc_score = float("nan")
         kappa = cohen_kappa_score(y_true, y_pred)
         ci_low, ci_high = proportion_confint(
             count=acc * len(y_true), nobs=len(y_true), alpha=0.05, method="normal"
