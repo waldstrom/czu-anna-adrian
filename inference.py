@@ -266,116 +266,119 @@ def main(config_path: str = "config.yaml") -> None:
         eval_df = pd.DataFrame({"y_true": features_df["behavior"], "y_pred": behaviors})
         if drop_other:
             eval_df = eval_df.dropna()
-        y_true = eval_df["y_true"]
-        y_pred = eval_df["y_pred"]
+        if eval_df.empty:
+            print("No ground truth labels available; skipping evaluation metrics.")
+        else:
+            y_true = eval_df["y_true"]
+            y_pred = eval_df["y_pred"]
 
-        acc = accuracy_score(y_true, y_pred)
-        cm = confusion_matrix(y_true, y_pred)
-        report = classification_report(
-            y_true,
-            y_pred,
-            labels=list(le.classes_),
-            target_names=list(le.classes_),
-            output_dict=True,
-            zero_division=0,
-        )
+            acc = accuracy_score(y_true, y_pred)
+            cm = confusion_matrix(y_true, y_pred)
+            report = classification_report(
+                y_true,
+                y_pred,
+                labels=list(le.classes_),
+                target_names=list(le.classes_),
+                output_dict=True,
+                zero_division=0,
+            )
 
-        probs = model.predict_proba(X_infer)
-        y_true_onehot = pd.get_dummies(y_true).reindex(
-            columns=model.classes_, fill_value=0
-        )
-        try:
-            auc_score = roc_auc_score(y_true_onehot, probs, multi_class="ovr")
-        except ValueError:
-            auc_score = float("nan")
-        kappa = cohen_kappa_score(y_true, y_pred)
-        ci_low, ci_high = proportion_confint(
-            count=acc * len(y_true), nobs=len(y_true), alpha=0.05, method="normal"
-        )
+            probs = model.predict_proba(X_infer)
+            y_true_onehot = pd.get_dummies(y_true).reindex(
+                columns=model.classes_, fill_value=0
+            )
+            try:
+                auc_score = roc_auc_score(y_true_onehot, probs, multi_class="ovr")
+            except ValueError:
+                auc_score = float("nan")
+            kappa = cohen_kappa_score(y_true, y_pred)
+            ci_low, ci_high = proportion_confint(
+                count=acc * len(y_true), nobs=len(y_true), alpha=0.05, method="normal"
+            )
 
-        metrics_df = pd.DataFrame(
-            {
-                "accuracy": [acc],
-                "auc": [auc_score],
-                "cohen_kappa": [kappa],
-                "ci_low": [ci_low],
-                "ci_high": [ci_high],
-            }
-        )
-        metrics_df.to_csv(os.path.join(metrics_dir, "summary.csv"), index=False)
-        pd.DataFrame(cm, index=le.classes_, columns=le.classes_).to_csv(
-            os.path.join(metrics_dir, "confusion_matrix.csv")
-        )
-        rep_df = pd.DataFrame(report).transpose()
-        rep_df.to_csv(
-            os.path.join(metrics_dir, "classification_report.csv")
-        )
+            metrics_df = pd.DataFrame(
+                {
+                    "accuracy": [acc],
+                    "auc": [auc_score],
+                    "cohen_kappa": [kappa],
+                    "ci_low": [ci_low],
+                    "ci_high": [ci_high],
+                }
+            )
+            metrics_df.to_csv(os.path.join(metrics_dir, "summary.csv"), index=False)
+            pd.DataFrame(cm, index=le.classes_, columns=le.classes_).to_csv(
+                os.path.join(metrics_dir, "confusion_matrix.csv")
+            )
+            rep_df = pd.DataFrame(report).transpose()
+            rep_df.to_csv(
+                os.path.join(metrics_dir, "classification_report.csv")
+            )
 
-        # plots
-        fig, ax = plt.subplots(figsize=(6, 6))
-        im = ax.imshow(cm, cmap="Blues")
-        ax.set_xticks(range(len(le.classes_)))
-        ax.set_yticks(range(len(le.classes_)))
-        ax.set_xticklabels(le.classes_, rotation=45, ha="right")
-        ax.set_yticklabels(le.classes_)
-        for i in range(cm.shape[0]):
-            for j in range(cm.shape[1]):
-                ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
-        ax.set_xlabel("Predicted")
-        ax.set_ylabel("True")
-        fig.tight_layout()
-        fig.savefig(os.path.join(plots_dir, "confusion_matrix.png"))
-        plt.close(fig)
+            # plots
+            fig, ax = plt.subplots(figsize=(6, 6))
+            im = ax.imshow(cm, cmap="Blues")
+            ax.set_xticks(range(len(le.classes_)))
+            ax.set_yticks(range(len(le.classes_)))
+            ax.set_xticklabels(le.classes_, rotation=45, ha="right")
+            ax.set_yticklabels(le.classes_)
+            for i in range(cm.shape[0]):
+                for j in range(cm.shape[1]):
+                    ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
+            ax.set_xlabel("Predicted")
+            ax.set_ylabel("True")
+            fig.tight_layout()
+            fig.savefig(os.path.join(plots_dir, "confusion_matrix.png"))
+            plt.close(fig)
 
-        fig, ax = plt.subplots(figsize=(6, 6))
-        cm_norm = confusion_matrix(y_true, y_pred, normalize="true")
-        im = ax.imshow(cm_norm, cmap="Blues")
-        ax.set_xticks(range(len(le.classes_)))
-        ax.set_yticks(range(len(le.classes_)))
-        ax.set_xticklabels(le.classes_, rotation=45, ha="right")
-        ax.set_yticklabels(le.classes_)
-        for i in range(cm_norm.shape[0]):
-            for j in range(cm_norm.shape[1]):
-                ax.text(j, i, f"{cm_norm[i, j]:.2f}", ha="center", va="center", color="black")
-        ax.set_xlabel("Predicted")
-        ax.set_ylabel("True")
-        fig.tight_layout()
-        fig.savefig(os.path.join(plots_dir, "confusion_matrix_normalized.png"))
-        plt.close(fig)
+            fig, ax = plt.subplots(figsize=(6, 6))
+            cm_norm = confusion_matrix(y_true, y_pred, normalize="true")
+            im = ax.imshow(cm_norm, cmap="Blues")
+            ax.set_xticks(range(len(le.classes_)))
+            ax.set_yticks(range(len(le.classes_)))
+            ax.set_xticklabels(le.classes_, rotation=45, ha="right")
+            ax.set_yticklabels(le.classes_)
+            for i in range(cm_norm.shape[0]):
+                for j in range(cm_norm.shape[1]):
+                    ax.text(j, i, f"{cm_norm[i, j]:.2f}", ha="center", va="center", color="black")
+            ax.set_xlabel("Predicted")
+            ax.set_ylabel("True")
+            fig.tight_layout()
+            fig.savefig(os.path.join(plots_dir, "confusion_matrix_normalized.png"))
+            plt.close(fig)
 
-        fig, ax = plt.subplots(figsize=(8, 6))
-        rep_df.loc[le.classes_, ["precision", "recall", "f1-score"]].plot.bar(ax=ax)
-        ax.set_ylim(0, 1)
-        ax.set_ylabel("score")
-        ax.set_title("Classification Report")
-        fig.tight_layout()
-        fig.savefig(os.path.join(plots_dir, "classification_report.png"))
-        plt.close(fig)
+            fig, ax = plt.subplots(figsize=(8, 6))
+            rep_df.loc[le.classes_, ["precision", "recall", "f1-score"]].plot.bar(ax=ax)
+            ax.set_ylim(0, 1)
+            ax.set_ylabel("score")
+            ax.set_title("Classification Report")
+            fig.tight_layout()
+            fig.savefig(os.path.join(plots_dir, "classification_report.png"))
+            plt.close(fig)
 
-        fig, ax = plt.subplots(figsize=(8, 6))
-        for i, cls in enumerate(le.classes_):
-            fpr, tpr, _ = roc_curve(y_true_onehot.iloc[:, i], probs[:, i])
-            roc_auc = auc(fpr, tpr)
-            ax.plot(fpr, tpr, label=f"{cls} (AUC={roc_auc:.2f})")
-        ax.plot([0, 1], [0, 1], "k--")
-        ax.set_xlabel("False Positive Rate")
-        ax.set_ylabel("True Positive Rate")
-        ax.legend()
-        fig.tight_layout()
-        fig.savefig(os.path.join(plots_dir, "roc_curves.png"))
-        plt.close(fig)
+            fig, ax = plt.subplots(figsize=(8, 6))
+            for i, cls in enumerate(le.classes_):
+                fpr, tpr, _ = roc_curve(y_true_onehot.iloc[:, i], probs[:, i])
+                roc_auc = auc(fpr, tpr)
+                ax.plot(fpr, tpr, label=f"{cls} (AUC={roc_auc:.2f})")
+            ax.plot([0, 1], [0, 1], "k--")
+            ax.set_xlabel("False Positive Rate")
+            ax.set_ylabel("True Positive Rate")
+            ax.legend()
+            fig.tight_layout()
+            fig.savefig(os.path.join(plots_dir, "roc_curves.png"))
+            plt.close(fig)
 
-        fig, ax = plt.subplots(figsize=(8, 6))
-        for i, cls in enumerate(le.classes_):
-            prec, rec, _ = precision_recall_curve(y_true_onehot.iloc[:, i], probs[:, i])
-            pr_auc = auc(rec, prec)
-            ax.plot(rec, prec, label=f"{cls} (AUC={pr_auc:.2f})")
-        ax.set_xlabel("Recall")
-        ax.set_ylabel("Precision")
-        ax.legend()
-        fig.tight_layout()
-        fig.savefig(os.path.join(plots_dir, "precision_recall_curves.png"))
-        plt.close(fig)
+            fig, ax = plt.subplots(figsize=(8, 6))
+            for i, cls in enumerate(le.classes_):
+                prec, rec, _ = precision_recall_curve(y_true_onehot.iloc[:, i], probs[:, i])
+                pr_auc = auc(rec, prec)
+                ax.plot(rec, prec, label=f"{cls} (AUC={pr_auc:.2f})")
+            ax.set_xlabel("Recall")
+            ax.set_ylabel("Precision")
+            ax.legend()
+            fig.tight_layout()
+            fig.savefig(os.path.join(plots_dir, "precision_recall_curves.png"))
+            plt.close(fig)
 
         comp_df = features_df[["timestamp", "behavior"]].copy()
         comp_df["predicted_behavior"] = final_results["predicted_behavior"]
