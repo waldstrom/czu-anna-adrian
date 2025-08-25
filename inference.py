@@ -160,8 +160,13 @@ def main(config_path: str = "config.yaml") -> None:
     print("Label classes loaded:", list(le.classes_))
 
     print("Running inference to classify each window…")
-    preds_encoded = model.predict(X_infer)
+    conf_thr = cfg.get("confidence_threshold", 0.0)
+    probs = model.predict_proba(X_infer)
+    preds_encoded = probs.argmax(axis=1)
+    max_probs = probs.max(axis=1)
     behaviors = le.inverse_transform(preds_encoded)
+    behaviors = pd.Series(behaviors)
+    behaviors[max_probs < conf_thr] = pd.NA
 
     results = pd.DataFrame({"timestamp": timestamps, "predicted_behavior": behaviors})
 
@@ -180,10 +185,6 @@ def main(config_path: str = "config.yaml") -> None:
     if drop_other:
         final_results["predicted_behavior"] = final_results["predicted_behavior"].replace(
             {"Other": pd.NA}
-        )
-    else:
-        final_results["predicted_behavior"] = final_results["predicted_behavior"].fillna(
-            "Other"
         )
 
     # optional plausibility checks

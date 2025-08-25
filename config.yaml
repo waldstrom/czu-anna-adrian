@@ -11,6 +11,8 @@ preprocess:
   smoothing_polyorder: 2
   # Duration in seconds for each feature extraction window
   feature_duration: 1
+  confidence_threshold: 0.0
+  confidence_threshold: 0.0
   # Number of CPU cores to use when extracting features (-1 = all cores)
   num_workers: -1
 
@@ -50,6 +52,7 @@ inference:
   smoothing_polyorder: 2
   # Duration in seconds for each feature extraction window
   feature_duration: 1
+  confidence_threshold: 0.0
   min_duration_path: "./data/min_duration_behav.csv"
   apply_min_duration: false
   create_chunked_output: false

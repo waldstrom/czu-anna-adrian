@@ -399,8 +399,6 @@ def save_ethogram_csv(df: pd.DataFrame, path: str, *, drop_other: bool = False) 
     df = df.copy()
     if drop_other:
         df = df[df["predicted_behavior"].notna()]
-    else:
-        df["predicted_behavior"] = df["predicted_behavior"].fillna("Other")
 
     df["behavior"] = df["predicted_behavior"].map(BEHAVIOR_TO_IDX)
     df = df.dropna(subset=["behavior"]).copy()

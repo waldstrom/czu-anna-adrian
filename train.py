@@ -288,6 +288,108 @@ def main() -> None:
     plt.close(fig)
     log(f"Feature importance plot saved to {fi_path}")
 
+    # --------------------------------------------------------------
+    # Confidence score analysis
+    # --------------------------------------------------------------
+    thresholds = np.arange(0.0, 1.01, 0.05)
+    excel_path = os.path.join(exp_dir, "metrics", "threshold_analysis.xlsx")
+    with pd.ExcelWriter(excel_path, engine="openpyxl") as writer:
+        best_thr = 0.0
+        best_macro = -1.0
+        for subset_name, X, y in [("train", X_train, y_train), ("test", X_test, y_test)]:
+            probs_subset = model.predict_proba(X)
+            records = []
+            for thr in thresholds:
+                max_probs = probs_subset.max(axis=1)
+                preds = np.where(max_probs >= thr, probs_subset.argmax(axis=1), -1)
+                for idx, cls in enumerate(le.classes_):
+                    tp = np.sum((preds == idx) & (y == idx))
+                    fp = np.sum((preds == idx) & (y != idx))
+                    fn = np.sum((preds != idx) & (y == idx))
+                    prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+                    rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+                    f1 = (
+                        2 * prec * rec / (prec + rec)
+                        if (prec + rec) > 0
+                        else 0.0
+                    )
+                    records.append(
+                        {
+                            "threshold": thr,
+                            "class": cls,
+                            "TP": tp,
+                            "FP": fp,
+                            "FN": fn,
+                            "precision": prec,
+                            "recall": rec,
+                            "f1": f1,
+                        }
+                    )
+            sub_df = pd.DataFrame(records)
+            sub_df.to_excel(writer, sheet_name=f"{subset_name}_by_class", index=False)
+
+            overall = []
+            for thr, grp in sub_df.groupby("threshold"):
+                tp_sum = grp["TP"].sum()
+                fp_sum = grp["FP"].sum()
+                fn_sum = grp["FN"].sum()
+                micro_prec = tp_sum / (tp_sum + fp_sum) if (tp_sum + fp_sum) > 0 else 0.0
+                micro_rec = tp_sum / (tp_sum + fn_sum) if (tp_sum + fn_sum) > 0 else 0.0
+                micro_f1 = (
+                    2 * micro_prec * micro_rec / (micro_prec + micro_rec)
+                    if (micro_prec + micro_rec) > 0
+                    else 0.0
+                )
+                macro_f1 = grp["f1"].mean()
+                overall.append(
+                    {
+                        "threshold": thr,
+                        "micro_f1": micro_f1,
+                        "macro_f1": macro_f1,
+                    }
+                )
+            overall_df = pd.DataFrame(overall)
+            overall_df.to_excel(writer, sheet_name=f"{subset_name}_overall", index=False)
+
+            for cls in le.classes_:
+                cls_df = sub_df[sub_df["class"] == cls]
+                cls_safe = cls.replace(" ", "_")
+                fig, ax = plt.subplots()
+                ax.plot(cls_df["threshold"], cls_df["TP"], label="TP")
+                ax.plot(cls_df["threshold"], cls_df["FN"], label="FN")
+                ax.plot(cls_df["threshold"], cls_df["FP"], label="FP")
+                ax.set_xlabel("Confidence Threshold")
+                ax.set_ylabel("Count")
+                ax.set_title(f"{subset_name} - {cls}")
+                ax.legend()
+                fig.savefig(
+                    os.path.join(exp_dir, "plots", f"{subset_name}_{cls_safe}_counts.png")
+                )
+                plt.close(fig)
+
+                fig, ax = plt.subplots()
+                ax.plot(cls_df["threshold"], cls_df["precision"], label="Precision")
+                ax.plot(cls_df["threshold"], cls_df["recall"], label="Recall")
+                ax.plot(cls_df["threshold"], cls_df["f1"], label="F1")
+                ax.set_xlabel("Confidence Threshold")
+                ax.set_ylabel("Score")
+                ax.set_ylim(0, 1)
+                ax.set_title(f"{subset_name} - {cls}")
+                ax.legend()
+                fig.savefig(
+                    os.path.join(exp_dir, "plots", f"{subset_name}_{cls_safe}_metrics.png")
+                )
+                plt.close(fig)
+
+            if subset_name == "test":
+                idx_best = overall_df["macro_f1"].idxmax()
+                best_thr = overall_df.loc[idx_best, "threshold"]
+                best_macro = overall_df.loc[idx_best, "macro_f1"]
+    log(f"Threshold analysis saved to {excel_path}")
+    log(
+        f"Recommended confidence threshold for inference: {best_thr:.2f} (macro F1={best_macro:.3f})"
+    )
+
     # ------------------------------------------------------------------
     # 3. Load prediction data
     # ------------------------------------------------------------------
