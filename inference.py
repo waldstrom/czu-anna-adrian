@@ -113,7 +113,7 @@ def main(config_path: str = "config.yaml") -> None:
     print(f"📄 Loading data to predict from: {cfg['input_file']}")
     df = load_sensor_data(cfg["input_file"], date_format="%d/%m/%Y")
     if drop_other and "behavior" in df.columns:
-        df["behavior"] = df["behavior"].replace("Other", pd.NA)
+        df["behavior"] = df["behavior"].replace({"Other": pd.NA})
     COLUMNS_TO_SMOOTH = [
         "Acc_x sm",
         "Acc_y sm",
@@ -179,7 +179,7 @@ def main(config_path: str = "config.yaml") -> None:
     final_results = final_results.sort_values("timestamp").reset_index(drop=True)
     if drop_other:
         final_results["predicted_behavior"] = final_results["predicted_behavior"].replace(
-            "Other", pd.NA
+            {"Other": pd.NA}
         )
     else:
         final_results["predicted_behavior"] = final_results["predicted_behavior"].fillna(
@@ -211,7 +211,7 @@ def main(config_path: str = "config.yaml") -> None:
                 mask = features_df["timestamp"].dt.floor("D") == day
                 comp_df = features_df.loc[mask, ["timestamp", "behavior"]].copy()
                 if drop_other:
-                    comp_df["behavior"] = comp_df["behavior"].replace("Other", pd.NA)
+                    comp_df["behavior"] = comp_df["behavior"].replace({"Other": pd.NA})
                 comp_df["predicted_behavior"] = grp.drop(columns="chunk_day")[
                     "predicted_behavior"
                 ].values
@@ -241,7 +241,7 @@ def main(config_path: str = "config.yaml") -> None:
         if "behavior" in features_df.columns:
             comp_df = features_df[["timestamp", "behavior"]].copy()
             if drop_other:
-                comp_df["behavior"] = comp_df["behavior"].replace("Other", pd.NA)
+                comp_df["behavior"] = comp_df["behavior"].replace({"Other": pd.NA})
             comp_df["predicted_behavior"] = final_results["predicted_behavior"]
             plot_data = prepare_ethogram_plot_data(comp_df, ground_truth_col="behavior")
         else:
