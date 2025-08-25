@@ -90,8 +90,8 @@ def main() -> None:
     test_df = pd.read_csv(test_path, parse_dates=["timestamp"])
 
     if drop_other:
-        train_df["behavior"] = train_df["behavior"].replace("Other", pd.NA)
-        test_df["behavior"] = test_df["behavior"].replace("Other", pd.NA)
+        train_df["behavior"] = train_df["behavior"].replace({"Other": pd.NA})
+        test_df["behavior"] = test_df["behavior"].replace({"Other": pd.NA})
         train_df = train_df.dropna(subset=["behavior"])
         test_df = test_df.dropna(subset=["behavior"])
 
@@ -344,7 +344,7 @@ def main() -> None:
         # Optionally remove the generic "Other" class
         if drop_other:
             final["predicted_behavior"] = final["predicted_behavior"].replace(
-                "Other", pd.NA
+                {"Other": pd.NA}
             )
         else:
             final["predicted_behavior"] = final["predicted_behavior"].fillna("Other")
@@ -369,7 +369,7 @@ def main() -> None:
     comb_csv = os.path.join(pred_dir, "predicted_combined.csv")
     if drop_other:
         combined["predicted_behavior"] = combined["predicted_behavior"].replace(
-            "Other", pd.NA
+            {"Other": pd.NA}
         )
     else:
         combined["predicted_behavior"] = combined["predicted_behavior"].fillna(
