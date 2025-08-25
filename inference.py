@@ -272,13 +272,18 @@ def main(config_path: str = "config.yaml") -> None:
             y_true = eval_df["y_true"]
             y_pred = eval_df["y_pred"]
 
+            # Build the label list to include any unseen classes from the data
+            label_order = list(le.classes_)
+            extra_labels = sorted((set(y_true) | set(y_pred)) - set(label_order))
+            all_labels = label_order + extra_labels
+
             acc = accuracy_score(y_true, y_pred)
-            cm = confusion_matrix(y_true, y_pred)
+            cm = confusion_matrix(y_true, y_pred, labels=all_labels)
             report = classification_report(
                 y_true,
                 y_pred,
-                labels=list(le.classes_),
-                target_names=list(le.classes_),
+                labels=all_labels,
+                target_names=all_labels,
                 output_dict=True,
                 zero_division=0,
             )
@@ -306,7 +311,7 @@ def main(config_path: str = "config.yaml") -> None:
                 }
             )
             metrics_df.to_csv(os.path.join(metrics_dir, "summary.csv"), index=False)
-            pd.DataFrame(cm, index=le.classes_, columns=le.classes_).to_csv(
+            pd.DataFrame(cm, index=all_labels, columns=all_labels).to_csv(
                 os.path.join(metrics_dir, "confusion_matrix.csv")
             )
             rep_df = pd.DataFrame(report).transpose()
@@ -317,10 +322,10 @@ def main(config_path: str = "config.yaml") -> None:
             # plots
             fig, ax = plt.subplots(figsize=(6, 6))
             im = ax.imshow(cm, cmap="Blues")
-            ax.set_xticks(range(len(le.classes_)))
-            ax.set_yticks(range(len(le.classes_)))
-            ax.set_xticklabels(le.classes_, rotation=45, ha="right")
-            ax.set_yticklabels(le.classes_)
+            ax.set_xticks(range(len(all_labels)))
+            ax.set_yticks(range(len(all_labels)))
+            ax.set_xticklabels(all_labels, rotation=45, ha="right")
+            ax.set_yticklabels(all_labels)
             for i in range(cm.shape[0]):
                 for j in range(cm.shape[1]):
                     ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
@@ -331,12 +336,12 @@ def main(config_path: str = "config.yaml") -> None:
             plt.close(fig)
 
             fig, ax = plt.subplots(figsize=(6, 6))
-            cm_norm = confusion_matrix(y_true, y_pred, normalize="true")
+            cm_norm = confusion_matrix(y_true, y_pred, labels=all_labels, normalize="true")
             im = ax.imshow(cm_norm, cmap="Blues")
-            ax.set_xticks(range(len(le.classes_)))
-            ax.set_yticks(range(len(le.classes_)))
-            ax.set_xticklabels(le.classes_, rotation=45, ha="right")
-            ax.set_yticklabels(le.classes_)
+            ax.set_xticks(range(len(all_labels)))
+            ax.set_yticks(range(len(all_labels)))
+            ax.set_xticklabels(all_labels, rotation=45, ha="right")
+            ax.set_yticklabels(all_labels)
             for i in range(cm_norm.shape[0]):
                 for j in range(cm_norm.shape[1]):
                     ax.text(j, i, f"{cm_norm[i, j]:.2f}", ha="center", va="center", color="black")
@@ -347,7 +352,7 @@ def main(config_path: str = "config.yaml") -> None:
             plt.close(fig)
 
             fig, ax = plt.subplots(figsize=(8, 6))
-            rep_df.loc[le.classes_, ["precision", "recall", "f1-score"]].plot.bar(ax=ax)
+            rep_df.loc[all_labels, ["precision", "recall", "f1-score"]].plot.bar(ax=ax)
             ax.set_ylim(0, 1)
             ax.set_ylabel("score")
             ax.set_title("Classification Report")
@@ -356,7 +361,7 @@ def main(config_path: str = "config.yaml") -> None:
             plt.close(fig)
 
             fig, ax = plt.subplots(figsize=(8, 6))
-            for i, cls in enumerate(le.classes_):
+            for i, cls in enumerate(label_order):
                 fpr, tpr, _ = roc_curve(y_true_onehot.iloc[:, i], probs[:, i])
                 roc_auc = auc(fpr, tpr)
                 ax.plot(fpr, tpr, label=f"{cls} (AUC={roc_auc:.2f})")
@@ -369,7 +374,7 @@ def main(config_path: str = "config.yaml") -> None:
             plt.close(fig)
 
             fig, ax = plt.subplots(figsize=(8, 6))
-            for i, cls in enumerate(le.classes_):
+            for i, cls in enumerate(label_order):
                 prec, rec, _ = precision_recall_curve(y_true_onehot.iloc[:, i], probs[:, i])
                 pr_auc = auc(rec, prec)
                 ax.plot(rec, prec, label=f"{cls} (AUC={pr_auc:.2f})")
