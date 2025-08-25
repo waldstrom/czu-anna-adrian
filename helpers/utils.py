@@ -358,7 +358,8 @@ def save_ethogram_csv(df: pd.DataFrame, path: str, *, drop_other: bool = False) 
         Where to write the ethogram CSV.
     drop_other : bool, optional
         If ``True``, rows with the behaviour ``"Other"`` or missing labels are
-        removed and the "Other" class is omitted from the header.
+        removed.  The "Other" entry in the header is replaced with an "NA"
+        placeholder so downstream tools retain the expected numeric code ``7``.
 
     The collar software expects the behavior column in the data section to be a
     numeric code rather than the human-readable label. Codes are mapped using
@@ -391,7 +392,9 @@ def save_ethogram_csv(df: pd.DataFrame, path: str, *, drop_other: bool = False) 
     ]
 
     if drop_other:
-        header = [line for line in header if not line.startswith("Other;")]
+        header = [
+            "NA;7;0;0;0;" if line.startswith("Other;") else line for line in header
+        ]
 
     df = df.copy()
     if drop_other:
