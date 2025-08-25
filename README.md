@@ -158,6 +158,9 @@ python tune.py
 Generates ethogram predictions at 10 Hz, ensuring compatibility with analysis software.
 Behaviors in the exported ethogram are written as numeric codes (1–14) rather
 than textual labels so the radio-collar software can correctly interpret them.
+If the "Other" category is removed via configuration, the exporter inserts an
+"NA" placeholder with code `7` in the header so tools such as DDMT keep the
+expected sequence of behaviour IDs.
 Rows in the final CSV are sorted chronologically so behaviors play back in order.
 Both feature extraction and PDF generation now show progress bars. PDF creation
 uses multiple CPU cores for faster processing and outputs a multi-page
