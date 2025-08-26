@@ -162,10 +162,11 @@ def main(config_path: str = "config.yaml") -> None:
     print("Running inference to classify each window…")
     conf_thr = cfg.get("confidence_threshold", 0.0)
     probs = model.predict_proba(X_infer)
+    probs_df = pd.DataFrame(probs, index=X_infer.index, columns=model.classes_)
     preds_encoded = probs.argmax(axis=1)
     max_probs = probs.max(axis=1)
     behaviors = le.inverse_transform(preds_encoded)
-    behaviors = pd.Series(behaviors)
+    behaviors = pd.Series(behaviors, index=X_infer.index)
     behaviors[max_probs < conf_thr] = pd.NA
 
     results = pd.DataFrame({"timestamp": timestamps, "predicted_behavior": behaviors})
@@ -289,12 +290,12 @@ def main(config_path: str = "config.yaml") -> None:
                 zero_division=0,
             )
 
-            probs = model.predict_proba(X_infer)
+            probs_eval = probs_df.loc[eval_df.index].to_numpy()
             y_true_onehot = pd.get_dummies(y_true).reindex(
                 columns=model.classes_, fill_value=0
             )
             try:
-                auc_score = roc_auc_score(y_true_onehot, probs, multi_class="ovr")
+                auc_score = roc_auc_score(y_true_onehot, probs_eval, multi_class="ovr")
             except ValueError:
                 auc_score = float("nan")
             kappa = cohen_kappa_score(y_true, y_pred)
@@ -363,7 +364,7 @@ def main(config_path: str = "config.yaml") -> None:
 
             fig, ax = plt.subplots(figsize=(8, 6))
             for i, cls in enumerate(label_order):
-                fpr, tpr, _ = roc_curve(y_true_onehot.iloc[:, i], probs[:, i])
+                fpr, tpr, _ = roc_curve(y_true_onehot.iloc[:, i], probs_eval[:, i])
                 roc_auc = auc(fpr, tpr)
                 ax.plot(fpr, tpr, label=f"{cls} (AUC={roc_auc:.2f})")
             ax.plot([0, 1], [0, 1], "k--")
@@ -376,7 +377,7 @@ def main(config_path: str = "config.yaml") -> None:
 
             fig, ax = plt.subplots(figsize=(8, 6))
             for i, cls in enumerate(label_order):
-                prec, rec, _ = precision_recall_curve(y_true_onehot.iloc[:, i], probs[:, i])
+                prec, rec, _ = precision_recall_curve(y_true_onehot.iloc[:, i], probs_eval[:, i])
                 pr_auc = auc(rec, prec)
                 ax.plot(rec, prec, label=f"{cls} (AUC={pr_auc:.2f})")
             ax.set_xlabel("Recall")
