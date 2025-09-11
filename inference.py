@@ -195,6 +195,20 @@ def main(config_path: str = "config.yaml") -> None:
     if plaus_cfg.get("sleeping_requires_resting", False):
         final_results = _validate_sleeping(final_results)
 
+    if cfg.get("predict_everything", False):
+        print("Exporting predictions for every raw event…")
+        expanded = df.copy()
+        expanded["second"] = expanded["timestamp"].dt.floor(
+            f"{cfg.get('feature_duration', 1)}s"
+        )
+        pred_map = final_results.set_index("timestamp")["predicted_behavior"]
+        expanded["behaviour"] = expanded["second"].map(pred_map)
+        expanded = expanded.drop(columns=["second"])  # remove helper
+        cols = ["behaviour"] + [c for c in expanded.columns if c != "behaviour"]
+        full_out = os.path.splitext(cfg["output_file"])[0] + "_full.csv"
+        expanded[cols].to_csv(full_out, index=False)
+        print(f"✅ Full prediction CSV saved to {full_out}")
+
     out_dir = os.path.dirname(cfg["output_file"])
     metrics_dir = os.path.join(out_dir, "inference_metrics")
     plots_dir = os.path.join(out_dir, "inference_plots")
