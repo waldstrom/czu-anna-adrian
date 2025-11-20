@@ -32,6 +32,7 @@ from helpers.utils import (
     plot_ethogram_matrix,
     save_ethogram_csv,
     prepare_ethogram_plot_data,
+    BEHAVIOR_TO_IDX,
 )
 
 
@@ -223,7 +224,10 @@ def main(config_path: str = "config.yaml") -> None:
         )
         pred_map = final_results.set_index("timestamp")["predicted_behavior"]
         expanded["behaviour"] = expanded["second"].map(pred_map)
-        expanded = expanded.drop(columns=["second"])  # remove helper
+        expanded["behaviour"] = expanded["behaviour"].map(BEHAVIOR_TO_IDX).astype(
+            "Int64"
+        )
+        expanded = expanded.drop(columns=["second", "Category", "behavior"], errors="ignore")
         cols = ["behaviour"] + [c for c in expanded.columns if c != "behaviour"]
         full_out = os.path.splitext(cfg["output_file"])[0] + "_full.csv"
         expanded[cols].to_csv(full_out, index=False)
