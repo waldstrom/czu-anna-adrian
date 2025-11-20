@@ -197,8 +197,8 @@ def extract_one_second_features(
     res = df.copy()
     res["second"] = res["timestamp"].dt.floor(f"{duration}s")
 
-    grouped = list(res.groupby("second"))
-    total = len(grouped)
+    grouped = res.groupby("second")
+    total = res["second"].nunique()
 
     if num_workers and num_workers > 1:
         ctx = multiprocessing.get_context("spawn")

@@ -75,6 +75,15 @@ inference:
   feature_window: 4
   min_duration_path: "./data/min_duration_behav.csv"
   apply_min_duration: false
+  steps:
+    smoothing: true               # turn off to skip Savitzky-Golay smoothing
+    plausibility_checks: true     # skip to bypass resting/sleeping plausibility rules
+  exports:
+    ethogram_csv: true            # disable to skip CSV ethogram creation
+    plots: true                   # disable to skip PDF/PNG generation
+    metrics: true                 # disable to skip evaluation CSV/plots
+    full_predictions: false       # enable to emit per-row predictions (_full.csv)
+    chunked_ethograms: false      # enable to split ethograms by day
 
 tune:
   n_trials: 20
@@ -165,6 +174,12 @@ Rows in the final CSV are sorted chronologically so behaviors play back in order
 Both feature extraction and PDF generation now show progress bars. PDF creation
 uses multiple CPU cores for faster processing and outputs a multi-page
 comparison of ground truth categories with the new predictions.
+
+Use the `inference.steps` and `inference.exports` toggles to enable or skip
+expensive stages (e.g., smoothing, per-row exports, plots, and metrics) when
+you only need quick predictions. Feature extraction iterates over grouped
+timestamps without materialising every slice in memory, which makes inference
+friendlier for very large CSVs.
 
 ```bash
 python inference.py

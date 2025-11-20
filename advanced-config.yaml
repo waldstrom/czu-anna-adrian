@@ -56,6 +56,15 @@ inference:
   feature_window: 4
   min_duration_path: "./data/min_duration_behav.csv"
   apply_min_duration: false
+  steps:
+    smoothing: true
+    plausibility_checks: true
+  exports:
+    ethogram_csv: true
+    plots: true
+    metrics: true
+    full_predictions: false
+    chunked_ethograms: false
 
 tune:
   n_trials: 50

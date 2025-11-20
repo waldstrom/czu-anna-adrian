@@ -110,6 +110,18 @@ def main(config_path: str = "config.yaml") -> None:
     cfg = all_cfg["inference"]
     drop_other = all_cfg.get("replace_other_with_na", False)
 
+    steps_cfg = cfg.get("steps", {})
+    run_smoothing = steps_cfg.get("smoothing", True)
+    run_plausibility = steps_cfg.get("plausibility_checks", True)
+    exports_cfg = cfg.get("exports", {})
+    export_ethogram = exports_cfg.get("ethogram_csv", True)
+    export_plots = exports_cfg.get("plots", True)
+    export_metrics = exports_cfg.get("metrics", True)
+    export_full = exports_cfg.get("full_predictions", cfg.get("predict_everything", False))
+    export_chunks = exports_cfg.get(
+        "chunked_ethograms", cfg.get("create_chunked_output", False)
+    )
+
     print(f"📄 Loading data to predict from: {cfg['input_file']}")
     df = load_sensor_data(cfg["input_file"], date_format="%d/%m/%Y")
     if drop_other and "behavior" in df.columns:
@@ -125,13 +137,20 @@ def main(config_path: str = "config.yaml") -> None:
     ]
     df = clean_numeric_columns(df, COLUMNS_TO_SMOOTH)
 
-    print("Applying smoothing filter to reduce noise…")
-    df_smoothed = smooth_signal(
-        df,
-        COLUMNS_TO_SMOOTH,
-        cfg["smoothing_window"],
-        cfg["smoothing_polyorder"],
-    )
+    if run_smoothing:
+        print("Applying smoothing filter to reduce noise…")
+        df_smoothed = smooth_signal(
+            df,
+            COLUMNS_TO_SMOOTH,
+            cfg["smoothing_window"],
+            cfg["smoothing_polyorder"],
+        )
+    else:
+        print("Skipping smoothing step (using raw signals for features)…")
+        df_smoothed = df.copy()
+        for col in COLUMNS_TO_SMOOTH:
+            if col in df_smoothed:
+                df_smoothed[f"smoothed_{col}"] = df_smoothed[col]
     print(f"Extracting {cfg.get('feature_duration', 1)}-second statistical features…")
     smoothed_cols = [f"smoothed_{c}" for c in COLUMNS_TO_SMOOTH]
     features_df = extract_one_second_features(
@@ -190,12 +209,13 @@ def main(config_path: str = "config.yaml") -> None:
 
     # optional plausibility checks
     plaus_cfg = cfg.get("plausibility", {})
-    if plaus_cfg.get("enforce_short_resting", False):
-        final_results = _replace_short_resting(final_results)
-    if plaus_cfg.get("sleeping_requires_resting", False):
-        final_results = _validate_sleeping(final_results)
+    if run_plausibility:
+        if plaus_cfg.get("enforce_short_resting", False):
+            final_results = _replace_short_resting(final_results)
+        if plaus_cfg.get("sleeping_requires_resting", False):
+            final_results = _validate_sleeping(final_results)
 
-    if cfg.get("predict_everything", False):
+    if export_full:
         print("Exporting predictions for every raw event…")
         expanded = df.copy()
         expanded["second"] = expanded["timestamp"].dt.floor(
@@ -212,48 +232,82 @@ def main(config_path: str = "config.yaml") -> None:
     out_dir = os.path.dirname(cfg["output_file"])
     metrics_dir = os.path.join(out_dir, "inference_metrics")
     plots_dir = os.path.join(out_dir, "inference_plots")
-    os.makedirs(metrics_dir, exist_ok=True)
-    os.makedirs(plots_dir, exist_ok=True)
+
+    if export_ethogram or export_plots or export_metrics or export_chunks:
+        os.makedirs(out_dir, exist_ok=True)
+        os.makedirs(metrics_dir, exist_ok=True)
+        os.makedirs(plots_dir, exist_ok=True)
 
     plot_chunks = []
-    if cfg.get("create_chunked_output", False):
+    if export_ethogram and export_chunks:
         final_results["chunk_day"] = final_results["timestamp"].dt.floor("D")
         for day, grp in final_results.groupby("chunk_day"):
             suffix = day.strftime("%Y%m%d")
             out_csv = f"{os.path.splitext(cfg['output_file'])[0]}_{suffix}.csv"
             save_ethogram_csv(grp.drop(columns="chunk_day"), out_csv, drop_other=drop_other)
             print(f"✅ Ethogram generated and saved to {out_csv}")
-            if "behavior" in features_df.columns:
-                mask = features_df["timestamp"].dt.floor("D") == day
-                comp_df = features_df.loc[mask, ["timestamp", "behavior"]].copy()
-                if drop_other:
-                    comp_df["behavior"] = comp_df["behavior"].replace({"Other": pd.NA})
-                comp_df["predicted_behavior"] = grp.drop(columns="chunk_day")[
-                    "predicted_behavior"
-                ].values
-                plot_df = prepare_ethogram_plot_data(comp_df, ground_truth_col="behavior")
-            else:
-                plot_df = prepare_ethogram_plot_data(grp.drop(columns="chunk_day"))
-            plot_chunks.append((suffix, plot_df))
+            if export_plots:
+                if "behavior" in features_df.columns:
+                    mask = features_df["timestamp"].dt.floor("D") == day
+                    comp_df = features_df.loc[mask, ["timestamp", "behavior"]].copy()
+                    if drop_other:
+                        comp_df["behavior"] = comp_df["behavior"].replace({"Other": pd.NA})
+                    comp_df["predicted_behavior"] = grp.drop(columns="chunk_day")[
+                        "predicted_behavior"
+                    ].values
+                    plot_df = prepare_ethogram_plot_data(
+                        comp_df, ground_truth_col="behavior"
+                    )
+                else:
+                    plot_df = prepare_ethogram_plot_data(grp.drop(columns="chunk_day"))
+                plot_chunks.append((suffix, plot_df))
         # generate PDFs after all CSVs are written
-        for suffix, plot_df in plot_chunks:
-            matrix_pdf = os.path.join(plots_dir, f"ethogram_matrix_{suffix}.pdf")
-            print(f"Creating matrix PDF at {matrix_pdf}…")
-            plot_ethogram_matrix(
-                plot_df,
-                matrix_pdf,
-                behavior_col="predicted_behavior",
-                ground_truth_col="behavior" if "behavior" in plot_df.columns else None,
-                feature_duration=cfg.get("feature_duration", 4),
-            )
-            if "behavior" in plot_df.columns:
-                pdf_path = os.path.join(plots_dir, f"hourly_comparison_{suffix}.pdf")
-                print(f"Creating hourly comparison plot at {pdf_path}…")
-                plot_hourly_comparison(plot_df, pdf_path)
-    else:
+        if export_plots:
+            for suffix, plot_df in plot_chunks:
+                matrix_pdf = os.path.join(plots_dir, f"ethogram_matrix_{suffix}.pdf")
+                print(f"Creating matrix PDF at {matrix_pdf}…")
+                plot_ethogram_matrix(
+                    plot_df,
+                    matrix_pdf,
+                    behavior_col="predicted_behavior",
+                    ground_truth_col="behavior" if "behavior" in plot_df.columns else None,
+                    feature_duration=cfg.get("feature_duration", 4),
+                )
+                if "behavior" in plot_df.columns:
+                    pdf_path = os.path.join(plots_dir, f"hourly_comparison_{suffix}.pdf")
+                    print(f"Creating hourly comparison plot at {pdf_path}…")
+                    plot_hourly_comparison(plot_df, pdf_path)
+    elif export_ethogram:
         save_ethogram_csv(final_results, cfg["output_file"], drop_other=drop_other)
         print(f"✅ Ethogram generated and saved to {cfg['output_file']}")
 
+        if export_plots:
+            if "behavior" in features_df.columns:
+                comp_df = features_df[["timestamp", "behavior"]].copy()
+                if drop_other:
+                    comp_df["behavior"] = comp_df["behavior"].replace({"Other": pd.NA})
+                comp_df["predicted_behavior"] = final_results["predicted_behavior"]
+                plot_data = prepare_ethogram_plot_data(
+                    comp_df, ground_truth_col="behavior"
+                )
+            else:
+                plot_data = prepare_ethogram_plot_data(final_results)
+
+            matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
+            print(f"Creating matrix PDF at {matrix_pdf}…")
+            plot_ethogram_matrix(
+                plot_data,
+                matrix_pdf,
+                behavior_col="predicted_behavior",
+                ground_truth_col="behavior" if "behavior" in plot_data.columns else None,
+                feature_duration=cfg.get("feature_duration", 4),
+            )
+            if "behavior" in features_df.columns:
+                pdf_path = cfg.get("comparison_plot_path", "hourly_comparison.pdf")
+                pdf_path = os.path.join(plots_dir, os.path.basename(pdf_path))
+                print(f"Creating hourly comparison plot at {pdf_path}…")
+                plot_hourly_comparison(plot_data, pdf_path)
+    elif export_plots:
         if "behavior" in features_df.columns:
             comp_df = features_df[["timestamp", "behavior"]].copy()
             if drop_other:
@@ -264,7 +318,7 @@ def main(config_path: str = "config.yaml") -> None:
             plot_data = prepare_ethogram_plot_data(final_results)
 
         matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
-        print(f"Creating matrix PDF at {matrix_pdf}…")
+        print(f"Creating matrix PDF at {matrix_pdf} (ethogram export disabled)…")
         plot_ethogram_matrix(
             plot_data,
             matrix_pdf,
@@ -278,7 +332,7 @@ def main(config_path: str = "config.yaml") -> None:
             print(f"Creating hourly comparison plot at {pdf_path}…")
             plot_hourly_comparison(plot_data, pdf_path)
 
-    if "behavior" in features_df.columns:
+    if export_metrics and "behavior" in features_df.columns:
         eval_df = pd.DataFrame({"y_true": features_df["behavior"], "y_pred": behaviors})
         if drop_other:
             eval_df = eval_df.dropna()
@@ -400,6 +454,8 @@ def main(config_path: str = "config.yaml") -> None:
             fig.tight_layout()
             fig.savefig(os.path.join(plots_dir, "precision_recall_curves.png"))
             plt.close(fig)
+    elif "behavior" in features_df.columns:
+        print("Evaluation metrics skipped by configuration.")
 
         comp_df = features_df[["timestamp", "behavior"]].copy()
         comp_df["predicted_behavior"] = final_results["predicted_behavior"]
