@@ -53,8 +53,15 @@ inference:
   confidence_threshold: 0.0
   min_duration_path: "./data/min_duration_behav.csv"
   apply_min_duration: false
-  create_chunked_output: false
-  predict_everything: false
+  steps:
+    smoothing: true
+    plausibility_checks: true
+  exports:
+    ethogram_csv: true
+    plots: true
+    metrics: true
+    full_predictions: false
+    chunked_ethograms: false
   plausibility:
     enforce_short_resting: false
     sleeping_requires_resting: false
