@@ -59,10 +59,14 @@ inference:
   steps:
     smoothing: true
     plausibility_checks: true
+    min_duration: false            # toggle enforcement of minimum behavior durations
   exports:
     ethogram_csv: true
-    plots: true
-    metrics: true
+    plots: false
+    ethogram_matrix: false         # disable to skip the ethogram matrix plot
+    hourly_comparison: false       # disable to skip hourly comparison PDFs entirely
+    metrics: false
+    metrics_plots: false           # disable to skip plotting metrics (confusion/ROC/PR)
     full_predictions: false
     chunked_ethograms: false
 
