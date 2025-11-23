@@ -78,10 +78,14 @@ inference:
   steps:
     smoothing: true               # turn off to skip Savitzky-Golay smoothing
     plausibility_checks: true     # skip to bypass resting/sleeping plausibility rules
+    min_duration: false           # enable to enforce minimum bout durations
   exports:
     ethogram_csv: true            # disable to skip CSV ethogram creation
-    plots: true                   # disable to skip PDF/PNG generation
-    metrics: true                 # disable to skip evaluation CSV/plots
+    plots: false                  # master toggle for plot generation
+    ethogram_matrix: false         # disable to skip ethogram matrix PDF
+    hourly_comparison: false       # disable to skip hourly comparison PDF generation
+    metrics: false                # disable to skip evaluation CSV/plots
+    metrics_plots: false           # disable to skip plotting confusion/ROC/PR curves
     full_predictions: false       # enable to emit per-row predictions (_full.csv)
     chunked_ethograms: false      # enable to split ethograms by day
 

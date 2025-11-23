@@ -114,10 +114,14 @@ def main(config_path: str = "config.yaml") -> None:
     steps_cfg = cfg.get("steps", {})
     run_smoothing = steps_cfg.get("smoothing", True)
     run_plausibility = steps_cfg.get("plausibility_checks", True)
+    run_min_duration = steps_cfg.get("min_duration", cfg.get("apply_min_duration", False))
     exports_cfg = cfg.get("exports", {})
     export_ethogram = exports_cfg.get("ethogram_csv", True)
-    export_plots = exports_cfg.get("plots", True)
-    export_metrics = exports_cfg.get("metrics", True)
+    export_plots = exports_cfg.get("plots", False)
+    export_ethogram_matrix = exports_cfg.get("ethogram_matrix", export_plots)
+    export_hourly = exports_cfg.get("hourly_comparison", export_plots)
+    export_metrics = exports_cfg.get("metrics", False)
+    export_metric_plots = exports_cfg.get("metrics_plots", export_metrics)
     export_full = exports_cfg.get("full_predictions", cfg.get("predict_everything", False))
     export_chunks = exports_cfg.get(
         "chunked_ethograms", cfg.get("create_chunked_output", False)
@@ -192,7 +196,7 @@ def main(config_path: str = "config.yaml") -> None:
     results = pd.DataFrame({"timestamp": timestamps, "predicted_behavior": behaviors})
 
     final_results = results
-    if cfg.get("apply_min_duration", False):
+    if run_min_duration:
         min_durations = (
             pd.read_csv(cfg["min_duration_path"])
             .set_index("Behaviour")["min_duration_sec"]
@@ -297,6 +301,7 @@ def main(config_path: str = "config.yaml") -> None:
             else:
                 plot_data = prepare_ethogram_plot_data(final_results)
 
+        if export_ethogram_matrix:
             matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
             print(f"Creating matrix PDF at {matrix_pdf}…")
             plot_ethogram_matrix(
@@ -306,11 +311,11 @@ def main(config_path: str = "config.yaml") -> None:
                 ground_truth_col="behavior" if "behavior" in plot_data.columns else None,
                 feature_duration=cfg.get("feature_duration", 4),
             )
-            if "behavior" in features_df.columns:
-                pdf_path = cfg.get("comparison_plot_path", "hourly_comparison.pdf")
-                pdf_path = os.path.join(plots_dir, os.path.basename(pdf_path))
-                print(f"Creating hourly comparison plot at {pdf_path}…")
-                plot_hourly_comparison(plot_data, pdf_path)
+        if export_hourly and "behavior" in features_df.columns:
+            pdf_path = cfg.get("comparison_plot_path", "hourly_comparison.pdf")
+            pdf_path = os.path.join(plots_dir, os.path.basename(pdf_path))
+            print(f"Creating hourly comparison plot at {pdf_path}…")
+            plot_hourly_comparison(plot_data, pdf_path)
     elif export_plots:
         if "behavior" in features_df.columns:
             comp_df = features_df[["timestamp", "behavior"]].copy()
@@ -321,16 +326,17 @@ def main(config_path: str = "config.yaml") -> None:
         else:
             plot_data = prepare_ethogram_plot_data(final_results)
 
-        matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
-        print(f"Creating matrix PDF at {matrix_pdf} (ethogram export disabled)…")
-        plot_ethogram_matrix(
-            plot_data,
-            matrix_pdf,
-            behavior_col="predicted_behavior",
-            ground_truth_col="behavior" if "behavior" in plot_data.columns else None,
-            feature_duration=cfg.get("feature_duration", 4),
-        )
-        if "behavior" in features_df.columns:
+        if export_ethogram_matrix:
+            matrix_pdf = os.path.join(plots_dir, "ethogram_matrix.pdf")
+            print(f"Creating matrix PDF at {matrix_pdf} (ethogram export disabled)…")
+            plot_ethogram_matrix(
+                plot_data,
+                matrix_pdf,
+                behavior_col="predicted_behavior",
+                ground_truth_col="behavior" if "behavior" in plot_data.columns else None,
+                feature_duration=cfg.get("feature_duration", 4),
+            )
+        if export_hourly and "behavior" in features_df.columns:
             pdf_path = cfg.get("comparison_plot_path", "hourly_comparison.pdf")
             pdf_path = os.path.join(plots_dir, os.path.basename(pdf_path))
             print(f"Creating hourly comparison plot at {pdf_path}…")
@@ -394,71 +400,80 @@ def main(config_path: str = "config.yaml") -> None:
             )
 
             # plots
-            fig, ax = plt.subplots(figsize=(6, 6))
-            im = ax.imshow(cm, cmap="Blues")
-            ax.set_xticks(range(len(all_labels)))
-            ax.set_yticks(range(len(all_labels)))
-            ax.set_xticklabels(all_labels, rotation=45, ha="right")
-            ax.set_yticklabels(all_labels)
-            for i in range(cm.shape[0]):
-                for j in range(cm.shape[1]):
-                    ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
-            ax.set_xlabel("Predicted")
-            ax.set_ylabel("True")
-            fig.tight_layout()
-            fig.savefig(os.path.join(plots_dir, "confusion_matrix.png"))
-            plt.close(fig)
+            if export_metric_plots:
+                fig, ax = plt.subplots(figsize=(6, 6))
+                im = ax.imshow(cm, cmap="Blues")
+                ax.set_xticks(range(len(all_labels)))
+                ax.set_yticks(range(len(all_labels)))
+                ax.set_xticklabels(all_labels, rotation=45, ha="right")
+                ax.set_yticklabels(all_labels)
+                for i in range(cm.shape[0]):
+                    for j in range(cm.shape[1]):
+                        ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
+                ax.set_xlabel("Predicted")
+                ax.set_ylabel("True")
+                fig.tight_layout()
+                fig.savefig(os.path.join(plots_dir, "confusion_matrix.png"))
+                plt.close(fig)
 
-            fig, ax = plt.subplots(figsize=(6, 6))
-            cm_norm = confusion_matrix(y_true, y_pred, labels=all_labels, normalize="true")
-            im = ax.imshow(cm_norm, cmap="Blues")
-            ax.set_xticks(range(len(all_labels)))
-            ax.set_yticks(range(len(all_labels)))
-            ax.set_xticklabels(all_labels, rotation=45, ha="right")
-            ax.set_yticklabels(all_labels)
-            for i in range(cm_norm.shape[0]):
-                for j in range(cm_norm.shape[1]):
-                    ax.text(j, i, f"{cm_norm[i, j]:.2f}", ha="center", va="center", color="black")
-            ax.set_xlabel("Predicted")
-            ax.set_ylabel("True")
-            fig.tight_layout()
-            fig.savefig(os.path.join(plots_dir, "confusion_matrix_normalized.png"))
-            plt.close(fig)
+                fig, ax = plt.subplots(figsize=(6, 6))
+                cm_norm = confusion_matrix(
+                    y_true, y_pred, labels=all_labels, normalize="true"
+                )
+                im = ax.imshow(cm_norm, cmap="Blues")
+                ax.set_xticks(range(len(all_labels)))
+                ax.set_yticks(range(len(all_labels)))
+                ax.set_xticklabels(all_labels, rotation=45, ha="right")
+                ax.set_yticklabels(all_labels)
+                for i in range(cm_norm.shape[0]):
+                    for j in range(cm_norm.shape[1]):
+                        ax.text(
+                            j, i, f"{cm_norm[i, j]:.2f}", ha="center", va="center", color="black"
+                        )
+                ax.set_xlabel("Predicted")
+                ax.set_ylabel("True")
+                fig.tight_layout()
+                fig.savefig(os.path.join(plots_dir, "confusion_matrix_normalized.png"))
+                plt.close(fig)
 
-            fig, ax = plt.subplots(figsize=(8, 6))
-            rep_df.loc[all_labels, ["precision", "recall", "f1-score"]].plot.bar(ax=ax)
-            ax.set_ylim(0, 1)
-            ax.set_ylabel("score")
-            ax.set_title("Classification Report")
-            fig.tight_layout()
-            fig.savefig(os.path.join(plots_dir, "classification_report.png"))
-            plt.close(fig)
+                fig, ax = plt.subplots(figsize=(8, 6))
+                rep_df.loc[all_labels, ["precision", "recall", "f1-score"]].plot.bar(
+                    ax=ax
+                )
+                ax.set_ylim(0, 1)
+                ax.set_ylabel("score")
+                ax.set_title("Classification Report")
+                fig.tight_layout()
+                fig.savefig(os.path.join(plots_dir, "classification_report.png"))
+                plt.close(fig)
 
-            fig, ax = plt.subplots(figsize=(8, 6))
-            for i, cls in enumerate(label_order):
-                fpr, tpr, _ = roc_curve(y_true_onehot.iloc[:, i], probs_eval[:, i])
-                roc_auc = auc(fpr, tpr)
-                ax.plot(fpr, tpr, label=f"{cls} (AUC={roc_auc:.2f})")
-            ax.plot([0, 1], [0, 1], "k--")
-            ax.set_xlabel("False Positive Rate")
-            ax.set_ylabel("True Positive Rate")
-            ax.legend()
-            fig.tight_layout()
-            fig.savefig(os.path.join(plots_dir, "roc_curves.png"))
-            plt.close(fig)
+                fig, ax = plt.subplots(figsize=(8, 6))
+                for i, cls in enumerate(label_order):
+                    fpr, tpr, _ = roc_curve(y_true_onehot.iloc[:, i], probs_eval[:, i])
+                    roc_auc = auc(fpr, tpr)
+                    ax.plot(fpr, tpr, label=f"{cls} (AUC={roc_auc:.2f})")
+                ax.plot([0, 1], [0, 1], "k--")
+                ax.set_xlabel("False Positive Rate")
+                ax.set_ylabel("True Positive Rate")
+                ax.legend()
+                fig.tight_layout()
+                fig.savefig(os.path.join(plots_dir, "roc_curves.png"))
+                plt.close(fig)
 
-            fig, ax = plt.subplots(figsize=(8, 6))
-            for i, cls in enumerate(label_order):
-                prec, rec, _ = precision_recall_curve(y_true_onehot.iloc[:, i], probs_eval[:, i])
-                pr_auc = auc(rec, prec)
-                ax.plot(rec, prec, label=f"{cls} (AUC={pr_auc:.2f})")
-            ax.set_xlabel("Recall")
-            ax.set_ylabel("Precision")
-            ax.legend()
-            fig.tight_layout()
-            fig.savefig(os.path.join(plots_dir, "precision_recall_curves.png"))
-            plt.close(fig)
-    elif "behavior" in features_df.columns:
+                fig, ax = plt.subplots(figsize=(8, 6))
+                for i, cls in enumerate(label_order):
+                    prec, rec, _ = precision_recall_curve(
+                        y_true_onehot.iloc[:, i], probs_eval[:, i]
+                    )
+                    pr_auc = auc(rec, prec)
+                    ax.plot(rec, prec, label=f"{cls} (AUC={pr_auc:.2f})")
+                ax.set_xlabel("Recall")
+                ax.set_ylabel("Precision")
+                ax.legend()
+                fig.tight_layout()
+                fig.savefig(os.path.join(plots_dir, "precision_recall_curves.png"))
+                plt.close(fig)
+    elif export_hourly and export_plots and "behavior" in features_df.columns:
         print("Evaluation metrics skipped by configuration.")
 
         comp_df = features_df[["timestamp", "behavior"]].copy()
