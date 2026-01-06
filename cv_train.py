@@ -138,7 +138,7 @@ def train_one_fold(
     model.fit(X_train_bal, y_train_bal)
 
     model_path = os.path.join(fold_dir, "models", "xgb_model.json")
-    model.save_model(model_path)
+    model.get_booster().save_model(model_path)
     np.save(os.path.join(fold_dir, "models", "classes.npy"), le.classes_)
     np.save(os.path.join(fold_dir, "models", "feature_names.npy"), feature_order)
     log(f"Model saved to {model_path}")
