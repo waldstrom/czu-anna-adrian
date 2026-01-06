@@ -677,11 +677,11 @@ def main() -> None:
                         log(
                             "RF vs XGB fold "
                             f"{fold_idx:02d}: "
-                            f"acc Δ{rf_acc - acc:+.3f}, "
-                            f"f1_macro Δ{rf_f1_macro - f1_macro:+.3f}, "
-                            f"precision_macro Δ{rf_precision_macro - precision_macro:+.3f}, "
-                            f"recall_macro Δ{rf_recall_macro - recall_macro:+.3f}, "
-                            f"mcc Δ{rf_mcc - mcc:+.3f}"
+                            f"acc delta {rf_acc - acc:+.3f}, "
+                            f"f1_macro delta {rf_f1_macro - f1_macro:+.3f}, "
+                            f"precision_macro delta {rf_precision_macro - precision_macro:+.3f}, "
+                            f"recall_macro delta {rf_recall_macro - recall_macro:+.3f}, "
+                            f"mcc delta {rf_mcc - mcc:+.3f}"
                         )
                         rf_fold_metrics.append(
                             {
