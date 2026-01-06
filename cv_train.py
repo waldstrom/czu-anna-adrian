@@ -31,9 +31,6 @@ from helpers.utils import (
     oversample_minority,
     enforce_min_duration,
     save_ethogram_csv,
-    plot_hourly_comparison,
-    plot_ethogram_matrix,
-    prepare_ethogram_plot_data,
 )
 
 
@@ -456,88 +453,6 @@ def train_one_fold(
         )
     save_ethogram_csv(combined, comb_csv, drop_other=drop_other)
     log(f"Combined predictions saved to {comb_csv}")
-
-    log("Preparing ethogram data for plotting…")
-    train_plot = prepare_ethogram_plot_data(
-        train_pred, ground_truth_col="behavior" if "behavior" in train_pred.columns else None
-    )
-    test_plot = prepare_ethogram_plot_data(
-        test_pred, ground_truth_col="behavior" if "behavior" in test_pred.columns else None
-    )
-    comb_plot = prepare_ethogram_plot_data(
-        combined, ground_truth_col="behavior" if "behavior" in combined.columns else None
-    )
-
-    matrix_path = os.path.join(fold_dir, "predictions", "ethogram_train.pdf")
-    log(f"Creating matrix PDF for Train at {matrix_path}…")
-    if "behavior" in train_plot.columns:
-        plot_ethogram_matrix(
-            train_plot,
-            matrix_path,
-            behavior_col="predicted_behavior",
-            ground_truth_col="behavior",
-            feature_duration=cfg.get("feature_duration", 4),
-            num_workers=os.cpu_count(),
-        )
-        comp_pdf = os.path.join(fold_dir, "predictions", "hourly_comparison_train.pdf")
-        log("Generating hourly comparison plot for Train…")
-        plot_hourly_comparison(train_plot, comp_pdf, num_workers=os.cpu_count())
-        log(f"Hourly comparison plot for Train saved to {comp_pdf}")
-    else:
-        plot_ethogram_matrix(
-            train_plot,
-            matrix_path,
-            behavior_col="predicted_behavior",
-            feature_duration=cfg.get("feature_duration", 4),
-            num_workers=os.cpu_count(),
-        )
-    log(f"Matrix PDF for Train saved to {matrix_path}")
-
-    matrix_path = os.path.join(fold_dir, "predictions", "ethogram_test.pdf")
-    log(f"Creating matrix PDF for Test at {matrix_path}…")
-    if "behavior" in test_plot.columns:
-        plot_ethogram_matrix(
-            test_plot,
-            matrix_path,
-            behavior_col="predicted_behavior",
-            ground_truth_col="behavior",
-            feature_duration=cfg.get("feature_duration", 4),
-            num_workers=os.cpu_count(),
-        )
-        comp_pdf = os.path.join(fold_dir, "predictions", "hourly_comparison_test.pdf")
-        log("Generating hourly comparison plot for Test…")
-        plot_hourly_comparison(test_plot, comp_pdf, num_workers=os.cpu_count())
-        log(f"Hourly comparison plot for Test saved to {comp_pdf}")
-    else:
-        plot_ethogram_matrix(
-            test_plot,
-            matrix_path,
-            behavior_col="predicted_behavior",
-            feature_duration=cfg.get("feature_duration", 4),
-            num_workers=os.cpu_count(),
-        )
-    log(f"Matrix PDF for Test saved to {matrix_path}")
-
-    comb_pdf = os.path.join(fold_dir, "predictions", "ethogram_combined.pdf")
-    log(f"Creating combined matrix PDF at {comb_pdf}…")
-    if "behavior" in comb_plot.columns:
-        plot_ethogram_matrix(
-            comb_plot,
-            comb_pdf,
-            behavior_col="predicted_behavior",
-            ground_truth_col="behavior",
-            feature_duration=cfg.get("feature_duration", 4),
-            num_workers=os.cpu_count(),
-        )
-    else:
-        plot_ethogram_matrix(
-            comb_plot,
-            comb_pdf,
-            behavior_col="predicted_behavior",
-            feature_duration=cfg.get("feature_duration", 4),
-            num_workers=os.cpu_count(),
-        )
-    log(f"Combined matrix PDF saved to {comb_pdf}")
 
     return {
         "fold": fold_idx,
