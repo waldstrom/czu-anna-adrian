@@ -167,6 +167,20 @@ python tune.py
 
 ---
 
+### Step 2c: Cross-Validation Evaluation (CV Mode)
+After running `cv_train.py`, use the advanced evaluator to generate richer metrics
+and visualizations (MCC, McNemar tests, permutation importance distributions,
+learning curves, calibration, decision curves, SHAP summaries, and more).
+
+```bash
+python cv_evaluation.py --run-dir <cv_run_folder>
+```
+
+Outputs are written to `<cv_run_folder>/cv_evaluation/` with `metrics/` and `plots/`
+subfolders for tables and figures.
+
+---
+
 ### Step 3: Run Inference
 Generates ethogram predictions at 10 Hz, ensuring compatibility with analysis software.
 Behaviors in the exported ethogram are written as numeric codes (1–14) rather
