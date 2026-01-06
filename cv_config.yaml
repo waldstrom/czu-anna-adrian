@@ -1,0 +1,41 @@
+replace_other_with_na: false  # replace 'Other' category with NA and exclude it
+
+cv_preprocess:
+  raw_data_path: "./data/test_168-182_172as2025.csv"
+  features_output_path: "./processed_data/cv/features_all.csv"
+  smoothing_window: 5
+  smoothing_polyorder: 2
+  # Duration in seconds for each feature extraction window
+  feature_duration: 1
+  # Number of CPU cores to use when extracting features (-1 = all cores)
+  num_workers: -1
+
+cv_train:
+  features_path: "./processed_data/cv/features_all.csv"
+  min_duration_path: "./data/min_duration_behav.csv"
+  apply_min_duration: false
+  experiment_base_dir: "./experiments_cv"
+  smoothing_window: 5
+  smoothing_polyorder: 2
+  # Duration in seconds for each feature extraction window
+  feature_duration: 1
+  # Cross-validation controls
+  num_folds: 25
+  test_size: 0.20
+  random_seed: 42
+  oversampling:
+    enabled: false
+    mode: strict  # 'strict' or 'moderate'
+    moderate_ratio: 0.5
+  xgboost_params:
+    n_estimators: 1716
+    learning_rate: 0.07693477798661712
+    max_depth: 10
+    subsample: 0.983689120378083
+    colsample_bytree: 0.8389695745114605
+    gamma: 0.024448660897463132
+    min_child_weight: 2
+    reg_alpha: 0.7888843176480561
+    reg_lambda: 2.3526112163906965
+    random_state: 42
+    n_jobs: -1
