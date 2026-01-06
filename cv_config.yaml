@@ -1,8 +1,8 @@
 replace_other_with_na: false  # replace 'Other' category with NA and exclude it
 
 cv_preprocess:
-  raw_data_path: "./data/test_168-182_172as2025.csv"
-  features_output_path: "./processed_data/cv/features_all.csv"
+  raw_data_path: "./data/test_all_wo_other.csv"
+  features_output_path: "./processed_data/cv/features_all_woother.csv"
   smoothing_window: 5
   smoothing_polyorder: 2
   # Duration in seconds for each feature extraction window
@@ -11,7 +11,7 @@ cv_preprocess:
   num_workers: 30
 
 cv_train:
-  features_path: "./processed_data/cv/features_all.csv"
+  features_path: "./processed_data/cv/features_all_woother.csv"
   min_duration_path: "./data/min_duration_behav.csv"
   apply_min_duration: false
   experiment_base_dir: "./experiments_cv"
