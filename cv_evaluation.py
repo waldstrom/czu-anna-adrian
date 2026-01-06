@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Iterable
 
+import joblib
 import numpy as np
 import pandas as pd
 import yaml
@@ -243,6 +244,81 @@ def _plot_prg_curves(
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
+
+
+def _save_rf_fold_outputs(
+    rf_model: RandomForestClassifier,
+    rf_pred: np.ndarray,
+    rf_proba: np.ndarray,
+    y_true: np.ndarray,
+    y_true_labels: np.ndarray,
+    classes: list[str],
+    fold_dir: str,
+    fold_idx: int,
+    rf_metrics: dict,
+    rf_params: dict,
+) -> None:
+    rf_dir = os.path.join(fold_dir, "rf_baseline")
+    metrics_dir = os.path.join(rf_dir, "metrics")
+    models_dir = os.path.join(rf_dir, "models")
+    preds_dir = os.path.join(rf_dir, "predictions")
+    _ensure_dir(metrics_dir)
+    _ensure_dir(models_dir)
+    _ensure_dir(preds_dir)
+
+    joblib.dump(rf_model, os.path.join(models_dir, "random_forest.joblib"))
+    with open(os.path.join(models_dir, "random_forest_params.yaml"), "w") as f:
+        yaml.safe_dump(rf_params, f, sort_keys=False)
+
+    summary_row = {"fold": fold_idx, **rf_metrics}
+    pd.DataFrame([summary_row]).to_csv(
+        os.path.join(metrics_dir, "summary.csv"), index=False
+    )
+
+    cm = confusion_matrix(y_true, rf_pred, labels=range(len(classes)))
+    cm_df = pd.DataFrame(cm, index=classes, columns=classes)
+    cm_df.to_csv(os.path.join(metrics_dir, "confusion_matrix.csv"))
+
+    class_rows = []
+    for cls_idx, cls in enumerate(classes):
+        class_rows.append(
+            {
+                "class": cls,
+                "precision": precision_score(
+                    y_true == cls_idx,
+                    rf_pred == cls_idx,
+                    zero_division=0,
+                ),
+                "recall": recall_score(
+                    y_true == cls_idx,
+                    rf_pred == cls_idx,
+                    zero_division=0,
+                ),
+                "f1": f1_score(
+                    y_true == cls_idx,
+                    rf_pred == cls_idx,
+                    zero_division=0,
+                ),
+            }
+        )
+    pd.DataFrame(class_rows).to_csv(
+        os.path.join(metrics_dir, "class_metrics.csv"), index=False
+    )
+
+    pred_labels = np.array([classes[idx] for idx in rf_pred])
+    preds_df = pd.DataFrame(
+        {
+            "true_label": y_true_labels,
+            "predicted_label": pred_labels,
+        }
+    )
+    proba_df = pd.DataFrame(
+        rf_proba,
+        columns=[f"proba_{cls}" for cls in classes],
+    )
+    pd.concat([preds_df, proba_df], axis=1).to_csv(
+        os.path.join(preds_dir, "predictions.csv"), index=False
+    )
 
 
 def _plot_violin_predictions(
@@ -663,6 +739,7 @@ def main() -> None:
                         y_train = _encode_labels(train_df["behavior"], label_to_idx)
                         rf_model.fit(X_train, y_train)
                         rf_pred = rf_model.predict(X_test)
+                        rf_proba = rf_model.predict_proba(X_test)
                         rf_acc = accuracy_score(y_true, rf_pred)
                         rf_f1_macro = f1_score(
                             y_true, rf_pred, average="macro", zero_division=0
@@ -683,14 +760,29 @@ def main() -> None:
                             f"recall_macro delta {rf_recall_macro - recall_macro:+.3f}, "
                             f"mcc delta {rf_mcc - mcc:+.3f}"
                         )
+                        rf_metrics = {
+                            "accuracy": rf_acc,
+                            "f1_macro": rf_f1_macro,
+                            "precision_macro": rf_precision_macro,
+                            "recall_macro": rf_recall_macro,
+                            "mcc": rf_mcc,
+                        }
+                        _save_rf_fold_outputs(
+                            rf_model=rf_model,
+                            rf_pred=rf_pred,
+                            rf_proba=rf_proba,
+                            y_true=y_true,
+                            y_true_labels=y_test,
+                            classes=classes,
+                            fold_dir=fold_dir,
+                            fold_idx=fold_idx,
+                            rf_metrics=rf_metrics,
+                            rf_params=rf_params,
+                        )
                         rf_fold_metrics.append(
                             {
                                 "fold": fold_idx,
-                                "accuracy": rf_acc,
-                                "f1_macro": rf_f1_macro,
-                                "precision_macro": rf_precision_macro,
-                                "recall_macro": rf_recall_macro,
-                                "mcc": rf_mcc,
+                                **rf_metrics,
                             }
                         )
 
