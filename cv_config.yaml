@@ -43,3 +43,4 @@ cv_train:
 cv_evaluation:
   compare_random_forest: true
   random_forest_params: {}
+  permutation_max_samples: 5000
