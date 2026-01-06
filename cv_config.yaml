@@ -8,7 +8,7 @@ cv_preprocess:
   # Duration in seconds for each feature extraction window
   feature_duration: 1
   # Number of CPU cores to use when extracting features (-1 = all cores)
-  num_workers: -1
+  num_workers: 30
 
 cv_train:
   features_path: "./processed_data/cv/features_all.csv"
@@ -38,4 +38,4 @@ cv_train:
     reg_alpha: 0.7888843176480561
     reg_lambda: 2.3526112163906965
     random_state: 42
-    n_jobs: -1
+    n_jobs: 30
