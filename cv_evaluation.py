@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Iterable
@@ -336,6 +337,19 @@ def _format_duration(seconds: float) -> str:
     return str(timedelta(seconds=int(seconds)))
 
 
+@contextmanager
+def _timed_step(log, name: str, durations: list[tuple[str, float]] | None = None) -> None:
+    log(f"Starting {name}...")
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        elapsed = time.monotonic() - start
+        log(f"Finished {name} in {_format_duration(elapsed)}.")
+        if durations is not None:
+            durations.append((name, elapsed))
+
+
 def _count_csv_rows(
     path: str,
     log,
@@ -460,6 +474,7 @@ def main() -> None:
     _ensure_dir(os.path.join(eval_dir, "metrics"))
     log = setup_logger(os.path.join(eval_dir, "evaluation_log.txt")).info
 
+    step_durations: list[tuple[str, float]] = []
     full_df = _load_features_dataset(features_path, log)
     if drop_other:
         full_df = full_df.copy()
@@ -481,132 +496,146 @@ def main() -> None:
     all_timestamps = []
     all_classes: list[str] | None = None
 
-    for fold_idx in range(1, num_folds + 1):
-        fold_dir = os.path.join(run_dir, f"fold_{fold_idx:02d}")
-        model_path = os.path.join(fold_dir, "models", "xgb_model.json")
-        classes_path = os.path.join(fold_dir, "models", "classes.npy")
-        feature_path = os.path.join(fold_dir, "models", "feature_names.npy")
-        if not os.path.exists(model_path):
-            log(f"Skipping fold {fold_idx:02d}: model not found.")
-            continue
+    with _timed_step(log, "cross-validation fold evaluation", step_durations):
+        for fold_idx in range(1, num_folds + 1):
+            fold_dir = os.path.join(run_dir, f"fold_{fold_idx:02d}")
+            model_path = os.path.join(fold_dir, "models", "xgb_model.json")
+            classes_path = os.path.join(fold_dir, "models", "classes.npy")
+            feature_path = os.path.join(fold_dir, "models", "feature_names.npy")
+            if not os.path.exists(model_path):
+                log(f"Skipping fold {fold_idx:02d}: model not found.")
+                continue
 
-        train_df, test_df = train_test_split(
-            full_df,
-            test_size=test_size,
-            random_state=random_seed + fold_idx,
-            stratify=stratify,
-        )
+            with _timed_step(log, f"fold {fold_idx:02d} evaluation", step_durations):
+                train_df, test_df = train_test_split(
+                    full_df,
+                    test_size=test_size,
+                    random_state=random_seed + fold_idx,
+                    stratify=stratify,
+                )
 
-        model = XGBClassifier()
-        model.load_model(model_path)
-        classes = np.load(classes_path, allow_pickle=True).tolist()
-        label_to_idx = {cls: idx for idx, cls in enumerate(classes)}
-        feature_names = np.load(feature_path).tolist()
-        all_classes = classes
+                model = XGBClassifier()
+                model.load_model(model_path)
+                classes = np.load(classes_path, allow_pickle=True).tolist()
+                label_to_idx = {cls: idx for idx, cls in enumerate(classes)}
+                feature_names = np.load(feature_path).tolist()
+                all_classes = classes
 
-        X_train = train_df.drop(columns=["behavior", "timestamp"], errors="ignore")
-        X_train = X_train.reindex(columns=feature_names, fill_value=0)
-        X_test = test_df.drop(columns=["behavior", "timestamp"], errors="ignore")
-        X_test = X_test.reindex(columns=feature_names, fill_value=0)
-        y_test = test_df["behavior"].to_numpy()
-        y_true = _encode_labels(y_test, label_to_idx)
+                X_train = train_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+                X_train = X_train.reindex(columns=feature_names, fill_value=0)
+                X_test = test_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+                X_test = X_test.reindex(columns=feature_names, fill_value=0)
+                y_test = test_df["behavior"].to_numpy()
+                y_true = _encode_labels(y_test, label_to_idx)
 
-        y_pred = model.predict(X_test)
-        y_proba = model.predict_proba(X_test)
+                y_pred = model.predict(X_test)
+                y_proba = model.predict_proba(X_test)
 
-        acc = accuracy_score(y_true, y_pred)
-        f1_macro = f1_score(y_true, y_pred, average="macro", zero_division=0)
-        precision_macro = precision_score(
-            y_true, y_pred, average="macro", zero_division=0
-        )
-        recall_macro = recall_score(
-            y_true, y_pred, average="macro", zero_division=0
-        )
-        mcc = matthews_corrcoef(y_true, y_pred)
+                acc = accuracy_score(y_true, y_pred)
+                f1_macro = f1_score(y_true, y_pred, average="macro", zero_division=0)
+                precision_macro = precision_score(
+                    y_true, y_pred, average="macro", zero_division=0
+                )
+                recall_macro = recall_score(
+                    y_true, y_pred, average="macro", zero_division=0
+                )
+                mcc = matthews_corrcoef(y_true, y_pred)
 
-        fold_metrics.append(
-            {
-                "fold": fold_idx,
-                "accuracy": acc,
-                "f1_macro": f1_macro,
-                "precision_macro": precision_macro,
-                "recall_macro": recall_macro,
-                "mcc": mcc,
-            }
-        )
+                fold_metrics.append(
+                    {
+                        "fold": fold_idx,
+                        "accuracy": acc,
+                        "f1_macro": f1_macro,
+                        "precision_macro": precision_macro,
+                        "recall_macro": recall_macro,
+                        "mcc": mcc,
+                    }
+                )
 
-        cm = confusion_matrix(y_true, y_pred, labels=range(len(classes)))
-        confusion_sum = cm if confusion_sum is None else confusion_sum + cm
+                cm = confusion_matrix(y_true, y_pred, labels=range(len(classes)))
+                confusion_sum = cm if confusion_sum is None else confusion_sum + cm
 
-        for cls_idx, cls in enumerate(classes):
-            class_rows.append(
-                {
-                    "fold": fold_idx,
-                    "class": cls,
-                    "precision": precision_score(
-                        y_true == cls_idx,
-                        y_pred == cls_idx,
-                        zero_division=0,
-                    ),
-                    "recall": recall_score(
-                        y_true == cls_idx,
-                        y_pred == cls_idx,
-                        zero_division=0,
-                    ),
-                    "f1": f1_score(
-                        y_true == cls_idx,
-                        y_pred == cls_idx,
-                        zero_division=0,
-                    ),
-                }
-            )
+                for cls_idx, cls in enumerate(classes):
+                    class_rows.append(
+                        {
+                            "fold": fold_idx,
+                            "class": cls,
+                            "precision": precision_score(
+                                y_true == cls_idx,
+                                y_pred == cls_idx,
+                                zero_division=0,
+                            ),
+                            "recall": recall_score(
+                                y_true == cls_idx,
+                                y_pred == cls_idx,
+                                zero_division=0,
+                            ),
+                            "f1": f1_score(
+                                y_true == cls_idx,
+                                y_pred == cls_idx,
+                                zero_division=0,
+                            ),
+                        }
+                    )
 
-        all_test_records.append(test_df.assign(predicted=y_pred))
-        all_probas.append(y_proba)
-        all_true.append(y_true)
-        all_preds.append(y_pred)
-        all_timestamps.append(test_df["timestamp"].to_numpy())
+                all_test_records.append(test_df.assign(predicted=y_pred))
+                all_probas.append(y_proba)
+                all_true.append(y_true)
+                all_preds.append(y_pred)
+                all_timestamps.append(test_df["timestamp"].to_numpy())
 
-        perm = permutation_importance(
-            model,
-            X_test,
-            y_true,
-            n_repeats=eval_cfg.n_permutation_repeats,
-            random_state=42,
-            scoring=eval_cfg.permutation_scoring,
-        )
-        perm_df = pd.DataFrame(
-            {
-                "feature": feature_names,
-                "importance_mean": perm.importances_mean,
-                "importance_std": perm.importances_std,
-            }
-        ).sort_values("importance_mean", ascending=False)
-        perm_df.to_csv(
-            os.path.join(eval_dir, "metrics", f"fold_{fold_idx:02d}_permutation.csv"),
-            index=False,
-        )
+                with _timed_step(
+                    log,
+                    f"fold {fold_idx:02d} permutation importance",
+                    step_durations,
+                ):
+                    perm = permutation_importance(
+                        model,
+                        X_test,
+                        y_true,
+                        n_repeats=eval_cfg.n_permutation_repeats,
+                        random_state=42,
+                        scoring=eval_cfg.permutation_scoring,
+                    )
+                    perm_df = pd.DataFrame(
+                        {
+                            "feature": feature_names,
+                            "importance_mean": perm.importances_mean,
+                            "importance_std": perm.importances_std,
+                        }
+                    ).sort_values("importance_mean", ascending=False)
+                    perm_df.to_csv(
+                        os.path.join(eval_dir, "metrics", f"fold_{fold_idx:02d}_permutation.csv"),
+                        index=False,
+                    )
 
-        if eval_cfg.compare_random_forest:
-            rf_params = dict(eval_cfg.random_forest_params)
-            rf_model = RandomForestClassifier(**rf_params)
-            y_train = _encode_labels(train_df["behavior"], label_to_idx)
-            rf_model.fit(X_train, y_train)
-            rf_pred = rf_model.predict(X_test)
-            rf_fold_metrics.append(
-                {
-                    "fold": fold_idx,
-                    "accuracy": accuracy_score(y_true, rf_pred),
-                    "f1_macro": f1_score(y_true, rf_pred, average="macro", zero_division=0),
-                    "precision_macro": precision_score(
-                        y_true, rf_pred, average="macro", zero_division=0
-                    ),
-                    "recall_macro": recall_score(
-                        y_true, rf_pred, average="macro", zero_division=0
-                    ),
-                    "mcc": matthews_corrcoef(y_true, rf_pred),
-                }
-            )
+                if eval_cfg.compare_random_forest:
+                    with _timed_step(
+                        log,
+                        f"fold {fold_idx:02d} random forest comparison",
+                        step_durations,
+                    ):
+                        rf_params = dict(eval_cfg.random_forest_params)
+                        rf_model = RandomForestClassifier(**rf_params)
+                        y_train = _encode_labels(train_df["behavior"], label_to_idx)
+                        rf_model.fit(X_train, y_train)
+                        rf_pred = rf_model.predict(X_test)
+                        rf_fold_metrics.append(
+                            {
+                                "fold": fold_idx,
+                                "accuracy": accuracy_score(y_true, rf_pred),
+                                "f1_macro": f1_score(
+                                    y_true, rf_pred, average="macro", zero_division=0
+                                ),
+                                "precision_macro": precision_score(
+                                    y_true, rf_pred, average="macro", zero_division=0
+                                ),
+                                "recall_macro": recall_score(
+                                    y_true, rf_pred, average="macro", zero_division=0
+                                ),
+                                "mcc": matthews_corrcoef(y_true, rf_pred),
+                            }
+                        )
 
     if not fold_metrics or all_classes is None:
         log("No folds were processed. Exiting.")
@@ -618,38 +647,39 @@ def main() -> None:
     metrics_df.to_csv(os.path.join(eval_dir, "metrics", "fold_metrics.csv"), index=False)
 
     if rf_fold_metrics:
-        rf_metrics_df = pd.DataFrame(rf_fold_metrics)
-        rf_metrics_df.to_csv(
-            os.path.join(eval_dir, "metrics", "random_forest_fold_metrics.csv"), index=False
-        )
-        compare_df = metrics_df.merge(
-            rf_metrics_df,
-            on="fold",
-            suffixes=("_xgb", "_rf"),
-        )
-        sig_rows = []
-        for metric in ["accuracy", "f1_macro", "mcc"]:
-            xgb_vals = compare_df[f"{metric}_xgb"].to_numpy()
-            rf_vals = compare_df[f"{metric}_rf"].to_numpy()
-            if len(xgb_vals) < 2:
-                continue
-            stat, pval = ttest_rel(xgb_vals, rf_vals)
-            sig_rows.append(
-                {
-                    "metric": metric,
-                    "t_stat": stat,
-                    "p_value": pval,
-                    "mean_diff_xgb_minus_rf": np.mean(xgb_vals - rf_vals),
-                    "n_folds": len(xgb_vals),
-                }
+        with _timed_step(log, "random forest comparison summary", step_durations):
+            rf_metrics_df = pd.DataFrame(rf_fold_metrics)
+            rf_metrics_df.to_csv(
+                os.path.join(eval_dir, "metrics", "random_forest_fold_metrics.csv"), index=False
             )
-        if sig_rows:
-            pd.DataFrame(sig_rows).to_csv(
-                os.path.join(eval_dir, "metrics", "model_significance.csv"),
-                index=False,
+            compare_df = metrics_df.merge(
+                rf_metrics_df,
+                on="fold",
+                suffixes=("_xgb", "_rf"),
             )
-        else:
-            log("Not enough folds for XGBoost vs RandomForest significance tests.")
+            sig_rows = []
+            for metric in ["accuracy", "f1_macro", "mcc"]:
+                xgb_vals = compare_df[f"{metric}_xgb"].to_numpy()
+                rf_vals = compare_df[f"{metric}_rf"].to_numpy()
+                if len(xgb_vals) < 2:
+                    continue
+                stat, pval = ttest_rel(xgb_vals, rf_vals)
+                sig_rows.append(
+                    {
+                        "metric": metric,
+                        "t_stat": stat,
+                        "p_value": pval,
+                        "mean_diff_xgb_minus_rf": np.mean(xgb_vals - rf_vals),
+                        "n_folds": len(xgb_vals),
+                    }
+                )
+            if sig_rows:
+                pd.DataFrame(sig_rows).to_csv(
+                    os.path.join(eval_dir, "metrics", "model_significance.csv"),
+                    index=False,
+                )
+            else:
+                log("Not enough folds for XGBoost vs RandomForest significance tests.")
 
     class_df = pd.DataFrame(class_rows)
     class_summary = (
@@ -661,179 +691,368 @@ def main() -> None:
         os.path.join(eval_dir, "metrics", "class_summary.csv"), index=False
     )
 
-    log("Calculating Bayesian credible intervals.")
-    all_true_arr = np.concatenate(all_true)
-    all_pred_arr = np.concatenate(all_preds)
-    acc_mean, acc_low, acc_high = _bayesian_bootstrap_metric(
-        all_true_arr,
-        all_pred_arr,
-        accuracy_score,
-        eval_cfg.bayes_bootstrap_samples,
-    )
-    f1_mean, f1_low, f1_high = _bayesian_bootstrap_metric(
-        all_true_arr,
-        all_pred_arr,
-        lambda yt, yp, sample_weight: f1_score(
-            yt, yp, average="macro", zero_division=0, sample_weight=sample_weight
-        ),
-        eval_cfg.bayes_bootstrap_samples,
-    )
-    bayes_df = pd.DataFrame(
-        [
-            {
-                "metric": "accuracy",
-                "mean": acc_mean,
-                "ci_low": acc_low,
-                "ci_high": acc_high,
-            },
-            {
-                "metric": "f1_macro",
-                "mean": f1_mean,
-                "ci_low": f1_low,
-                "ci_high": f1_high,
-            },
-        ]
-    )
-    bayes_df.to_csv(
-        os.path.join(eval_dir, "metrics", "bayesian_intervals.csv"), index=False
-    )
-
-    log("Calculating fold stability metrics.")
-    stability = []
-    for metric in ["accuracy", "f1_macro", "mcc"]:
-        values = metrics_df[metric].to_numpy(dtype=float)
-        mean = np.nanmean(values)
-        std = np.nanstd(values, ddof=1)
-        cv_percent = (std / mean * 100) if mean else float("nan")
-        stability.append({"metric": metric, "mean": mean, "std": std, "cv_percent": cv_percent})
-    stability_df = pd.DataFrame(stability)
-    stability_df.to_csv(
-        os.path.join(eval_dir, "metrics", "fold_stability.csv"), index=False
-    )
-
-    _plot_metric_heatmap(
-        metrics_df[["accuracy", "precision_macro", "recall_macro", "f1_macro", "mcc"]],
-        os.path.join(eval_dir, "plots", "fold_metric_correlations.png"),
-    )
-
-    log("Generating confusion-based visualizations.")
-    confusion_df = pd.DataFrame(confusion_sum, index=classes, columns=classes)
-    confusion_df.to_csv(
-        os.path.join(eval_dir, "metrics", "confusion_matrix_aggregate.csv")
-    )
-    _plot_chord_diagram(
-        confusion_sum,
-        classes,
-        os.path.join(eval_dir, "plots", "misclassification_chord.png"),
-    )
-
-    _plot_radar(
-        class_summary.rename(columns={"f1": "f1"}),
-        os.path.join(eval_dir, "plots", "class_radar.png"),
-    )
-
-    all_prob_arr = np.vstack(all_probas)
-    _plot_prg_curves(
-        all_true_arr,
-        all_prob_arr,
-        classes,
-        os.path.join(eval_dir, "plots", "prg_curves.png"),
-    )
-
-    _plot_violin_predictions(
-        all_true_arr,
-        all_prob_arr,
-        classes,
-        os.path.join(eval_dir, "plots", "prediction_violin.png"),
-    )
-
-    log("Calculating McNemar tests across overlapping folds.")
-    mcnemar_rows = []
-    for i in range(num_folds):
-        for j in range(i + 1, num_folds):
-            if i >= len(all_test_records) or j >= len(all_test_records):
-                continue
-            df_i = all_test_records[i][["timestamp", "behavior", "predicted"]]
-            df_j = all_test_records[j][["timestamp", "behavior", "predicted"]]
-            merged = pd.merge(
-                df_i,
-                df_j,
-                on=["timestamp", "behavior"],
-                suffixes=("_i", "_j"),
-            )
-            if len(merged) < eval_cfg.overlap_min_samples:
-                continue
-            true = merged["behavior"].to_numpy()
-            pred_i = merged["predicted_i"].to_numpy()
-            pred_j = merged["predicted_j"].to_numpy()
-            true_enc = _encode_labels(true, label_to_idx)
-            correct_i = pred_i == true_enc
-            correct_j = pred_j == true_enc
-            b = np.sum(correct_i & ~correct_j)
-            c = np.sum(~correct_i & correct_j)
-            table = [[0, b], [c, 0]]
-            result = mcnemar(table, exact=False, correction=True)
-            mcnemar_rows.append(
+    with _timed_step(log, "bayesian credible intervals", step_durations):
+        all_true_arr = np.concatenate(all_true)
+        all_pred_arr = np.concatenate(all_preds)
+        acc_mean, acc_low, acc_high = _bayesian_bootstrap_metric(
+            all_true_arr,
+            all_pred_arr,
+            accuracy_score,
+            eval_cfg.bayes_bootstrap_samples,
+        )
+        f1_mean, f1_low, f1_high = _bayesian_bootstrap_metric(
+            all_true_arr,
+            all_pred_arr,
+            lambda yt, yp, sample_weight: f1_score(
+                yt, yp, average="macro", zero_division=0, sample_weight=sample_weight
+            ),
+            eval_cfg.bayes_bootstrap_samples,
+        )
+        bayes_df = pd.DataFrame(
+            [
                 {
-                    "fold_i": i + 1,
-                    "fold_j": j + 1,
-                    "n_overlap": len(merged),
-                    "statistic": result.statistic,
-                    "p_value": result.pvalue,
+                    "metric": "accuracy",
+                    "mean": acc_mean,
+                    "ci_low": acc_low,
+                    "ci_high": acc_high,
+                },
+                {
+                    "metric": "f1_macro",
+                    "mean": f1_mean,
+                    "ci_low": f1_low,
+                    "ci_high": f1_high,
+                },
+            ]
+        )
+        bayes_df.to_csv(
+            os.path.join(eval_dir, "metrics", "bayesian_intervals.csv"), index=False
+        )
+
+    with _timed_step(log, "fold stability metrics", step_durations):
+        stability = []
+        for metric in ["accuracy", "f1_macro", "mcc"]:
+            values = metrics_df[metric].to_numpy(dtype=float)
+            mean = np.nanmean(values)
+            std = np.nanstd(values, ddof=1)
+            cv_percent = (std / mean * 100) if mean else float("nan")
+            stability.append(
+                {"metric": metric, "mean": mean, "std": std, "cv_percent": cv_percent}
+            )
+        stability_df = pd.DataFrame(stability)
+        stability_df.to_csv(
+            os.path.join(eval_dir, "metrics", "fold_stability.csv"), index=False
+        )
+
+    with _timed_step(log, "metric correlation heatmap", step_durations):
+        _plot_metric_heatmap(
+            metrics_df[["accuracy", "precision_macro", "recall_macro", "f1_macro", "mcc"]],
+            os.path.join(eval_dir, "plots", "fold_metric_correlations.png"),
+        )
+
+    with _timed_step(log, "confusion-based visualizations", step_durations):
+        confusion_df = pd.DataFrame(confusion_sum, index=classes, columns=classes)
+        confusion_df.to_csv(
+            os.path.join(eval_dir, "metrics", "confusion_matrix_aggregate.csv")
+        )
+        _plot_chord_diagram(
+            confusion_sum,
+            classes,
+            os.path.join(eval_dir, "plots", "misclassification_chord.png"),
+        )
+
+        _plot_radar(
+            class_summary.rename(columns={"f1": "f1"}),
+            os.path.join(eval_dir, "plots", "class_radar.png"),
+        )
+
+        all_prob_arr = np.vstack(all_probas)
+        _plot_prg_curves(
+            all_true_arr,
+            all_prob_arr,
+            classes,
+            os.path.join(eval_dir, "plots", "prg_curves.png"),
+        )
+
+        _plot_violin_predictions(
+            all_true_arr,
+            all_prob_arr,
+            classes,
+            os.path.join(eval_dir, "plots", "prediction_violin.png"),
+        )
+
+    with _timed_step(log, "McNemar tests across overlapping folds", step_durations):
+        mcnemar_rows = []
+        for i in range(num_folds):
+            for j in range(i + 1, num_folds):
+                if i >= len(all_test_records) or j >= len(all_test_records):
+                    continue
+                df_i = all_test_records[i][["timestamp", "behavior", "predicted"]]
+                df_j = all_test_records[j][["timestamp", "behavior", "predicted"]]
+                merged = pd.merge(
+                    df_i,
+                    df_j,
+                    on=["timestamp", "behavior"],
+                    suffixes=("_i", "_j"),
+                )
+                if len(merged) < eval_cfg.overlap_min_samples:
+                    continue
+                true = merged["behavior"].to_numpy()
+                pred_i = merged["predicted_i"].to_numpy()
+                pred_j = merged["predicted_j"].to_numpy()
+                true_enc = _encode_labels(true, label_to_idx)
+                correct_i = pred_i == true_enc
+                correct_j = pred_j == true_enc
+                b = np.sum(correct_i & ~correct_j)
+                c = np.sum(~correct_i & correct_j)
+                table = [[0, b], [c, 0]]
+                result = mcnemar(table, exact=False, correction=True)
+                mcnemar_rows.append(
+                    {
+                        "fold_i": i + 1,
+                        "fold_j": j + 1,
+                        "n_overlap": len(merged),
+                        "statistic": result.statistic,
+                        "p_value": result.pvalue,
+                    }
+                )
+        if mcnemar_rows:
+            pd.DataFrame(mcnemar_rows).to_csv(
+                os.path.join(eval_dir, "metrics", "mcnemar_fold_pairs.csv"), index=False
+            )
+        else:
+            log("Not enough overlapping samples for McNemar tests.")
+
+    with _timed_step(log, "learning curve analysis", step_durations):
+        lc_df = full_df.copy()
+        if eval_cfg.learning_curve_max_samples:
+            lc_df = lc_df.sample(
+                n=min(eval_cfg.learning_curve_max_samples, len(lc_df)),
+                random_state=42,
+            )
+        X_lc = lc_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+        y_lc = lc_df["behavior"].to_numpy()
+        model = XGBClassifier(**cv_cfg["xgboost_params"])
+        train_sizes, train_scores, test_scores = learning_curve(
+            model,
+            X_lc,
+            _encode_labels(y_lc, label_to_idx),
+            train_sizes=eval_cfg.learning_curve_train_sizes,
+            cv=eval_cfg.learning_curve_cv,
+            scoring=eval_cfg.learning_curve_scoring,
+            n_jobs=-1,
+        )
+        train_mean = train_scores.mean(axis=1)
+        test_mean = test_scores.mean(axis=1)
+        lc_summary = pd.DataFrame(
+            {
+                "train_size": train_sizes,
+                "train_score": train_mean,
+                "test_score": test_mean,
+            }
+        )
+        lc_summary.to_csv(
+            os.path.join(eval_dir, "metrics", "learning_curve.csv"), index=False
+        )
+        fig, ax = plt.subplots(figsize=(8, 6))
+        ax.plot(train_sizes, train_mean, marker="o", label="Train")
+        ax.plot(train_sizes, test_mean, marker="o", label="Cross-val")
+        ax.set_xlabel("Training Size")
+        ax.set_ylabel(eval_cfg.learning_curve_scoring)
+        ax.set_title("Learning Curve")
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(os.path.join(eval_dir, "plots", "learning_curve.png"))
+        plt.close(fig)
+
+    with _timed_step(log, "oversampling sensitivity analysis", step_durations):
+        oversampling_rows = []
+        if eval_cfg.oversampling_enabled:
+            base_train, base_test = train_test_split(
+                full_df,
+                test_size=test_size,
+                random_state=random_seed + 1,
+                stratify=stratify,
+            )
+            X_train = base_train.drop(columns=["behavior", "timestamp"], errors="ignore")
+            y_train = _encode_labels(base_train["behavior"], label_to_idx)
+            X_test = base_test.drop(columns=["behavior", "timestamp"], errors="ignore")
+            y_test = _encode_labels(base_test["behavior"], label_to_idx)
+            for ratio in eval_cfg.oversampling_ratios:
+                X_bal, y_bal = oversample_minority(
+                    X_train,
+                    y_train,
+                    enabled=True,
+                    strategy="moderate",
+                    ratio=ratio,
+                )
+                model = XGBClassifier(**cv_cfg["xgboost_params"])
+                model.fit(X_bal, y_bal)
+                preds = model.predict(X_test)
+                oversampling_rows.append(
+                    {
+                        "ratio": ratio,
+                        "accuracy": accuracy_score(y_test, preds),
+                        "f1_macro": f1_score(
+                            y_test, preds, average="macro", zero_division=0
+                        ),
+                    }
+                )
+            pd.DataFrame(oversampling_rows).to_csv(
+                os.path.join(eval_dir, "metrics", "oversampling_sensitivity.csv"),
+                index=False,
+            )
+
+    with _timed_step(log, "calibration curves", step_durations):
+        fig, ax = plt.subplots(figsize=(8, 6))
+        for idx, cls in enumerate(classes):
+            y_bin = (all_true_arr == idx).astype(int)
+            frac_pos, mean_pred = calibration_curve(
+                y_bin,
+                all_prob_arr[:, idx],
+                n_bins=eval_cfg.calibration_bins,
+            )
+            ax.plot(mean_pred, frac_pos, marker="o", label=cls)
+        ax.plot([0, 1], [0, 1], "k--")
+        ax.set_xlabel("Mean Predicted Probability")
+        ax.set_ylabel("Fraction of Positives")
+        ax.set_title("Calibration Curves")
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(os.path.join(eval_dir, "plots", "calibration_curves.png"))
+        plt.close(fig)
+
+    with _timed_step(log, "cost-sensitive error metrics", step_durations):
+        cost_cfg = cfg.get("cost_matrix")
+        if cost_cfg:
+            cost_matrix = pd.DataFrame(cost_cfg, index=classes, columns=classes)
+        else:
+            cost_matrix = pd.DataFrame(
+                np.ones((len(classes), len(classes))) - np.eye(len(classes)),
+                index=classes,
+                columns=classes,
+            )
+        avg_cost = _cost_sensitive_metrics(
+            all_true_arr, all_pred_arr, classes, cost_matrix
+        )
+        pd.DataFrame(
+            [{"average_cost": avg_cost}]
+        ).to_csv(os.path.join(eval_dir, "metrics", "cost_sensitive_metrics.csv"), index=False)
+
+    with _timed_step(log, "transition matrices", step_durations):
+        transition_true = pd.DataFrame(0, index=classes, columns=classes)
+        transition_pred = pd.DataFrame(0, index=classes, columns=classes)
+        for df in all_test_records:
+            df_sorted = df.sort_values("timestamp")
+            true_seq = df_sorted["behavior"].to_numpy()
+            pred_seq = np.array([classes[i] for i in df_sorted["predicted"].to_numpy()])
+            for i in range(len(true_seq) - eval_cfg.transition_window):
+                from_true = true_seq[i]
+                to_true = true_seq[i + eval_cfg.transition_window]
+                transition_true.loc[from_true, to_true] += 1
+                from_pred = pred_seq[i]
+                to_pred = pred_seq[i + eval_cfg.transition_window]
+                transition_pred.loc[from_pred, to_pred] += 1
+        transition_true.to_csv(
+            os.path.join(eval_dir, "metrics", "transition_matrix_true.csv")
+        )
+        transition_pred.to_csv(
+            os.path.join(eval_dir, "metrics", "transition_matrix_pred.csv")
+        )
+        _plot_transition_matrix(
+            transition_true,
+            os.path.join(eval_dir, "plots", "transition_true.png"),
+            "Observed Behavior Transitions",
+        )
+        _plot_transition_matrix(
+            transition_pred,
+            os.path.join(eval_dir, "plots", "transition_pred.png"),
+            "Predicted Behavior Transitions",
+        )
+
+    with _timed_step(log, "temporal stability analysis", step_durations):
+        combined = pd.concat(all_test_records).sort_values("timestamp")
+        temporal_rows = []
+        for window_df in _temporal_windows(combined, eval_cfg.temporal_window_days):
+            if len(window_df) < eval_cfg.temporal_min_samples:
+                continue
+            y_true_window = _encode_labels(window_df["behavior"], label_to_idx)
+            y_pred_window = window_df["predicted"].to_numpy()
+            temporal_rows.append(
+                {
+                    "window_start": window_df["timestamp"].min(),
+                    "window_end": window_df["timestamp"].max(),
+                    "accuracy": accuracy_score(y_true_window, y_pred_window),
                 }
             )
-    if mcnemar_rows:
-        pd.DataFrame(mcnemar_rows).to_csv(
-            os.path.join(eval_dir, "metrics", "mcnemar_fold_pairs.csv"), index=False
+        temporal_df = pd.DataFrame(temporal_rows)
+        temporal_df.to_csv(
+            os.path.join(eval_dir, "metrics", "temporal_stability.csv"), index=False
         )
-    else:
-        log("Not enough overlapping samples for McNemar tests.")
+        if not temporal_df.empty:
+            fig, ax = plt.subplots(figsize=(8, 4))
+            ax.plot(temporal_df["window_start"], temporal_df["accuracy"], marker="o")
+            ax.set_xlabel("Window Start")
+            ax.set_ylabel("Accuracy")
+            ax.set_title("Temporal Stability")
+            fig.autofmt_xdate()
+            fig.tight_layout()
+            fig.savefig(os.path.join(eval_dir, "plots", "temporal_stability.png"))
+            plt.close(fig)
 
-    log("Running learning curve analysis.")
-    lc_df = full_df.copy()
-    if eval_cfg.learning_curve_max_samples:
-        lc_df = lc_df.sample(
-            n=min(eval_cfg.learning_curve_max_samples, len(lc_df)),
-            random_state=42,
+    with _timed_step(log, "baseline benchmarking", step_durations):
+        baseline_rows = []
+        for fold_idx in range(1, num_folds + 1):
+            train_df, test_df = train_test_split(
+                full_df,
+                test_size=test_size,
+                random_state=random_seed + fold_idx,
+                stratify=stratify,
+            )
+            X_train = train_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+            y_train = _encode_labels(train_df["behavior"], label_to_idx)
+            X_test = test_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+            y_test = _encode_labels(test_df["behavior"], label_to_idx)
+
+            baselines = {
+                "dummy": DummyClassifier(strategy="most_frequent"),
+                "log_reg": LogisticRegression(max_iter=1000, n_jobs=-1),
+                "random_forest": RandomForestClassifier(n_estimators=200, n_jobs=-1),
+            }
+            for name, model in baselines.items():
+                model.fit(X_train, y_train)
+                preds = model.predict(X_test)
+                baseline_rows.append(
+                    {
+                        "fold": fold_idx,
+                        "model": name,
+                        "accuracy": accuracy_score(y_test, preds),
+                        "f1_macro": f1_score(y_test, preds, average="macro", zero_division=0),
+                    }
+                )
+        baseline_df = pd.DataFrame(baseline_rows)
+        baseline_df.to_csv(
+            os.path.join(eval_dir, "metrics", "baseline_benchmark.csv"), index=False
         )
-    X_lc = lc_df.drop(columns=["behavior", "timestamp"], errors="ignore")
-    y_lc = lc_df["behavior"].to_numpy()
-    model = XGBClassifier(**cv_cfg["xgboost_params"])
-    train_sizes, train_scores, test_scores = learning_curve(
-        model,
-        X_lc,
-        _encode_labels(y_lc, label_to_idx),
-        train_sizes=eval_cfg.learning_curve_train_sizes,
-        cv=eval_cfg.learning_curve_cv,
-        scoring=eval_cfg.learning_curve_scoring,
-        n_jobs=-1,
-    )
-    train_mean = train_scores.mean(axis=1)
-    test_mean = test_scores.mean(axis=1)
-    lc_summary = pd.DataFrame(
-        {
-            "train_size": train_sizes,
-            "train_score": train_mean,
-            "test_score": test_mean,
-        }
-    )
-    lc_summary.to_csv(
-        os.path.join(eval_dir, "metrics", "learning_curve.csv"), index=False
-    )
-    fig, ax = plt.subplots(figsize=(8, 6))
-    ax.plot(train_sizes, train_mean, marker="o", label="Train")
-    ax.plot(train_sizes, test_mean, marker="o", label="Cross-val")
-    ax.set_xlabel("Training Size")
-    ax.set_ylabel(eval_cfg.learning_curve_scoring)
-    ax.set_title("Learning Curve")
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(os.path.join(eval_dir, "plots", "learning_curve.png"))
-    plt.close(fig)
 
-    log("Running oversampling sensitivity analysis.")
-    oversampling_rows = []
-    if eval_cfg.oversampling_enabled:
+        xgb_metrics = metrics_df.set_index("fold")["f1_macro"]
+        sig_rows = []
+        for model_name in baseline_df["model"].unique():
+            model_scores = baseline_df[baseline_df["model"] == model_name].set_index("fold")[
+                "f1_macro"
+            ]
+            common = xgb_metrics.index.intersection(model_scores.index)
+            if len(common) < 2:
+                continue
+            stat, pval = ttest_rel(xgb_metrics.loc[common], model_scores.loc[common])
+            sig_rows.append({"baseline": model_name, "t_stat": stat, "p_value": pval})
+        if sig_rows:
+            pd.DataFrame(sig_rows).to_csv(
+                os.path.join(eval_dir, "metrics", "baseline_significance.csv"),
+                index=False,
+            )
+
+    with _timed_step(log, "hyperparameter sensitivity analysis", step_durations):
+        hp_rows = []
         base_train, base_test = train_test_split(
             full_df,
             test_size=test_size,
@@ -844,299 +1063,136 @@ def main() -> None:
         y_train = _encode_labels(base_train["behavior"], label_to_idx)
         X_test = base_test.drop(columns=["behavior", "timestamp"], errors="ignore")
         y_test = _encode_labels(base_test["behavior"], label_to_idx)
-        for ratio in eval_cfg.oversampling_ratios:
-            X_bal, y_bal = oversample_minority(
-                X_train,
-                y_train,
-                enabled=True,
-                strategy="moderate",
-                ratio=ratio,
-            )
-            model = XGBClassifier(**cv_cfg["xgboost_params"])
-            model.fit(X_bal, y_bal)
-            preds = model.predict(X_test)
-            oversampling_rows.append(
-                {
-                    "ratio": ratio,
-                    "accuracy": accuracy_score(y_test, preds),
-                    "f1_macro": f1_score(y_test, preds, average="macro", zero_division=0),
-                }
-            )
-        pd.DataFrame(oversampling_rows).to_csv(
-            os.path.join(eval_dir, "metrics", "oversampling_sensitivity.csv"),
-            index=False,
+        for lr in eval_cfg.hyperparam_learning_rates:
+            for depth in eval_cfg.hyperparam_max_depths:
+                params = dict(cv_cfg["xgboost_params"])
+                params["learning_rate"] = lr
+                params["max_depth"] = depth
+                model = XGBClassifier(**params)
+                model.fit(X_train, y_train)
+                preds = model.predict(X_test)
+                hp_rows.append(
+                    {
+                        "learning_rate": lr,
+                        "max_depth": depth,
+                        "f1_macro": f1_score(
+                            y_test, preds, average="macro", zero_division=0
+                        ),
+                    }
+                )
+        hp_df = pd.DataFrame(hp_rows)
+        hp_df.to_csv(
+            os.path.join(eval_dir, "metrics", "hyperparam_sensitivity.csv"), index=False
         )
-
-    log("Generating calibration curves.")
-    fig, ax = plt.subplots(figsize=(8, 6))
-    for idx, cls in enumerate(classes):
-        y_bin = (all_true_arr == idx).astype(int)
-        frac_pos, mean_pred = calibration_curve(
-            y_bin,
-            all_prob_arr[:, idx],
-            n_bins=eval_cfg.calibration_bins,
-        )
-        ax.plot(mean_pred, frac_pos, marker="o", label=cls)
-    ax.plot([0, 1], [0, 1], "k--")
-    ax.set_xlabel("Mean Predicted Probability")
-    ax.set_ylabel("Fraction of Positives")
-    ax.set_title("Calibration Curves")
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(os.path.join(eval_dir, "plots", "calibration_curves.png"))
-    plt.close(fig)
-
-    log("Computing cost-sensitive error metrics.")
-    cost_cfg = cfg.get("cost_matrix")
-    if cost_cfg:
-        cost_matrix = pd.DataFrame(cost_cfg, index=classes, columns=classes)
-    else:
-        cost_matrix = pd.DataFrame(
-            np.ones((len(classes), len(classes))) - np.eye(len(classes)),
-            index=classes,
-            columns=classes,
-        )
-    avg_cost = _cost_sensitive_metrics(all_true_arr, all_pred_arr, classes, cost_matrix)
-    pd.DataFrame(
-        [{"average_cost": avg_cost}]
-    ).to_csv(os.path.join(eval_dir, "metrics", "cost_sensitive_metrics.csv"), index=False)
-
-    log("Generating transition matrices.")
-    transition_true = pd.DataFrame(0, index=classes, columns=classes)
-    transition_pred = pd.DataFrame(0, index=classes, columns=classes)
-    for df in all_test_records:
-        df_sorted = df.sort_values("timestamp")
-        true_seq = df_sorted["behavior"].to_numpy()
-        pred_seq = np.array([classes[i] for i in df_sorted["predicted"].to_numpy()])
-        for i in range(len(true_seq) - eval_cfg.transition_window):
-            from_true = true_seq[i]
-            to_true = true_seq[i + eval_cfg.transition_window]
-            transition_true.loc[from_true, to_true] += 1
-            from_pred = pred_seq[i]
-            to_pred = pred_seq[i + eval_cfg.transition_window]
-            transition_pred.loc[from_pred, to_pred] += 1
-    transition_true.to_csv(
-        os.path.join(eval_dir, "metrics", "transition_matrix_true.csv")
-    )
-    transition_pred.to_csv(
-        os.path.join(eval_dir, "metrics", "transition_matrix_pred.csv")
-    )
-    _plot_transition_matrix(
-        transition_true,
-        os.path.join(eval_dir, "plots", "transition_true.png"),
-        "Observed Behavior Transitions",
-    )
-    _plot_transition_matrix(
-        transition_pred,
-        os.path.join(eval_dir, "plots", "transition_pred.png"),
-        "Predicted Behavior Transitions",
-    )
-
-    log("Running temporal stability analysis.")
-    combined = pd.concat(all_test_records).sort_values("timestamp")
-    temporal_rows = []
-    for window_df in _temporal_windows(combined, eval_cfg.temporal_window_days):
-        if len(window_df) < eval_cfg.temporal_min_samples:
-            continue
-        y_true_window = _encode_labels(window_df["behavior"], label_to_idx)
-        y_pred_window = window_df["predicted"].to_numpy()
-        temporal_rows.append(
-            {
-                "window_start": window_df["timestamp"].min(),
-                "window_end": window_df["timestamp"].max(),
-                "accuracy": accuracy_score(y_true_window, y_pred_window),
-            }
-        )
-    temporal_df = pd.DataFrame(temporal_rows)
-    temporal_df.to_csv(
-        os.path.join(eval_dir, "metrics", "temporal_stability.csv"), index=False
-    )
-    if not temporal_df.empty:
-        fig, ax = plt.subplots(figsize=(8, 4))
-        ax.plot(temporal_df["window_start"], temporal_df["accuracy"], marker="o")
-        ax.set_xlabel("Window Start")
-        ax.set_ylabel("Accuracy")
-        ax.set_title("Temporal Stability")
-        fig.autofmt_xdate()
+        pivot = hp_df.pivot(index="max_depth", columns="learning_rate", values="f1_macro")
+        fig, ax = plt.subplots(figsize=(6, 4))
+        im = ax.imshow(pivot.values, cmap="viridis")
+        ax.set_xticks(range(len(pivot.columns)))
+        ax.set_xticklabels(pivot.columns)
+        ax.set_yticks(range(len(pivot.index)))
+        ax.set_yticklabels(pivot.index)
+        for i in range(pivot.shape[0]):
+            for j in range(pivot.shape[1]):
+                ax.text(
+                    j,
+                    i,
+                    f"{pivot.iloc[i, j]:.2f}",
+                    ha="center",
+                    va="center",
+                    color="white",
+                )
+        fig.colorbar(im, ax=ax)
+        ax.set_xlabel("Learning Rate")
+        ax.set_ylabel("Max Depth")
+        ax.set_title("Hyperparameter Sensitivity (F1 Macro)")
         fig.tight_layout()
-        fig.savefig(os.path.join(eval_dir, "plots", "temporal_stability.png"))
+        fig.savefig(os.path.join(eval_dir, "plots", "hyperparam_sensitivity.png"))
         plt.close(fig)
 
-    log("Benchmarking against baselines.")
-    baseline_rows = []
-    for fold_idx in range(1, num_folds + 1):
-        train_df, test_df = train_test_split(
-            full_df,
-            test_size=test_size,
-            random_state=random_seed + fold_idx,
-            stratify=stratify,
-        )
-        X_train = train_df.drop(columns=["behavior", "timestamp"], errors="ignore")
-        y_train = _encode_labels(train_df["behavior"], label_to_idx)
-        X_test = test_df.drop(columns=["behavior", "timestamp"], errors="ignore")
-        y_test = _encode_labels(test_df["behavior"], label_to_idx)
-
-        baselines = {
-            "dummy": DummyClassifier(strategy="most_frequent"),
-            "log_reg": LogisticRegression(max_iter=1000, n_jobs=-1),
-            "random_forest": RandomForestClassifier(n_estimators=200, n_jobs=-1),
-        }
-        for name, model in baselines.items():
-            model.fit(X_train, y_train)
-            preds = model.predict(X_test)
-            baseline_rows.append(
+    with _timed_step(log, "confidence threshold recommendations", step_durations):
+        threshold_rows = []
+        for idx, cls in enumerate(classes):
+            fpr, tpr, thresholds = roc_curve(
+                (all_true_arr == idx).astype(int), all_prob_arr[:, idx]
+            )
+            j_scores = tpr - fpr
+            best_idx = int(np.argmax(j_scores))
+            threshold_rows.append(
                 {
-                    "fold": fold_idx,
-                    "model": name,
-                    "accuracy": accuracy_score(y_test, preds),
-                    "f1_macro": f1_score(y_test, preds, average="macro", zero_division=0),
+                    "class": cls,
+                    "best_threshold": thresholds[best_idx],
+                    "youden_j": j_scores[best_idx],
                 }
             )
-    baseline_df = pd.DataFrame(baseline_rows)
-    baseline_df.to_csv(
-        os.path.join(eval_dir, "metrics", "baseline_benchmark.csv"), index=False
-    )
-
-    xgb_metrics = metrics_df.set_index("fold")["f1_macro"]
-    sig_rows = []
-    for model_name in baseline_df["model"].unique():
-        model_scores = baseline_df[baseline_df["model"] == model_name].set_index("fold")[
-            "f1_macro"
-        ]
-        common = xgb_metrics.index.intersection(model_scores.index)
-        if len(common) < 2:
-            continue
-        stat, pval = ttest_rel(xgb_metrics.loc[common], model_scores.loc[common])
-        sig_rows.append({"baseline": model_name, "t_stat": stat, "p_value": pval})
-    if sig_rows:
-        pd.DataFrame(sig_rows).to_csv(
-            os.path.join(eval_dir, "metrics", "baseline_significance.csv"), index=False
+        pd.DataFrame(threshold_rows).to_csv(
+            os.path.join(eval_dir, "metrics", "roc_thresholds.csv"), index=False
         )
 
-    log("Hyperparameter sensitivity analysis.")
-    hp_rows = []
-    base_train, base_test = train_test_split(
-        full_df,
-        test_size=test_size,
-        random_state=random_seed + 1,
-        stratify=stratify,
-    )
-    X_train = base_train.drop(columns=["behavior", "timestamp"], errors="ignore")
-    y_train = _encode_labels(base_train["behavior"], label_to_idx)
-    X_test = base_test.drop(columns=["behavior", "timestamp"], errors="ignore")
-    y_test = _encode_labels(base_test["behavior"], label_to_idx)
-    for lr in eval_cfg.hyperparam_learning_rates:
-        for depth in eval_cfg.hyperparam_max_depths:
-            params = dict(cv_cfg["xgboost_params"])
-            params["learning_rate"] = lr
-            params["max_depth"] = depth
-            model = XGBClassifier(**params)
-            model.fit(X_train, y_train)
-            preds = model.predict(X_test)
-            hp_rows.append(
-                {
-                    "learning_rate": lr,
-                    "max_depth": depth,
-                    "f1_macro": f1_score(y_test, preds, average="macro", zero_division=0),
-                }
+        _plot_decision_curve(
+            all_true_arr,
+            all_prob_arr,
+            classes,
+            os.path.join(eval_dir, "plots", "decision_curve.png"),
+        )
+
+    with _timed_step(
+        log,
+        "SHAP and partial dependence plots (if available)",
+        step_durations,
+    ):
+        if importlib.util.find_spec("shap") is not None:
+            import shap  # type: ignore
+
+            sample_idx = np.random.default_rng(42).choice(
+                len(full_df),
+                size=min(eval_cfg.shap_sample_size, len(full_df)),
+                replace=False,
             )
-    hp_df = pd.DataFrame(hp_rows)
-    hp_df.to_csv(
-        os.path.join(eval_dir, "metrics", "hyperparam_sensitivity.csv"), index=False
-    )
-    pivot = hp_df.pivot(index="max_depth", columns="learning_rate", values="f1_macro")
-    fig, ax = plt.subplots(figsize=(6, 4))
-    im = ax.imshow(pivot.values, cmap="viridis")
-    ax.set_xticks(range(len(pivot.columns)))
-    ax.set_xticklabels(pivot.columns)
-    ax.set_yticks(range(len(pivot.index)))
-    ax.set_yticklabels(pivot.index)
-    for i in range(pivot.shape[0]):
-        for j in range(pivot.shape[1]):
-            ax.text(j, i, f"{pivot.iloc[i, j]:.2f}", ha="center", va="center", color="white")
-    fig.colorbar(im, ax=ax)
-    ax.set_xlabel("Learning Rate")
-    ax.set_ylabel("Max Depth")
-    ax.set_title("Hyperparameter Sensitivity (F1 Macro)")
-    fig.tight_layout()
-    fig.savefig(os.path.join(eval_dir, "plots", "hyperparam_sensitivity.png"))
-    plt.close(fig)
+            shap_df = full_df.iloc[sample_idx]
+            X_shap = shap_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+            y_shap = _encode_labels(shap_df["behavior"], label_to_idx)
+            model = XGBClassifier(**cv_cfg["xgboost_params"])
+            model.fit(X_shap, y_shap)
+            explainer = shap.TreeExplainer(model)
+            shap_values = explainer.shap_values(X_shap)
+            shap.summary_plot(
+                shap_values,
+                X_shap,
+                show=False,
+            )
+            plt.tight_layout()
+            plt.savefig(os.path.join(eval_dir, "plots", "shap_summary.png"))
+            plt.close()
+        else:
+            log("SHAP not installed; skipping SHAP plots.")
 
-    log("Generating confidence threshold recommendations.")
-    threshold_rows = []
-    for idx, cls in enumerate(classes):
-        fpr, tpr, thresholds = roc_curve(
-            (all_true_arr == idx).astype(int), all_prob_arr[:, idx]
-        )
-        j_scores = tpr - fpr
-        best_idx = int(np.argmax(j_scores))
-        threshold_rows.append(
-            {
-                "class": cls,
-                "best_threshold": thresholds[best_idx],
-                "youden_j": j_scores[best_idx],
-            }
-        )
-    pd.DataFrame(threshold_rows).to_csv(
-        os.path.join(eval_dir, "metrics", "roc_thresholds.csv"), index=False
-    )
-
-    _plot_decision_curve(
-        all_true_arr,
-        all_prob_arr,
-        classes,
-        os.path.join(eval_dir, "plots", "decision_curve.png"),
-    )
-
-    log("Generating SHAP and partial dependence plots (if available).")
-    if importlib.util.find_spec("shap") is not None:
-        import shap  # type: ignore
-
-        sample_idx = np.random.default_rng(42).choice(
-            len(full_df),
-            size=min(eval_cfg.shap_sample_size, len(full_df)),
-            replace=False,
-        )
-        shap_df = full_df.iloc[sample_idx]
-        X_shap = shap_df.drop(columns=["behavior", "timestamp"], errors="ignore")
-        y_shap = _encode_labels(shap_df["behavior"], label_to_idx)
         model = XGBClassifier(**cv_cfg["xgboost_params"])
-        model.fit(X_shap, y_shap)
-        explainer = shap.TreeExplainer(model)
-        shap_values = explainer.shap_values(X_shap)
-        shap.summary_plot(
-            shap_values,
-            X_shap,
-            show=False,
-        )
-        plt.tight_layout()
-        plt.savefig(os.path.join(eval_dir, "plots", "shap_summary.png"))
-        plt.close()
-    else:
-        log("SHAP not installed; skipping SHAP plots.")
-
-    model = XGBClassifier(**cv_cfg["xgboost_params"])
-    model.fit(X_lc, _encode_labels(y_lc, label_to_idx))
-    perm_path = os.path.join(eval_dir, "metrics", "fold_01_permutation.csv")
-    if os.path.exists(perm_path):
-        top_features = (
-            pd.read_csv(perm_path)
-            .sort_values("importance_mean", ascending=False)
-            .head(3)["feature"]
-            .tolist()
-        )
-        if top_features:
-            fig, ax = plt.subplots(figsize=(8, 6))
-            PartialDependenceDisplay.from_estimator(
-                model,
-                X_lc,
-                features=top_features,
-                kind="both",
-                ax=ax,
+        model.fit(X_lc, _encode_labels(y_lc, label_to_idx))
+        perm_path = os.path.join(eval_dir, "metrics", "fold_01_permutation.csv")
+        if os.path.exists(perm_path):
+            top_features = (
+                pd.read_csv(perm_path)
+                .sort_values("importance_mean", ascending=False)
+                .head(3)["feature"]
+                .tolist()
             )
-            fig.tight_layout()
-            fig.savefig(os.path.join(eval_dir, "plots", "partial_dependence.png"))
-            plt.close(fig)
+            if top_features:
+                fig, ax = plt.subplots(figsize=(8, 6))
+                PartialDependenceDisplay.from_estimator(
+                    model,
+                    X_lc,
+                    features=top_features,
+                    kind="both",
+                    ax=ax,
+                )
+                fig.tight_layout()
+                fig.savefig(os.path.join(eval_dir, "plots", "partial_dependence.png"))
+                plt.close(fig)
+
+    if step_durations:
+        log("Step duration summary (slowest first):")
+        for name, duration in sorted(step_durations, key=lambda item: item[1], reverse=True):
+            log(f"- {name}: {_format_duration(duration)}")
 
     log("Evaluation complete. Outputs saved to cv_evaluation.")
 
