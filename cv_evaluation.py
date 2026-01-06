@@ -7,7 +7,7 @@ import importlib.util
 import logging
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Iterable
 
@@ -59,6 +59,8 @@ class EvalConfig:
     shap_sample_size: int = 1000
     hyperparam_learning_rates: tuple[float, ...] = (0.05, 0.1, 0.2)
     hyperparam_max_depths: tuple[int, ...] = (4, 6, 8)
+    compare_random_forest: bool = False
+    random_forest_params: dict = field(default_factory=dict)
 
 
 def setup_logger(log_path: str) -> logging.Logger:
@@ -93,6 +95,8 @@ def _load_eval_config(cfg: dict) -> EvalConfig:
         shap_sample_size=eval_cfg.get("shap_sample_size", 1000),
         hyperparam_learning_rates=tuple(eval_cfg.get("hyperparam_learning_rates", (0.05, 0.1, 0.2))),
         hyperparam_max_depths=tuple(eval_cfg.get("hyperparam_max_depths", (4, 6, 8))),
+        compare_random_forest=eval_cfg.get("compare_random_forest", False),
+        random_forest_params=eval_cfg.get("random_forest_params", {}),
     )
 
 
@@ -365,6 +369,7 @@ def main() -> None:
 
     stratify = full_df["behavior"]
     fold_metrics = []
+    rf_fold_metrics = []
     class_rows = []
     confusion_sum = None
     all_test_records = []
@@ -392,11 +397,13 @@ def main() -> None:
 
         model = XGBClassifier()
         model.load_model(model_path)
-        classes = np.load(classes_path).tolist()
+        classes = np.load(classes_path, allow_pickle=True).tolist()
         label_to_idx = {cls: idx for idx, cls in enumerate(classes)}
         feature_names = np.load(feature_path).tolist()
         all_classes = classes
 
+        X_train = train_df.drop(columns=["behavior", "timestamp"], errors="ignore")
+        X_train = X_train.reindex(columns=feature_names, fill_value=0)
         X_test = test_df.drop(columns=["behavior", "timestamp"], errors="ignore")
         X_test = X_test.reindex(columns=feature_names, fill_value=0)
         y_test = test_df["behavior"].to_numpy()
@@ -478,6 +485,27 @@ def main() -> None:
             index=False,
         )
 
+        if eval_cfg.compare_random_forest:
+            rf_params = dict(eval_cfg.random_forest_params)
+            rf_model = RandomForestClassifier(**rf_params)
+            y_train = _encode_labels(train_df["behavior"], label_to_idx)
+            rf_model.fit(X_train, y_train)
+            rf_pred = rf_model.predict(X_test)
+            rf_fold_metrics.append(
+                {
+                    "fold": fold_idx,
+                    "accuracy": accuracy_score(y_true, rf_pred),
+                    "f1_macro": f1_score(y_true, rf_pred, average="macro", zero_division=0),
+                    "precision_macro": precision_score(
+                        y_true, rf_pred, average="macro", zero_division=0
+                    ),
+                    "recall_macro": recall_score(
+                        y_true, rf_pred, average="macro", zero_division=0
+                    ),
+                    "mcc": matthews_corrcoef(y_true, rf_pred),
+                }
+            )
+
     if not fold_metrics or all_classes is None:
         log("No folds were processed. Exiting.")
         return
@@ -486,6 +514,40 @@ def main() -> None:
     label_to_idx = {cls: idx for idx, cls in enumerate(classes)}
     metrics_df = pd.DataFrame(fold_metrics)
     metrics_df.to_csv(os.path.join(eval_dir, "metrics", "fold_metrics.csv"), index=False)
+
+    if rf_fold_metrics:
+        rf_metrics_df = pd.DataFrame(rf_fold_metrics)
+        rf_metrics_df.to_csv(
+            os.path.join(eval_dir, "metrics", "random_forest_fold_metrics.csv"), index=False
+        )
+        compare_df = metrics_df.merge(
+            rf_metrics_df,
+            on="fold",
+            suffixes=("_xgb", "_rf"),
+        )
+        sig_rows = []
+        for metric in ["accuracy", "f1_macro", "mcc"]:
+            xgb_vals = compare_df[f"{metric}_xgb"].to_numpy()
+            rf_vals = compare_df[f"{metric}_rf"].to_numpy()
+            if len(xgb_vals) < 2:
+                continue
+            stat, pval = ttest_rel(xgb_vals, rf_vals)
+            sig_rows.append(
+                {
+                    "metric": metric,
+                    "t_stat": stat,
+                    "p_value": pval,
+                    "mean_diff_xgb_minus_rf": np.mean(xgb_vals - rf_vals),
+                    "n_folds": len(xgb_vals),
+                }
+            )
+        if sig_rows:
+            pd.DataFrame(sig_rows).to_csv(
+                os.path.join(eval_dir, "metrics", "model_significance.csv"),
+                index=False,
+            )
+        else:
+            log("Not enough folds for XGBoost vs RandomForest significance tests.")
 
     class_df = pd.DataFrame(class_rows)
     class_summary = (
