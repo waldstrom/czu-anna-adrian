@@ -20,8 +20,10 @@ import yaml
 import matplotlib.pyplot as plt
 from scipy.stats import ttest_rel
 from sklearn.calibration import calibration_curve
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
 from sklearn.inspection import PartialDependenceDisplay
 from sklearn.linear_model import LogisticRegression
@@ -36,6 +38,9 @@ from sklearn.metrics import (
     roc_curve,
 )
 from sklearn.model_selection import learning_curve, train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import LabelEncoder
+from sklearn.utils.validation import check_is_fitted
 from statsmodels.stats.contingency_tables import mcnemar
 from xgboost import XGBClassifier
 
@@ -442,6 +447,46 @@ def _temporal_windows(df: pd.DataFrame, window_days: int) -> Iterable[pd.DataFra
 
 def _encode_labels(labels: Iterable[str], label_to_idx: dict[str, int]) -> np.ndarray:
     return np.array([label_to_idx[label] for label in labels])
+
+
+class LabelEncodedXGBClassifier(BaseEstimator, ClassifierMixin):
+    def __init__(self, xgb_params: dict) -> None:
+        self.xgb_params = xgb_params
+
+    def fit(self, X: pd.DataFrame, y: Iterable[str]) -> "LabelEncodedXGBClassifier":
+        self.label_encoder_ = LabelEncoder()
+        y_encoded = self.label_encoder_.fit_transform(y)
+        params = dict(self.xgb_params)
+        if "num_class" in params:
+            params["num_class"] = len(self.label_encoder_.classes_)
+        self.model_ = XGBClassifier(**params)
+        self.model_.fit(X, y_encoded)
+        self.classes_ = self.label_encoder_.classes_
+        return self
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        check_is_fitted(self, "model_")
+        preds = self.model_.predict(X)
+        return self.label_encoder_.inverse_transform(preds.astype(int))
+
+    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        check_is_fitted(self, "model_")
+        return self.model_.predict_proba(X)
+
+
+def _fit_xgb_with_label_encoder(
+    X: pd.DataFrame,
+    y: Iterable[str],
+    xgb_params: dict,
+) -> XGBClassifier:
+    label_encoder = LabelEncoder()
+    y_encoded = label_encoder.fit_transform(y)
+    params = dict(xgb_params)
+    if "num_class" in params:
+        params["num_class"] = len(label_encoder.classes_)
+    model = XGBClassifier(**params)
+    model.fit(X, y_encoded)
+    return model
 
 
 def _format_duration(seconds: float) -> str:
@@ -980,11 +1025,11 @@ def main() -> None:
             )
         X_lc = lc_df.drop(columns=["behavior", "timestamp"], errors="ignore")
         y_lc = lc_df["behavior"].to_numpy()
-        model = XGBClassifier(**cv_cfg["xgboost_params"])
+        model = LabelEncodedXGBClassifier(cv_cfg["xgboost_params"])
         train_sizes, train_scores, test_scores = learning_curve(
             model,
             X_lc,
-            _encode_labels(y_lc, label_to_idx),
+            y_lc,
             train_sizes=eval_cfg.learning_curve_train_sizes,
             cv=eval_cfg.learning_curve_cv,
             scoring=eval_cfg.learning_curve_scoring,
@@ -1163,9 +1208,18 @@ def main() -> None:
             y_test = _encode_labels(test_df["behavior"], label_to_idx)
 
             baselines = {
-                "dummy": DummyClassifier(strategy="most_frequent"),
-                "log_reg": LogisticRegression(max_iter=1000, n_jobs=-1),
-                "random_forest": RandomForestClassifier(n_estimators=200, n_jobs=-1),
+                "dummy": make_pipeline(
+                    SimpleImputer(strategy="median"),
+                    DummyClassifier(strategy="most_frequent"),
+                ),
+                "log_reg": make_pipeline(
+                    SimpleImputer(strategy="median"),
+                    LogisticRegression(max_iter=1000),
+                ),
+                "random_forest": make_pipeline(
+                    SimpleImputer(strategy="median"),
+                    RandomForestClassifier(n_estimators=200, n_jobs=-1),
+                ),
             }
             for name, model in baselines.items():
                 model.fit(X_train, y_train)
@@ -1299,9 +1353,11 @@ def main() -> None:
             )
             shap_df = full_df.iloc[sample_idx]
             X_shap = shap_df.drop(columns=["behavior", "timestamp"], errors="ignore")
-            y_shap = _encode_labels(shap_df["behavior"], label_to_idx)
-            model = XGBClassifier(**cv_cfg["xgboost_params"])
-            model.fit(X_shap, y_shap)
+            model = _fit_xgb_with_label_encoder(
+                X_shap,
+                shap_df["behavior"],
+                cv_cfg["xgboost_params"],
+            )
             explainer = shap.TreeExplainer(model)
             shap_values = explainer.shap_values(X_shap)
             shap.summary_plot(
@@ -1315,8 +1371,11 @@ def main() -> None:
         else:
             log("SHAP not installed; skipping SHAP plots.")
 
-        model = XGBClassifier(**cv_cfg["xgboost_params"])
-        model.fit(X_lc, _encode_labels(y_lc, label_to_idx))
+        model = _fit_xgb_with_label_encoder(
+            X_lc,
+            y_lc,
+            cv_cfg["xgboost_params"],
+        )
         perm_path = os.path.join(eval_dir, "metrics", "fold_01_permutation.csv")
         if os.path.exists(perm_path):
             top_features = (
