@@ -46,6 +46,7 @@ class EvalConfig:
     n_permutation_repeats: int = 30
     permutation_scoring: str = "f1_macro"
     permutation_top_n: int = 12
+    permutation_max_samples: int | None = 5000
     bayes_bootstrap_samples: int = 2000
     overlap_min_samples: int = 30
     learning_curve_train_sizes: tuple[float, ...] = (0.1, 0.3, 0.5, 0.7, 1.0)
@@ -82,6 +83,7 @@ def _load_eval_config(cfg: dict) -> EvalConfig:
         n_permutation_repeats=eval_cfg.get("n_permutation_repeats", 30),
         permutation_scoring=eval_cfg.get("permutation_scoring", "f1_macro"),
         permutation_top_n=eval_cfg.get("permutation_top_n", 12),
+        permutation_max_samples=eval_cfg.get("permutation_max_samples", 5000),
         bayes_bootstrap_samples=eval_cfg.get("bayes_bootstrap_samples", 2000),
         overlap_min_samples=eval_cfg.get("overlap_min_samples", 30),
         learning_curve_train_sizes=tuple(eval_cfg.get("learning_curve_train_sizes", (0.1, 0.3, 0.5, 0.7, 1.0))),
@@ -104,6 +106,41 @@ def _load_eval_config(cfg: dict) -> EvalConfig:
 
 def _ensure_dir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
+
+
+def _sample_permutation_data(
+    X: pd.DataFrame,
+    y: np.ndarray,
+    max_samples: int | None,
+    log,
+) -> tuple[pd.DataFrame, np.ndarray]:
+    if max_samples is None or len(X) <= max_samples:
+        return X, y
+
+    sample_size = min(max_samples, len(X))
+    y = np.asarray(y)
+
+    try:
+        X_sample, _, y_sample, _ = train_test_split(
+            X,
+            y,
+            train_size=sample_size,
+            stratify=y,
+            random_state=42,
+        )
+        log(
+            "Permutation importance sampling: "
+            f"using {sample_size} stratified rows out of {len(X)}."
+        )
+        return X_sample, y_sample
+    except ValueError as exc:
+        log(
+            "Permutation importance sampling: "
+            f"stratified sampling failed ({exc}); using random subset."
+        )
+        rng = np.random.default_rng(42)
+        indices = rng.choice(len(X), size=sample_size, replace=False)
+        return X.iloc[indices], y[indices]
 
 
 def _bayesian_bootstrap_metric(
@@ -589,10 +626,16 @@ def main() -> None:
                     f"fold {fold_idx:02d} permutation importance",
                     step_durations,
                 ):
-                    perm = permutation_importance(
-                        model,
+                    X_perm, y_perm = _sample_permutation_data(
                         X_test,
                         y_true,
+                        eval_cfg.permutation_max_samples,
+                        log,
+                    )
+                    perm = permutation_importance(
+                        model,
+                        X_perm,
+                        y_perm,
                         n_repeats=eval_cfg.n_permutation_repeats,
                         random_state=42,
                         scoring=eval_cfg.permutation_scoring,
@@ -620,20 +663,34 @@ def main() -> None:
                         y_train = _encode_labels(train_df["behavior"], label_to_idx)
                         rf_model.fit(X_train, y_train)
                         rf_pred = rf_model.predict(X_test)
+                        rf_acc = accuracy_score(y_true, rf_pred)
+                        rf_f1_macro = f1_score(
+                            y_true, rf_pred, average="macro", zero_division=0
+                        )
+                        rf_precision_macro = precision_score(
+                            y_true, rf_pred, average="macro", zero_division=0
+                        )
+                        rf_recall_macro = recall_score(
+                            y_true, rf_pred, average="macro", zero_division=0
+                        )
+                        rf_mcc = matthews_corrcoef(y_true, rf_pred)
+                        log(
+                            "RF vs XGB fold "
+                            f"{fold_idx:02d}: "
+                            f"acc Δ{rf_acc - acc:+.3f}, "
+                            f"f1_macro Δ{rf_f1_macro - f1_macro:+.3f}, "
+                            f"precision_macro Δ{rf_precision_macro - precision_macro:+.3f}, "
+                            f"recall_macro Δ{rf_recall_macro - recall_macro:+.3f}, "
+                            f"mcc Δ{rf_mcc - mcc:+.3f}"
+                        )
                         rf_fold_metrics.append(
                             {
                                 "fold": fold_idx,
-                                "accuracy": accuracy_score(y_true, rf_pred),
-                                "f1_macro": f1_score(
-                                    y_true, rf_pred, average="macro", zero_division=0
-                                ),
-                                "precision_macro": precision_score(
-                                    y_true, rf_pred, average="macro", zero_division=0
-                                ),
-                                "recall_macro": recall_score(
-                                    y_true, rf_pred, average="macro", zero_division=0
-                                ),
-                                "mcc": matthews_corrcoef(y_true, rf_pred),
+                                "accuracy": rf_acc,
+                                "f1_macro": rf_f1_macro,
+                                "precision_macro": rf_precision_macro,
+                                "recall_macro": rf_recall_macro,
+                                "mcc": rf_mcc,
                             }
                         )
 
