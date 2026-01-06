@@ -7,6 +7,7 @@ import importlib.util
 import logging
 import os
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Iterable
@@ -329,6 +330,108 @@ def _encode_labels(labels: Iterable[str], label_to_idx: dict[str, int]) -> np.nd
     return np.array([label_to_idx[label] for label in labels])
 
 
+def _format_duration(seconds: float) -> str:
+    if seconds < 0 or np.isnan(seconds):
+        return "unknown"
+    return str(timedelta(seconds=int(seconds)))
+
+
+def _count_csv_rows(
+    path: str,
+    log,
+    total_bytes: int | None,
+    log_step_fraction: float = 0.1,
+) -> int:
+    opener = open
+    log_progress = total_bytes is not None
+    if path.endswith(".gz"):
+        import gzip
+
+        opener = gzip.open
+        log_progress = False
+
+    rows = 0
+    bytes_read = 0
+    next_log_fraction = log_step_fraction
+    with opener(path, "rb") as handle:
+        while True:
+            chunk = handle.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            rows += chunk.count(b"\n")
+            bytes_read += len(chunk)
+            if log_progress and total_bytes > 0:
+                fraction = bytes_read / total_bytes
+                if fraction >= next_log_fraction:
+                    log(f"Row count progress: {fraction:.0%}")
+                    next_log_fraction += log_step_fraction
+    if rows > 0:
+        rows -= 1
+    return max(rows, 0)
+
+
+def _load_features_dataset(
+    features_path: str,
+    log,
+    chunksize: int = 200_000,
+) -> pd.DataFrame:
+    total_bytes = None
+    if not features_path.endswith(".gz"):
+        try:
+            total_bytes = os.path.getsize(features_path)
+        except OSError:
+            total_bytes = None
+
+    total_rows = None
+    log("Estimating row count for ETA...")
+    count_start = time.monotonic()
+    try:
+        total_rows = _count_csv_rows(features_path, log, total_bytes)
+        count_elapsed = time.monotonic() - count_start
+        if total_rows:
+            log(f"Row count estimate: {total_rows:,} rows in {_format_duration(count_elapsed)}.")
+        else:
+            log(f"Row count estimate complete in {_format_duration(count_elapsed)}.")
+    except OSError as exc:
+        log(f"Row count skipped due to read error: {exc}.")
+        total_rows = None
+
+    load_start = time.monotonic()
+    if total_rows:
+        log(f"Loading dataset (estimated {total_rows:,} rows)...")
+    else:
+        log("Loading dataset...")
+
+    reader = pd.read_csv(features_path, parse_dates=["timestamp"], chunksize=chunksize)
+    frames = []
+    loaded_rows = 0
+    next_log_fraction = 0.1
+    for chunk in reader:
+        frames.append(chunk)
+        loaded_rows += len(chunk)
+        if total_rows and total_rows > 0:
+            fraction = loaded_rows / total_rows
+            if fraction >= next_log_fraction:
+                elapsed = time.monotonic() - load_start
+                rate = loaded_rows / elapsed if elapsed > 0 else 0
+                remaining = max(total_rows - loaded_rows, 0)
+                eta_seconds = remaining / rate if rate > 0 else float("nan")
+                log(
+                    "Loaded "
+                    f"{loaded_rows:,}/{total_rows:,} rows ({fraction:.0%}) - "
+                    f"elapsed {_format_duration(elapsed)}, "
+                    f"ETA {_format_duration(eta_seconds)}."
+                )
+                next_log_fraction += 0.1
+
+    full_df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    load_elapsed = time.monotonic() - load_start
+    log(
+        f"Finished loading dataset: {len(full_df):,} rows in {_format_duration(load_elapsed)}."
+    )
+    return full_df
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Advanced CV evaluation")
     parser.add_argument("--run-dir", required=True, help="Path to cv_run_* directory")
@@ -357,8 +460,7 @@ def main() -> None:
     _ensure_dir(os.path.join(eval_dir, "metrics"))
     log = setup_logger(os.path.join(eval_dir, "evaluation_log.txt")).info
 
-    log("Loading dataset for evaluation.")
-    full_df = pd.read_csv(features_path, parse_dates=["timestamp"])
+    full_df = _load_features_dataset(features_path, log)
     if drop_other:
         full_df = full_df.copy()
         full_df["behavior"] = full_df["behavior"].replace({"Other": pd.NA})
