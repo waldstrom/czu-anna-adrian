@@ -14,9 +14,13 @@ from datetime import timedelta
 from typing import Iterable
 
 import joblib
+import matplotlib
 import numpy as np
 import pandas as pd
 import yaml
+
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 from scipy.stats import ttest_rel
 from sklearn.calibration import calibration_curve
@@ -39,7 +43,7 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import learning_curve, train_test_split
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import LabelEncoder
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.utils.validation import check_is_fitted
 from statsmodels.stats.contingency_tables import mcnemar
 from xgboost import XGBClassifier
@@ -1214,7 +1218,8 @@ def main() -> None:
                 ),
                 "log_reg": make_pipeline(
                     SimpleImputer(strategy="median"),
-                    LogisticRegression(max_iter=1000),
+                    StandardScaler(),
+                    LogisticRegression(max_iter=2000),
                 ),
                 "random_forest": make_pipeline(
                     SimpleImputer(strategy="median"),
