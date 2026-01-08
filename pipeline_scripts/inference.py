@@ -29,6 +29,10 @@ from sklearn.metrics import (
 from statsmodels.stats.proportion import proportion_confint
 import matplotlib.pyplot as plt
 
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
 from helpers.utils import (
     load_sensor_data,
     smooth_signal,
@@ -41,6 +45,8 @@ from helpers.utils import (
     prepare_ethogram_plot_data,
     BEHAVIOR_TO_IDX,
 )
+
+DEFAULT_CONFIG = os.path.join("configs", "config.yaml")
 
 
 def _replace_short_resting(
@@ -109,7 +115,7 @@ def _validate_sleeping(
         res.loc[seg.index, "predicted_behavior"] = majority
     return res
 
-def main(config_path: str = "config.yaml") -> None:
+def main(config_path: str = DEFAULT_CONFIG) -> None:
     """Run inference to generate an ethogram using a trained model."""
 
     print("🔍 Reading configuration for inference…")
@@ -494,6 +500,6 @@ def main(config_path: str = "config.yaml") -> None:
 
 if __name__ == "__main__":
     freeze_support()
-    config_arg = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
+    config_arg = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CONFIG
     main(config_arg)
     print("🐗 Processing complete! 🦌")

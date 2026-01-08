@@ -18,6 +18,10 @@ from multiprocessing import freeze_support
 import yaml
 import pandas as pd
 
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
 from helpers.utils import (
     load_sensor_data,
     clean_numeric_columns,
@@ -25,11 +29,13 @@ from helpers.utils import (
     extract_one_second_features,
 )
 
+DEFAULT_CONFIG = os.path.join("configs", "cv_config.yaml")
 
-def main(config_path: str = "cv_config.yaml") -> None:
+
+def main(config_path: str = DEFAULT_CONFIG) -> None:
     """Load raw CSV data, extract features and save full feature set."""
 
-    print("🔍 Loading configuration from cv_config.yaml so we know where the data lives…")
+    print(f"🔍 Loading configuration from {config_path} so we know where the data lives…")
     with open(config_path) as f:
         cfg = yaml.safe_load(f)["cv_preprocess"]
 
@@ -81,6 +87,6 @@ def main(config_path: str = "cv_config.yaml") -> None:
 
 if __name__ == "__main__":
     freeze_support()
-    config_arg = sys.argv[1] if len(sys.argv) > 1 else "cv_config.yaml"
+    config_arg = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CONFIG
     main(config_arg)
     print("🐗 Processing complete! 🦌")

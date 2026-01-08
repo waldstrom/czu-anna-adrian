@@ -42,9 +42,14 @@ cd animal-behavior-classification
 pip install -r requirements.txt
 ```
 
-### 3. Configure `config.yaml`
+### 3. (Optional) Run the example notebook
+The notebook `run_example_inference.ipynb` installs dependencies, unpacks the
+example dataset from `example_data/`, and runs inference with the bundled
+example model.
 
-Update paths and parameters in `config.yaml` to match your local environment:
+### 4. Configure `configs/config.yaml`
+
+Update paths and parameters in `configs/config.yaml` to match your local environment:
 ```yaml
 preprocess:
   raw_data_path: "./data/export_training_172.csv"
@@ -127,7 +132,7 @@ tune:
 Applies smoothing and downsampling before splitting the data into stratified train/test CSV files. Verbose statistics describe each step.
 
 ```bash
-python preprocess.py
+python pipeline_scripts/preprocess.py
 ```
 
 This generates:
@@ -139,11 +144,11 @@ This generates:
 ### Step 2: Train Model
 Loads the fully preprocessed data, extracts statistical features, balances classes, and trains an XGBoost classifier.
 Oversampling of minority classes can be toggled or relaxed via the
-`train.oversampling` section in `config.yaml`.
+`train.oversampling` section in `configs/config.yaml`.
 The configuration file used for the run is copied to the experiment folder for reproducibility.
 
 ```bash
-python train.py
+python pipeline_scripts/train.py
 ```
 
 Outputs organized in:
@@ -167,7 +172,7 @@ experiments/experiment_<timestamp>/
     └── feature_importance.png
 ```
 
-After training, **update `weights_path`** in `config.yaml`.
+After training, **update `weights_path`** in `configs/config.yaml`.
 The corresponding `classes.npy` and `feature_names.npy` files in the same
 folder are used automatically during inference.
 
@@ -176,7 +181,7 @@ Run an Optuna search over XGBoost parameters. The study database and dashboard
 are stored in a new experiment folder.
 
 ```bash
-python tune.py
+python tuning/tune.py
 ```
 
 ---
@@ -187,14 +192,14 @@ features across folds and keep metrics organized.
 
 1) **Pre-extract CV features** (single shared dataset):
 ```bash
-python cv_preprocess.py
+python cv_scripts/cv_preprocess.py
 ```
-This reads ``cv_config.yaml`` → ``cv_preprocess`` and writes a consolidated
+This reads ``configs/cv_config.yaml`` → ``cv_preprocess`` and writes a consolidated
 features CSV (``features_output_path``). The features file is reused in every fold.
 
 2) **Train CV folds**:
 ```bash
-python cv_train.py
+python cv_scripts/cv_train.py
 ```
 Key outputs include:
 - ``experiments_cv/cv_run_<timestamp>/`` (config copy + top-level metrics/logs/plots)
@@ -204,7 +209,7 @@ Key outputs include:
 
 3) **Evaluate CV runs** with the advanced diagnostics suite:
 ```bash
-python cv_evaluation.py --run-dir <cv_run_folder>
+python cv_scripts/cv_evaluation.py --run-dir <cv_run_folder>
 ```
 Outputs are written to ``<cv_run_folder>/cv_evaluation/`` with ``metrics/`` and ``plots/``
 subfolders for tables and figures (permutation importance, learning curves, calibration,
@@ -231,7 +236,7 @@ timestamps without materialising every slice in memory, which makes inference
 friendlier for very large CSVs.
 
 ```bash
-python inference.py
+python pipeline_scripts/inference.py
 ```
 
 Results stored at:
@@ -246,20 +251,18 @@ Results stored at:
 
 ```
 project/
+├── configs/                # Configuration files
 ├── data/                   # Raw data files
 ├── processed_data/         # Train/test CSV files
 ├── experiments/            # Logs, models, results
 ├── experiments_cv/         # Cross-validation runs
+├── example_data/           # Example ZIP datasets
+├── example_model/          # Example trained model + outputs
 ├── helpers/                # Utility scripts
-├── config.yaml             # Configuration
-├── cv_config.yaml          # Cross-validation configuration
-├── preprocess.py           # Data preparation
-├── train.py                # Model training
-├── cv_preprocess.py        # CV feature extraction
-├── cv_train.py             # CV training per fold
-├── cv_evaluation.py        # CV evaluation suite
-├── tune.py                 # Hyperparameter search
-├── inference.py            # Ethogram generation
+├── pipeline_scripts/       # Preprocess/train/inference entry points
+├── cv_scripts/             # Cross-validation scripts
+├── tuning/                 # Hyperparameter tuning (Optuna)
+├── run_example_inference.ipynb  # End-to-end example notebook
 ├── requirements.txt        # Dependencies
 └── README.md               # Project documentation
 ```
