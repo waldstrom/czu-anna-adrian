@@ -1,3 +1,10 @@
+# MIT License — Copyright (c) 2026 Adrian F. Meyer
+#
+# Released under the MIT License. Provided "as is", without warranty.
+#
+# Citation requested:
+# Pilská et al. (2026) Machine-Learning Classification of Red Deer Behaviour Using
+# Multisensor Biologging: An XGBoost Approach. (in preparation)
 """Prepare raw data for cross-validated model training.
 
 This mirrors ``preprocess.py`` but outputs a single feature dataset that can be

@@ -1,3 +1,12 @@
+# MIT License — Copyright (c) 2026 Adrian F. Meyer
+#
+# Released under the MIT License. Provided "as is", without warranty.
+#
+# Citation requested:
+# Pilská et al. (2026) Machine-Learning Classification of Red Deer Behaviour Using
+# Multisensor Biologging: An XGBoost Approach. (in preparation)
+"""Shared utility helpers for preprocessing, training, and inference."""
+
 import os
 import io
 from datetime import datetime
@@ -770,4 +779,3 @@ def plot_ethogram_matrix(
         merger.append(io.BytesIO(page))
     merger.write(output_pdf)
     merger.close()
-

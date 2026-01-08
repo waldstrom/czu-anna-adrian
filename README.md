@@ -15,6 +15,20 @@ _A structured machine learning pipeline for animal behavioral classification usi
 
 ---
 
+## 📚 Citation (in preparation, 2026)
+Please cite the following publication when using this repository:
+
+Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach  
+2026 (in preparation)  
+Anna Pilská (1)\*, Miloš Ježek (1), Václav Silovský (1), Mark Holton (3), Rory Wilson (3),
+Luděk Bartoš (1,4), Adrian F. Meyer (2)  
+1 Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic  
+2 Institute Geomatics, University of Applied Sciences and Arts Northwestern Switzerland (FHNW), Muttenz, Switzerland  
+3 Swansea Lab for Animal Movement, Biosciences, College of Science, Swansea University, Swansea, UK  
+4 Department of Ethology, Institute of Animal Science, Prague, Czechia
+
+---
+
 ## 🚀 Quick Start
 
 ### 1. Clone the Repository
@@ -167,17 +181,34 @@ python tune.py
 
 ---
 
-### Step 2c: Cross-Validation Evaluation (CV Mode)
-After running `cv_train.py`, use the advanced evaluator to generate richer metrics
-and visualizations (MCC, McNemar tests, permutation importance distributions,
-learning curves, calibration, decision curves, SHAP summaries, and more).
+### Step 2c: Cross-Validation Workflow (CV Mode)
+The cross-validation pipeline uses three scripts so you can reuse extracted
+features across folds and keep metrics organized.
 
+1) **Pre-extract CV features** (single shared dataset):
+```bash
+python cv_preprocess.py
+```
+This reads ``cv_config.yaml`` → ``cv_preprocess`` and writes a consolidated
+features CSV (``features_output_path``). The features file is reused in every fold.
+
+2) **Train CV folds**:
+```bash
+python cv_train.py
+```
+Key outputs include:
+- ``experiments_cv/cv_run_<timestamp>/`` (config copy + top-level metrics/logs/plots)
+- ``fold_XX/`` directories with ``models/``, ``metrics/``, ``plots/``, ``logs/``, and
+  ``predictions/`` (train/test/combined ethogram CSVs per fold)
+- Threshold analysis for confidence-based inference recommendations
+
+3) **Evaluate CV runs** with the advanced diagnostics suite:
 ```bash
 python cv_evaluation.py --run-dir <cv_run_folder>
 ```
-
-Outputs are written to `<cv_run_folder>/cv_evaluation/` with `metrics/` and `plots/`
-subfolders for tables and figures.
+Outputs are written to ``<cv_run_folder>/cv_evaluation/`` with ``metrics/`` and ``plots/``
+subfolders for tables and figures (permutation importance, learning curves, calibration,
+decision curves, McNemar tests, SHAP summaries, and more).
 
 ---
 
@@ -218,10 +249,15 @@ project/
 ├── data/                   # Raw data files
 ├── processed_data/         # Train/test CSV files
 ├── experiments/            # Logs, models, results
+├── experiments_cv/         # Cross-validation runs
 ├── helpers/                # Utility scripts
 ├── config.yaml             # Configuration
+├── cv_config.yaml          # Cross-validation configuration
 ├── preprocess.py           # Data preparation
 ├── train.py                # Model training
+├── cv_preprocess.py        # CV feature extraction
+├── cv_train.py             # CV training per fold
+├── cv_evaluation.py        # CV evaluation suite
 ├── tune.py                 # Hyperparameter search
 ├── inference.py            # Ethogram generation
 ├── requirements.txt        # Dependencies
@@ -255,3 +291,11 @@ project/
 - **Structure suitable for publication** in behavioral ecology and remote sensing contexts.
 
 ✅ **Ready-to-use pipeline for scientifically rigorous animal behavior classification.**
+
+---
+
+## 🗂️ Version History
+
+- **v1.3 (2026-01-08)** — Centralized MIT licensing and citation metadata (new LICENSE, concise script headers, README citation guidance).
+- **v1.2 (2026-01-06)** — CV evaluation robustness improvements (baseline stability, NaN handling, label-gap fixes).
+- **v1.1 (2026-01-06)** — CV evaluation expansions (RF baseline outputs per fold, permutation importance sampling, RF vs XGB metric deltas).
