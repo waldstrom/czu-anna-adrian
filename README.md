@@ -296,6 +296,39 @@ project/
 
 ## 🗂️ Version History
 
-- **v1.3 (2026-01-08)** — Centralized MIT licensing and citation metadata (new LICENSE, concise script headers, README citation guidance).
-- **v1.2 (2026-01-06)** — CV evaluation robustness improvements (baseline stability, NaN handling, label-gap fixes).
-- **v1.1 (2026-01-06)** — CV evaluation expansions (RF baseline outputs per fold, permutation importance sampling, RF vs XGB metric deltas).
+- **v1.4.0 – January 8, 2026**
+  - Added comprehensive Cross-Validation (CV) reporting with detailed summary tables and advanced statistical analyses.
+  - Included Random Forest baseline model alongside XGBoost for improved benchmarking.
+  - Implemented dataset loading progress logging and timed logging for CV evaluation steps.
+  - Optimized permutation importance calculations, significantly improving evaluation baseline stability.
+  - Enhanced baseline evaluation robustness by resolving NaN input errors in learning curves and logistic regression convergence issues.
+- **v1.3.0 – November 23, 2025**
+  - Improved inference pipeline with advanced export toggles and handling for large file exports.
+  - Adjusted inference output formats to streamline processing.
+  - Added boolean toggles to inference pipeline to enable selective exporting.
+- **v1.2.0 – September 11, 2025**
+  - Added full inference prediction outputs with comprehensive export capabilities.
+  - Enhanced confidence threshold analysis, filtering predictions based on scores.
+  - Improved ethogram compatibility and robustness by fixing inconsistencies in ROC metrics and confusion matrices.
+- **v1.1.0 – August 14, 2025**
+  - Introduced chunked inference for efficient processing and included plausibility checks.
+  - Provided an option to replace or exclude the "Other" behavioral category during model training and inference.
+  - Parallelized ethogram PDF generation and improved data export accuracy by ensuring time-ordered outputs and aggregated behavior durations.
+- **v1.0.0 – September 2025 (Initial Major Release)**
+  - Integrated behavior predictions fully compatible with DDMT software.
+  - Added detailed evaluation metrics (Accuracy, AUC, Cohen's Kappa, MCC) and extensive model diagnostics (ROC, Precision-Recall curves, confusion matrices).
+  - Implemented parallel preprocessing and feature extraction pipelines, significantly accelerating workflow.
+  - Established robust inference processes including ground-truth visualization in ethogram PDFs and optimized XGBoost defaults.
+- **v0.3.0 – August 14, 2025**
+  - Implemented chunked inference processing with built-in plausibility checks.
+  - Added option to selectively exclude "Other" behavior category from predictions.
+  - Parallelized ethogram PDF generation for increased efficiency.
+- **v0.2.0 – August 6, 2025**
+  - Enhanced ethogram visualization and ensured exported CSVs are ordered chronologically.
+  - Aggregated consecutive behavior durations for more accurate ethogram reporting.
+  - Added success and completion messages post script execution.
+- **v0.1.0 – July 16, 2025**
+  - Improved feature extraction performance through parallel preprocessing.
+  - Enhanced PDF generation efficiency using parallel processing methods.
+  - Added ethogram matrix PDF exports with configurable minimum-duration parameters.
+  - Made feature window duration adjustable via configuration files.
