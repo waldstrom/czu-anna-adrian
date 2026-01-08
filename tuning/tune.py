@@ -11,6 +11,7 @@ import os
 import shutil
 import logging
 import subprocess
+import sys
 
 import optuna
 import yaml
@@ -19,6 +20,10 @@ from sklearn.preprocessing import LabelEncoder
 from sklearn.metrics import accuracy_score
 from xgboost import XGBClassifier
 
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
 from helpers.utils import (
     create_experiment_folder,
     oversample_minority,
@@ -26,6 +31,7 @@ from helpers.utils import (
 
 
 COLUMNS = ["Acc_x sm", "Acc_y sm", "Acc_z sm", "Mag_x", "Mag_y", "Mag_z", "VeDBA"]
+DEFAULT_CONFIG = os.path.join("configs", "config.yaml")
 
 
 def setup_logger(path: str) -> logging.Logger:
@@ -39,14 +45,14 @@ def setup_logger(path: str) -> logging.Logger:
     return logger
 
 
-def main() -> None:
-    with open("config.yaml") as f:
+def main(config_path: str = DEFAULT_CONFIG) -> None:
+    with open(config_path) as f:
         all_cfg = yaml.safe_load(f)
     train_cfg = all_cfg["train"]
     tune_cfg = all_cfg.get("tune", {})
 
     exp_dir = create_experiment_folder(train_cfg["experiment_base_dir"])
-    shutil.copy("config.yaml", os.path.join(exp_dir, "config.yaml"))
+    shutil.copy(config_path, os.path.join(exp_dir, "config.yaml"))
 
     logger = setup_logger(os.path.join(exp_dir, "logs", "tune_log.txt"))
     log = logger.info
@@ -172,5 +178,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    config_arg = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CONFIG
+    main(config_arg)
     print("🐗 Processing complete! 🦌")

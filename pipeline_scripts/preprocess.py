@@ -7,8 +7,8 @@
 # Multisensor Biologging: An XGBoost Approach. (in preparation)
 """Prepare raw data for model training and testing with plenty of context.
 
-This script reads the location of the raw CSV file from ``config.yaml``, splits
-the data into a training and a testing portion and saves them to disk.
+This script reads the location of the raw CSV file from ``configs/config.yaml``,
+splits the data into a training and a testing portion and saves them to disk.
 """
 
 import os
@@ -19,6 +19,10 @@ import yaml
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
 from helpers.utils import (
     load_sensor_data,
     clean_numeric_columns,
@@ -26,10 +30,13 @@ from helpers.utils import (
     extract_one_second_features,
 )
 
-def main(config_path: str = "config.yaml") -> None:
+DEFAULT_CONFIG = os.path.join("configs", "config.yaml")
+
+
+def main(config_path: str = DEFAULT_CONFIG) -> None:
     """Load raw CSV data, extract features and split into train/test files."""
 
-    print("🔍 Loading configuration from config.yaml so we know where the data lives…")
+    print(f"🔍 Loading configuration from {config_path} so we know where the data lives…")
     with open(config_path) as f:
         cfg = yaml.safe_load(f)["preprocess"]
 
@@ -107,6 +114,6 @@ def main(config_path: str = "config.yaml") -> None:
 
 if __name__ == "__main__":
     freeze_support()
-    config_arg = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
+    config_arg = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CONFIG
     main(config_arg)
     print("🐗 Processing complete! 🦌")
