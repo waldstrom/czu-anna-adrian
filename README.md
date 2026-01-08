@@ -1,5 +1,5 @@
 
-# Animal Behavior Classification with XGBoost  
+# Red Deer Behavior Classification with XGBoost  
 _A structured machine learning pipeline for animal behavioral classification using accelerometer and magnetometer data._
 
 ---
