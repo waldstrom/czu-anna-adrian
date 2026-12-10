@@ -1,0 +1,898 @@
+"""Scientific backend for the local Validation Studio.
+
+The legacy workflow remains separate. This engine partitions original rows,
+recomputes features for every outer and inner partition, tunes only on inner
+validation, and exports an auditable record of what was actually evaluated.
+"""
+from __future__ import annotations
+
+import csv
+import codecs
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+from importlib import metadata as import_metadata
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import sys
+import time
+from typing import Callable
+import warnings
+
+import joblib
+import numpy as np
+import pandas as pd
+from sklearn.dummy import DummyClassifier
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import f1_score
+from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
+from sklearn.preprocessing import LabelEncoder
+
+from .features import FeatureBatch, extract_features, feature_spec
+from .metrics import evaluate, cluster_bootstrap, paired_comparison, finite
+
+
+class ValidationCancelled(RuntimeError):
+    """Raised at cooperative cancellation checkpoints; partial outputs survive."""
+
+
+class DatasetValidationError(ValueError):
+    def __init__(self, message, audit=None):
+        super().__init__(message)
+        self.audit = audit
+
+
+def default_config() -> dict:
+    return {"columns": {k: None for k in ["animal_id", "timestamp", "date", "time", "session", "label",
+             "acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z", "supplied_vedba"]},
+        "sampling_hz": 10.0, "expected_animals": 7, "input_stage": "preprocessed", "other_policy": "keep",
+        "timestamp_format": None, "timestamp_policy": "exact",
+        "features": {"window_seconds": 1.0, "stride_seconds": 1.0, "target_hz": 10.0,
+             "smoothing_samples": 5, "smoothing_polyorder": 2, "static_window_seconds": 2.0,
+             "feature_set": "combined", "include_pose": False, "transition_policy": "drop"},
+        "validation": {"strategy": "leave_one_animal_out", "n_splits": 7, "inner_splits": 3,
+             "block_seconds": 300.0, "gap_seconds": 3.0, "seed": 42},
+        "models": ["xgboost", "random_forest"], "tuning": {"trials": 20, "metric": "macro_f1", "threads": 2},
+        "importance": {"enabled": False, "repeats": 5, "max_samples": 1000},
+        "uncertainty": {"bootstrap_repeats": 1000}, "deployment": {"fit_final": False}, "metadata": {}}
+
+
+def _merge(base, supplied):
+    result = deepcopy(base)
+    for key, value in (supplied or {}).items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge(result[key], value)
+        else:
+            result[key] = deepcopy(value)
+    return result
+
+
+def _jsonable(value):
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, np.ndarray):
+        return _jsonable(value.tolist())
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, (np.floating, float)):
+        return float(value) if np.isfinite(value) else None
+    if isinstance(value, (np.bool_, bool)):
+        return bool(value)
+    if isinstance(value, Path):
+        return str(value)
+    return value
+
+
+def _write_json(path, value):
+    Path(path).write_text(json.dumps(_jsonable(value), indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _csv_info(path):
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError("The selected input file does not exist.")
+    with path.open("rb") as stream:
+        head = stream.read(65536)
+    encoding = "utf-8-sig"
+    try:
+        # A byte preview may end halfway through a valid UTF-8 character.
+        text = codecs.getincrementaldecoder(encoding)().decode(head, final=False)
+    except UnicodeDecodeError:
+        encoding = "cp1252"
+        text = head.decode(encoding)
+    try:
+        delimiter = csv.Sniffer().sniff(text, delimiters=",;\t|").delimiter
+    except csv.Error:
+        delimiter = ","
+    return {"name": path.name, "size_bytes": path.stat().st_size,
+            "sha256": _sha(path), "delimiter": delimiter, "encoding": encoding}
+
+
+def _read_csv(path, info=None):
+    info = info or _csv_info(path)
+    # IDs such as 001, NA and 1e3 are identifiers, never inferred numbers/NaNs.
+    frame = pd.read_csv(path, sep=info["delimiter"], encoding=info["encoding"], dtype=str,
+                        keep_default_na=False, na_filter=False)
+    frame.columns = [str(c).strip() for c in frame.columns]
+    return frame
+
+
+def _suggest(columns):
+    norm = {re.sub(r"[^a-z0-9]", "", c.lower()): c for c in columns}
+    aliases = {"animal_id": ["animalid", "animal", "deerid", "individualid", "individual", "id"],
+        "timestamp": ["timestamp", "datetime", "dateandtime"], "date": ["date", "datum"],
+        "time": ["timehhmmss", "time", "zeit"], "session": ["sessionid", "session", "deploymentid", "deployment"],
+        "label": ["category", "behavior", "behaviour", "label", "activity"],
+        "acc_x": ["accx", "accxsm", "accelerationx", "ax"], "acc_y": ["accy", "accysm", "accelerationy", "ay"],
+        "acc_z": ["accz", "acczsm", "accelerationz", "az"],
+        "mag_x": ["magx", "magxsm", "magnetometerx", "mx"],
+        "mag_y": ["magy", "magysm", "magnetometery", "my"],
+        "mag_z": ["magz", "magzsm", "magnetometerz", "mz"], "supplied_vedba": ["vedba"]}
+    result = {key: next((norm[a] for a in choices if a in norm), None) for key, choices in aliases.items()}
+    if not result["animal_id"] and columns:
+        result["animal_id"] = columns[0]
+    return result
+
+
+def inspect_csv(path) -> dict:
+    info = _csv_info(path)
+    frame = _read_csv(path, info)
+    return {"columns": list(frame.columns), "preview": frame.head(8).to_dict("records"),
+            "suggested_mapping": _suggest(list(frame.columns)), "row_count": len(frame), "file_info": info}
+
+
+def _config_errors(config):
+    errors = []
+    def check(condition, message):
+        if not condition:
+            errors.append({"code": "configuration", "message": message})
+    try:
+        for section in ["columns", "features", "validation", "tuning", "importance", "uncertainty", "deployment", "metadata"]:
+            if not isinstance(config.get(section), dict):
+                raise ValueError(section + " must be an object.")
+        f, v, t = config["features"], config["validation"], config["tuning"]
+        hz, target = float(config["sampling_hz"]), float(f["target_hz"])
+        numeric_values = [hz, target, config["expected_animals"], *[f[k] for k in ["window_seconds", "stride_seconds", "static_window_seconds", "smoothing_samples", "smoothing_polyorder"]],
+            *[v[k] for k in ["n_splits", "inner_splits", "block_seconds", "gap_seconds", "seed"]], t["trials"], t["threads"],
+            config["importance"]["repeats"], config["importance"]["max_samples"], config["uncertainty"]["bootstrap_repeats"]]
+        if any(isinstance(value, bool) or not isinstance(value, (int, float, np.number)) for value in numeric_values):
+            raise ValueError("Numeric settings must be JSON numbers, not strings or booleans.")
+        if not all(np.isfinite(float(value)) for value in numeric_values):
+            raise ValueError("All numeric settings must be finite; NaN and infinity are not accepted.")
+        integers = [config["expected_animals"], f["smoothing_samples"], f["smoothing_polyorder"], v["n_splits"],
+                    v["inner_splits"], v["seed"], t["trials"], t["threads"], config["importance"]["repeats"],
+                    config["importance"]["max_samples"], config["uncertainty"]["bootstrap_repeats"]]
+        if any(float(value) != int(value) for value in integers):
+            raise ValueError("Counts, filter sizes, polynomial order and random seeds must be integers.")
+        if any(value is not None and not isinstance(value, str) for value in config["columns"].values()):
+            raise ValueError("Column mappings must be header strings or null.")
+        if not isinstance(config["models"], list):
+            raise ValueError("models must be a list of model names.")
+        for value in [f["include_pose"], config["importance"]["enabled"], config["deployment"]["fit_final"]]:
+            if not isinstance(value, bool):
+                raise ValueError("Feature, importance and deployment switches must be booleans.")
+        check(0 <= int(v["seed"]) <= 2**31 - 1, "Random seed must be between 0 and 2147483647.")
+        check(hz > 0 and target > 0 and target <= hz, "Sampling frequencies must be positive; target_hz cannot exceed acquisition sampling_hz.")
+        if hz > 0 and target > 0:
+            check(abs(hz / target - round(hz / target)) < 1e-7, "Acquisition rate must be an integer multiple of target_hz for point subsampling.")
+        for key in ["window_seconds", "stride_seconds", "static_window_seconds"]:
+            check(float(f[key]) > 0, key + " must be positive.")
+            check(abs(float(f[key]) * target - round(float(f[key]) * target)) < 1e-7 and round(float(f[key]) * target) >= 1,
+                  key + " must contain an integer number of retained samples (at least one).")
+        check(float(f["stride_seconds"]) >= float(f["window_seconds"]),
+              "This validation engine requires non-overlapping feature windows (stride_seconds >= window_seconds).")
+        sg, poly = int(f["smoothing_samples"]), int(f["smoothing_polyorder"])
+        check(sg >= 1 and sg % 2 == 1, "Smoothing window must be an odd number of retained samples; use 1 to disable filtering.")
+        check(poly >= 0 and (sg == 1 or poly < sg), "Smoothing polynomial order must be smaller than the smoothing window.")
+        check(config["input_stage"] in {"raw", "preprocessed"}, "input_stage must be raw or preprocessed.")
+        check(config["other_policy"] in {"keep", "exclude"}, "other_policy must be keep or exclude.")
+        check(config.get("timestamp_policy", "exact") in {"exact", "ordered_samples_within_second"}, "Unknown timestamp_policy.")
+        check(f["feature_set"] in {"combined", "acceleration", "invariant"}, "Unknown feature_set.")
+        check(f["transition_policy"] in {"drop", "majority"}, "Unknown transition_policy.")
+        check(v["strategy"] in {"leave_one_animal_out", "stratified_group", "blocked_time"}, "Unknown validation strategy.")
+        check(int(config["expected_animals"]) >= 2, "expected_animals must be at least two.")
+        check(int(v["n_splits"]) >= 2 and int(v["inner_splits"]) >= 2, "Outer and inner fold counts must be at least two.")
+        check(float(v["block_seconds"]) > 0 and float(v["gap_seconds"]) >= 0, "Block duration must be positive; gap cannot be negative.")
+        check(int(t["trials"]) >= 1 and int(t["threads"]) >= 1, "At least one tuning trial and one thread are required.")
+        check(t["metric"] in {"macro_f1", "accuracy"}, "Tuning metric must be macro_f1 or accuracy.")
+        check(bool(config["models"]) and len(set(config["models"])) == len(config["models"]) and
+              set(config["models"]).issubset({"xgboost", "random_forest"}), "Select unique supported model names.")
+        check(int(config["importance"]["repeats"]) >= 1 and int(config["importance"]["max_samples"]) >= 1,
+              "Importance repetitions and maximum samples must be positive.")
+        check(int(config["uncertainty"]["bootstrap_repeats"]) >= 0, "Bootstrap repeats cannot be negative.")
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError) as exc:
+        errors.append({"code": "configuration", "message": "Invalid configuration value: " + str(exc)})
+    return errors
+
+
+def _prepare(path, supplied, for_inference=False):
+    if supplied is not None and not isinstance(supplied, dict):
+        return pd.DataFrame(), {"ok": False, "errors": [{"code": "configuration", "message": "Configuration must be an object."}],
+            "warnings": [], "summary": {}, "animals": [], "classes": [], "coverage": [], "config": default_config()}
+    config = _merge(default_config(), supplied)
+    errors, notices = _config_errors(config), []
+    result = {"ok": False, "errors": errors, "warnings": notices, "summary": {}, "animals": [], "classes": [],
+              "coverage": [], "config": config}
+    if errors:
+        return pd.DataFrame(), result
+    try:
+        info = _csv_info(path)
+        raw = _read_csv(path, info)
+    except Exception as exc:
+        errors.append({"code": "csv", "message": "Cannot read the CSV: " + str(exc)})
+        return pd.DataFrame(), result
+    result["file_info"] = info
+    mapping = config["columns"]
+    suggested = _suggest(list(raw.columns))
+    for key in default_config()["columns"]:
+        if mapping.get(key) in {None, ""}:
+            mapping[key] = suggested.get(key)
+    required = ["animal_id", "acc_x", "acc_y", "acc_z"]
+    if not for_inference:
+        required += ["label"]
+    if config["features"]["feature_set"] != "acceleration":
+        required += ["mag_x", "mag_y", "mag_z"]
+    if mapping.get("timestamp"):
+        required += ["timestamp"]
+    else:
+        required += ["date", "time"]
+    for key in required:
+        if not mapping.get(key) or mapping[key] not in raw:
+            errors.append({"code": "missing_column", "message": f"Map the required {key} column to an existing CSV header."})
+    inactive = {"supplied_vedba"}
+    if config["features"]["feature_set"] == "acceleration":
+        inactive.update({"mag_x", "mag_y", "mag_z"})
+    for key, name in mapping.items():
+        if key in inactive or (for_inference and key == "label"):
+            continue
+        if name and name not in raw:
+            errors.append({"code": "unknown_column", "message": f"The mapped {key} column {name!r} is not present."})
+    names = [mapping[k] for k in required if mapping.get(k)]
+    if len(names) != len(set(names)):
+        errors.append({"code": "duplicate_mapping", "message": "A CSV column cannot serve as both metadata/label and a sensor, or as two required fields."})
+    metadata_columns = {mapping.get(k) for k in ["animal_id", "label", "timestamp", "date", "time", "session"]} - {None, ""}
+    sensor_columns = {mapping.get(k) for k in ["acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z", "supplied_vedba"]} - {None, ""}
+    if metadata_columns & sensor_columns:
+        errors.append({"code": "metadata_predictor", "message": "Metadata/annotation columns cannot also be mapped to sensor predictors."})
+    if not len(raw):
+        errors.append({"code": "empty_csv", "message": "The CSV has no data rows."})
+    if errors:
+        return pd.DataFrame(), result
+    frame = pd.DataFrame({"_row_id": np.arange(len(raw)), "_animal": raw[mapping["animal_id"]].astype(str),
+                          "_label": "_unlabelled" if for_inference else raw[mapping["label"]].astype(str).str.strip()})
+    frame["_session"] = raw[mapping["session"]].astype(str) if mapping.get("session") else "recording"
+    for field in ["_animal", "_label", "_session"]:
+        invalid = frame[field].str.strip().eq("")
+        if invalid.any():
+            errors.append({"code": "missing_" + field[1:], "message": f"{int(invalid.sum())} rows have a blank {field[1:]}.",
+                           "rows": frame.loc[invalid, "_row_id"].head(10).tolist()})
+    stamp = raw[mapping["timestamp"]] if mapping.get("timestamp") else raw[mapping["date"]] + " " + raw[mapping["time"]]
+    fmt = config.get("timestamp_format")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            frame["_timestamp"] = pd.to_datetime(stamp, format=fmt or "mixed", dayfirst=not bool(fmt), utc=True, errors="coerce")
+    except Exception as exc:
+        errors.append({"code": "timestamp_format", "message": str(exc)})
+        return pd.DataFrame(), result
+    invalid = frame["_timestamp"].isna()
+    if invalid.any():
+        errors.append({"code": "invalid_timestamp", "message": f"{int(invalid.sum())} timestamps could not be parsed. No rows were silently discarded.",
+                       "rows": frame.loc[invalid, "_row_id"].head(10).tolist()})
+    reconstructed = False
+    if config.get("timestamp_policy") == "ordered_samples_within_second" and not invalid.any():
+        hz = float(config["sampling_hz"])
+        original_delta = frame.groupby(["_animal", "_session"], sort=False)["_timestamp"].diff()
+        counts = frame.groupby(["_animal", "_session", "_timestamp"], sort=False)["_row_id"].transform("size")
+        whole_seconds = frame["_timestamp"].eq(frame["_timestamp"].dt.floor("s")).all()
+        if hz != int(hz) or hz < 1 or not whole_seconds or not counts.eq(int(hz)).all() or (original_delta < pd.Timedelta(0)).any():
+            errors.append({"code": "timestamp_reconstruction", "message": "Ordered-sample reconstruction requires an integer native rate, whole-second timestamps, exactly sampling_hz rows in every present animal/session/second, and chronological original row order. Partial or repeated second buckets cannot be reconstructed safely."})
+        else:
+            offset = frame.groupby(["_animal", "_session", "_timestamp"], sort=False).cumcount() / hz
+            frame["_timestamp"] += pd.to_timedelta(offset, unit="s")
+            reconstructed = True
+            notices.append({"code": "timestamp_reconstructed", "message": "Subsecond times were explicitly reconstructed from the declared native sample order. Every observed second contained exactly the declared sample count. This assumes complete, correctly ordered native samples; timing accuracy was not independently measured."})
+    sensors = ["acc_x", "acc_y", "acc_z"]
+    if config["features"]["feature_set"] != "acceleration":
+        sensors += ["mag_x", "mag_y", "mag_z"]
+    for key in sensors:
+        text = raw[mapping[key]].str.strip()
+        if config.get("metadata", {}).get("decimal_separator") == ",":
+            text = text.str.replace(",", ".", regex=False)
+        frame[key] = pd.to_numeric(text, errors="coerce")
+        bad = ~np.isfinite(frame[key].to_numpy(dtype=float))
+        if bad.any():
+            errors.append({"code": "invalid_sensor", "message": f"{int(bad.sum())} rows contain missing/nonfinite/nonnumeric values in {mapping[key]}. Raw values are never filled with zero.",
+                           "rows": frame.loc[bad, "_row_id"].head(10).tolist()})
+    animals = sorted(frame["_animal"].unique().tolist())
+    if not for_inference and len(animals) != int(config["expected_animals"]):
+        errors.append({"code": "animal_count", "message": f"Found {len(animals)} distinct animal identifiers; expected {config['expected_animals']}. IDs remain literal strings.",
+                       "animals": animals})
+    dupe = frame.duplicated(["_animal", "_session", "_timestamp"], keep=False)
+    if dupe.any():
+        errors.append({"code": "duplicate_timestamp", "message": f"{int(dupe.sum())} rows share an animal/session timestamp. Supply actual subsecond times; the engine does not invent them.",
+                       "rows": frame.loc[dupe, "_row_id"].head(10).tolist()})
+    result["summary"] = {"row_count": len(frame), "animal_count": len(animals), "sampling_hz": config["sampling_hz"],
+                         "input_stage": config["input_stage"], "timestamp_reconstructed": reconstructed,
+                         "classes": sorted(frame["_label"].unique().tolist())}
+    if errors:
+        return frame, result
+    frame = frame.sort_values(["_animal", "_session", "_timestamp"], kind="stable").reset_index(drop=True)
+    frame["_time_ns"] = frame["_timestamp"].astype("int64")
+    delta = frame.groupby(["_animal", "_session"], sort=False)["_time_ns"].diff() / 1e9
+    expected = 1.0 / float(config["sampling_hz"])
+    positive = delta[delta > 0]
+    if len(positive):
+        observed = float(positive.median())
+        result["summary"]["observed_median_hz"] = 1.0 / observed
+        if abs(observed - expected) > expected * .1:
+            errors.append({"code": "sampling_rate", "message": f"Median timestamp spacing implies {1/observed:.6g} Hz, inconsistent with the specified {config['sampling_hz']} Hz."})
+    gaps = delta > expected * 1.5
+    irregular = delta.notna() & ~gaps & ((delta - expected).abs() > expected * .2)
+    if irregular.any():
+        errors.append({"code": "irregular_sampling", "message": f"{int(irregular.sum())} within-recording intervals differ by over 20% from the specified sampling period. Resolve timing before fixed-rate feature extraction."})
+    if gaps.any():
+        notices.append({"code": "recording_gaps", "message": f"{int(gaps.sum())} recording gaps were found. They create separate signal segments and no feature/filter crosses them."})
+    boundary = delta.isna() | gaps
+    frame["_segment"] = boundary.cumsum().astype(int)
+    frame["_ordinal"] = frame.groupby("_segment", sort=False).cumcount()
+    bout_start = boundary | frame["_label"].ne(frame["_label"].shift())
+    frame["_bout"] = "bout-" + bout_start.cumsum().astype(str)
+    # Block IDs use observed recording segments, avoiding falsely continuous
+    # intervals through gaps or across explicit deployments.
+    elapsed = (frame["_time_ns"] - frame.groupby("_segment")["_time_ns"].transform("min")) / 1e9
+    frame["_block"] = frame["_segment"].astype(str) + ":" + np.floor(elapsed / float(config["validation"]["block_seconds"])).astype(int).astype(str)
+    coverage = frame.groupby(["_animal", "_label"], sort=True).agg(samples=("_row_id", "size"), bouts=("_bout", "nunique")).reset_index()
+    coverage["seconds"] = coverage["samples"] / float(config["sampling_hz"])
+    result["coverage"] = coverage.rename(columns={"_animal": "animal_id", "_label": "label"}).to_dict("records")
+    for animal, group in frame.groupby("_animal", sort=True):
+        result["animals"].append({"animal_id": animal, "rows": len(group), "sessions": int(group["_segment"].nunique()),
+            "seconds": len(group) / float(config["sampling_hz"]), "classes": sorted(group["_label"].unique().tolist())})
+    for label, group in frame.groupby("_label", sort=True):
+        result["classes"].append({"label": label, "samples": len(group), "seconds": len(group)/float(config["sampling_hz"]),
+            "bouts": int(group["_bout"].nunique()), "animals": int(group["_animal"].nunique())})
+    excluded = frame["_label"].str.casefold().eq("other") if config["other_policy"] == "exclude" else np.zeros(len(frame), dtype=bool)
+    result["summary"].update(session_count=int(frame["_segment"].nunique()), labelled_hours=len(frame)/float(config["sampling_hz"])/3600,
+        modelling_hours=int((~excluded).sum())/float(config["sampling_hz"])/3600, excluded_other_rows=int(excluded.sum()),
+        gaps=int(gaps.sum()), modelled_classes=sorted(frame.loc[~excluded, "_label"].unique().tolist()))
+    result["bout_definition"] = "A bout count is a contiguous run of one annotation label within an animal/recording segment, separated by label changes or recording gaps. These are annotation runs, not verified independent biological replicates."
+    if not for_inference and frame.loc[~excluded, "_label"].nunique() < 2:
+        errors.append({"code": "classes", "message": "At least two modelled behaviour classes are required."})
+    if config["input_stage"] == "preprocessed":
+        notices.append({"code": "upstream_preprocessing", "message": "Input is marked preprocessed. Earlier smoothing/calibration may already share signal across boundaries and cannot be undone here; new processing is partition-local, but raw acquisition and full leakage-free provenance are not established."})
+    elif any("sm" in str(mapping[k]).lower() for k in ["acc_x", "acc_y", "acc_z"]):
+        notices.append({"code": "raw_provenance", "message": "Acceleration headers suggest prior smoothing. Verify raw provenance before interpreting a raw-acquisition experiment."})
+    if config["other_policy"] == "exclude":
+        notices.append({"code": "conditional_label_set", "message": "Other is excluded before feature extraction. Scores are conditional on modelled behaviours; the classifier has no validated rejection option."})
+    if float(config["features"]["target_hz"]) < float(config["sampling_hz"]):
+        notices.append({"code": "decimation", "message": "Lower-rate inputs use point subsampling before new filtering. No high-rate anti-alias filter is applied; aliasing and real sensor/firmware behaviour remain limitations, and battery life is not measured."})
+    if config["features"].get("include_pose"):
+        notices.append({"code": "pose_calibration", "message": "Pitch/roll describe the declared sensor axes and assume a usable gravity estimate. They require calibrated axes and collar-placement interpretation; no anatomical orientation is inferred automatically."})
+    notices.append({"code": "small_sample", "message": f"{len(animals)} animals give limited independent replication. Report per-animal and bout support; conditional bootstrap intervals do not include retraining uncertainty."})
+    result["ok"] = not errors
+    return frame, _jsonable(result)
+
+
+def audit_dataset(path, config=None) -> dict:
+    return _prepare(path, config)[1]
+
+
+def _eligible(frame, config):
+    if config["other_policy"] == "exclude":
+        return frame.loc[~frame["_label"].str.casefold().eq("other")].copy()
+    return frame.copy()
+
+
+def _purge(train, test, gap_seconds):
+    if not len(train) or not len(test):
+        return train, train.iloc[:0]
+    excluded = np.zeros(len(train), dtype=bool)
+    gap = int(float(gap_seconds) * 1e9)
+    # Block boundaries, not arbitrary feature rows, define the excluded gaps.
+    positions = pd.Series(np.arange(len(train)), index=train.index)
+    for (animal, session), test_group in test.groupby(["_animal", "_session"], sort=False):
+        candidate = train.loc[(train["_animal"] == animal) & (train["_session"] == session)]
+        if candidate.empty:
+            continue
+        pos = positions.loc[candidate.index].to_numpy()
+        times = candidate["_time_ns"].to_numpy()
+        for _, block in test_group.groupby("_block", sort=False):
+            low, high = block["_time_ns"].min() - gap, block["_time_ns"].max() + gap
+            excluded[pos] |= (times >= low) & (times <= high)
+    return train.iloc[np.flatnonzero(~excluded)], train.iloc[np.flatnonzero(excluded)]
+
+
+def _folds(frame, config, inner=False):
+    v = config["validation"]
+    strategy = v["strategy"]
+    n = int(v["inner_splits"] if inner else v["n_splits"])
+    groups = frame["_block"] if strategy == "blocked_time" else frame["_animal"]
+    unique = sorted(groups.unique().tolist())
+    if len(unique) < 2:
+        raise DatasetValidationError("At least two independent groups are needed for nested validation in every outer training partition.")
+    if inner:
+        n = min(n, len(unique))
+    elif strategy == "leave_one_animal_out":
+        n = len(unique)
+    elif n > len(unique):
+        raise DatasetValidationError(f"Requested {n} folds but only {len(unique)} independent groups exist.")
+    if strategy == "leave_one_animal_out" and not inner:
+        iterator = [(np.flatnonzero(groups.to_numpy() != animal), np.flatnonzero(groups.to_numpy() == animal)) for animal in unique]
+    elif strategy == "stratified_group" and not inner:
+        splitter = StratifiedGroupKFold(n_splits=n, shuffle=True, random_state=int(v["seed"]))
+        iterator = splitter.split(np.zeros(len(frame)), frame["_label"], groups)
+    else:
+        iterator = GroupKFold(n_splits=n).split(np.zeros(len(frame)), frame["_label"], groups)
+    folds = []
+    for i, (train_ix, test_ix) in enumerate(iterator, 1):
+        train, test = frame.iloc[train_ix], frame.iloc[test_ix]
+        embargo = train.iloc[:0]
+        if strategy == "blocked_time":
+            train, embargo = _purge(train, test, v["gap_seconds"])
+        if train.empty or test.empty:
+            raise DatasetValidationError(f"Fold {i} is empty after boundary gaps. Reduce the gap or provide longer recordings.")
+        folds.append((i, train, test, embargo))
+    return folds
+
+
+def _fold_summary(item):
+    fold, train, test, gap = item
+    def digest(rows):
+        return hashlib.sha256(np.sort(rows["_row_id"].to_numpy(dtype=np.int64)).tobytes()).hexdigest()
+    return {"fold": fold, "train_animals": sorted(train["_animal"].unique().tolist()),
+        "test_animals": sorted(test["_animal"].unique().tolist()), "train_rows": len(train), "test_rows": len(test),
+        "gap_rows": len(gap), "train_classes": sorted(train["_label"].unique().tolist()),
+        "test_classes": sorted(test["_label"].unique().tolist()), "train_row_hash": digest(train), "test_row_hash": digest(test),
+        "missing_training_classes": sorted(set(test["_label"]) - set(train["_label"])),
+        "same_animals_in_train_test": sorted(set(train["_animal"]) & set(test["_animal"]))}
+
+
+def preview_splits(path, config=None) -> dict:
+    frame, audit = _prepare(path, config)
+    result = {"ok": audit["ok"], "errors": list(audit["errors"]), "warnings": audit["warnings"],
+              "strategy": audit["config"]["validation"]["strategy"], "folds": [], "limitations": []}
+    if not audit["ok"]:
+        return result
+    try:
+        rows = _eligible(frame, audit["config"])
+        outer = _folds(rows, audit["config"])
+        for fold in outer:
+            summary = _fold_summary(fold)
+            summary["inner_folds"] = [_fold_summary(f) for f in _folds(fold[1], audit["config"], inner=True)]
+            result["folds"].append(summary)
+    except DatasetValidationError as exc:
+        result["ok"] = False
+        result["errors"].append({"code": "split_design", "message": str(exc)})
+    result["limitations"] = ["Grouped folds share training observations; their scores are not independent biological replicates.",
+        "Blocked-time validation tests new recording periods, not necessarily unseen individuals." if result["strategy"] == "blocked_time" else
+        "Animal holdouts assess the sampled animals; they do not establish transfer to wild deployments, males, different sensors or species."]
+    return _jsonable(result)
+
+
+def _suggest_params(trial, model_name):
+    if model_name == "random_forest":
+        return {"n_estimators": trial.suggest_int("n_estimators", 100, 400, step=50),
+                "max_depth": trial.suggest_categorical("max_depth", [None, 4, 8, 12, 20]),
+                "min_samples_leaf": trial.suggest_int("min_samples_leaf", 1, 10),
+                "max_features": trial.suggest_float("max_features", .3, 1.0),
+                "class_weight": trial.suggest_categorical("class_weight", [None, "balanced", "balanced_subsample"])}
+    return {"n_estimators": trial.suggest_int("n_estimators", 100, 500, step=50),
+            "max_depth": trial.suggest_int("max_depth", 2, 8),
+            "learning_rate": trial.suggest_float("learning_rate", .015, .25, log=True),
+            "subsample": trial.suggest_float("subsample", .6, 1.0),
+            "colsample_bytree": trial.suggest_float("colsample_bytree", .6, 1.0),
+            "min_child_weight": trial.suggest_float("min_child_weight", 1.0, 10.0),
+            "reg_alpha": trial.suggest_float("reg_alpha", 0, 2.0),
+            "reg_lambda": trial.suggest_float("reg_lambda", .01, 10.0, log=True),
+            "gamma": trial.suggest_float("gamma", 0, 2.0)}
+
+
+def _fit(batch, model_name, params, config, seed):
+    names = batch.X.columns[batch.X.notna().any(axis=0)].tolist()
+    if not names:
+        raise DatasetValidationError("All feature columns are undefined in this training partition.")
+    imputer = SimpleImputer(strategy="median")
+    X = imputer.fit_transform(batch.X[names])
+    encoder = LabelEncoder().fit(batch.y)
+    y = encoder.transform(batch.y)
+    if len(encoder.classes_) == 1:
+        model = DummyClassifier(strategy="most_frequent")
+    elif model_name == "random_forest":
+        model = RandomForestClassifier(**params, random_state=seed, n_jobs=int(config["tuning"]["threads"]))
+    else:
+        try:
+            from xgboost import XGBClassifier
+        except ImportError as exc:
+            raise RuntimeError("XGBoost is not installed. Install the Validation Studio requirements before starting this model.") from exc
+        model = XGBClassifier(**params, random_state=seed, n_jobs=int(config["tuning"]["threads"]),
+            tree_method="hist", objective="multi:softprob", num_class=len(encoder.classes_), eval_metric="mlogloss")
+    model.fit(X, y)
+    return {"model": model, "imputer": imputer, "feature_names": names, "label_encoder": encoder,
+            "dropped_all_missing_features": [c for c in batch.X if c not in names]}
+
+
+def _predict(bundle, X, all_classes):
+    transformed = bundle["imputer"].transform(X[bundle["feature_names"]])
+    encoded = bundle["model"].predict(transformed).astype(int)
+    prediction = bundle["label_encoder"].inverse_transform(encoded)
+    local = bundle["model"].predict_proba(transformed)
+    probabilities = np.zeros((len(X), len(all_classes)), dtype=float)
+    for local_i, encoded_class in enumerate(bundle["model"].classes_):
+        label = str(bundle["label_encoder"].classes_[int(encoded_class)])
+        probabilities[:, all_classes.index(label)] = local[:, local_i]
+    return prediction, probabilities
+
+
+def _importance(bundle, batch, all_classes, config, fold, name, check):
+    rng = np.random.default_rng(int(config["validation"]["seed"]) + fold)
+    maximum = int(config["importance"]["max_samples"])
+    ix = np.arange(len(batch.X))
+    if len(ix) > maximum:
+        ix = np.sort(rng.choice(ix, maximum, replace=False))
+    X, y = batch.X.iloc[ix].reset_index(drop=True), batch.y[ix]
+    baseline, _ = _predict(bundle, X, all_classes)
+    groups = {}
+    for record in feature_spec(config):
+        if record["feature"] in bundle["feature_names"]:
+            groups.setdefault(record["family"], []).append(record["feature"])
+    output = []
+    for family, names in groups.items():
+        for repeat in range(int(config["importance"]["repeats"])):
+            check()
+            permuted = X.copy()
+            # Joint row permutation preserves within-family correlations.
+            order = rng.permutation(len(X))
+            permuted[names] = X[names].to_numpy()[order]
+            prediction, _ = _predict(bundle, permuted, all_classes)
+            for label in all_classes:
+                mask = y == label
+                support = int(mask.sum())
+                drop = float(np.mean(baseline[mask] == label) - np.mean(prediction[mask] == label)) if support else None
+                output.append({"model": name, "fold": fold, "family": family, "class": label,
+                    "repeat": repeat + 1, "support": support, "recall_drop": drop,
+                    "permutation": "joint sensor-family row permutation on held-out feature vectors"})
+    return output
+
+
+def run_validation(path, config, output_dir, progress: Callable | None = None, cancelled: Callable | None = None) -> dict:
+    """Execute honest nested evaluation and return paths relative to output_dir.
+
+    No dataset is downloaded or published. Fixed temporal settings in config are
+    not selected using outer scores; comparative configurations require separate
+    prespecified runs, not post-hoc selection of the best outer test result.
+    """
+    started = time.perf_counter()
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / "report.json").exists() or (out / "split_manifest.csv").exists():
+        raise ValueError("Output directory already contains a run. Use a fresh directory to preserve its provenance.")
+    def check():
+        if cancelled and cancelled():
+            raise ValidationCancelled("Validation cancelled; partial files are retained, but are not a complete evaluation.")
+    def emit(stage, message, completed=0, total=1, **extra):
+        check()
+        if progress:
+            progress({"stage": stage, "message": message, "completed": completed, "total": total, **extra})
+    emit("audit", "Checking identifiers, timestamps, sensors and recording coverage")
+    frame, audit = _prepare(path, config)
+    config = audit["config"]
+    _write_json(out / "config.json", config)
+    _write_json(out / "audit.json", audit)
+    if not audit["ok"]:
+        raise DatasetValidationError("Dataset/configuration audit failed: " + "; ".join(e["message"] for e in audit["errors"]), audit)
+    try:
+        import optuna
+    except ImportError as exc:
+        raise RuntimeError("Optuna is not installed. Install the Validation Studio requirements; tuning is never silently skipped.") from exc
+    if "xgboost" in config["models"]:
+        try:
+            import xgboost  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError("XGBoost is not installed. Install the Validation Studio requirements.") from exc
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    rows = _eligible(frame, config)
+    classes = sorted(rows["_label"].unique().tolist())
+    outer = _folds(rows, config)
+    split_summaries = [_fold_summary(fold) for fold in outer]
+    # Validate all inner split plans before spending time on any fitting.
+    inner_plans = {fold: _folds(train, config, inner=True) for fold, train, _, _ in outer}
+    (out / "models").mkdir(exist_ok=True)
+    pd.DataFrame(feature_spec(config)).to_csv(out / "feature_definitions.csv", index=False)
+    environment = {"python": sys.version, "platform": platform.platform(), "processor": platform.processor(),
+        "machine": platform.machine(), "cpu_count": os.cpu_count(), "threads_per_model": int(config["tuning"]["threads"]),
+        "created_utc": datetime.now(timezone.utc).isoformat(), "packages": {}}
+    try:
+        environment["physical_memory_bytes"] = int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, ValueError, OSError):
+        environment["physical_memory_bytes"] = None
+    if not environment["processor"] and Path("/proc/cpuinfo").is_file():
+        cpu_text = Path("/proc/cpuinfo").read_text(errors="replace")
+        cpu_match = re.search(r"^model name\s*:\s*(.+)$", cpu_text, flags=re.MULTILINE)
+        if cpu_match:
+            environment["processor"] = cpu_match.group(1).strip()
+    environment["timing_scope"] = {"preprocessing_seconds_shared": "Outer and inner feature construction, cached and shared by models in each outer fold.",
+        "tuning_seconds": "All inner fits, predictions and objective evaluations for the declared search budget.",
+        "fit_seconds": "Selected model fit on the complete outer-training partition (or all data for final).",
+        "inference_seconds": "Class predictions and probability predictions on the held-out feature matrix.",
+        "not_timed_separately": ["I/O", "model serialisation", "importance", "conditional bootstrap"],
+        "total_elapsed_seconds": "report.summary.elapsed_seconds covers the run through artifact hashing; no timing ratio is inferred."}
+    for package in ["numpy", "pandas", "scipy", "scikit-learn", "xgboost", "xgboost-cpu", "optuna", "joblib"]:
+        try:
+            environment["packages"][package] = import_metadata.version(package)
+        except import_metadata.PackageNotFoundError:
+            environment["packages"][package] = None
+    _write_json(out / "environment.json", environment)
+    trial_rows, timing_rows, importance_rows, fold_metrics, feature_diagnostics = [], [], [], [], []
+    predictions = {name: [] for name in config["models"]}
+    total_trials = (len(outer) + int(config["deployment"]["fit_final"])) * len(config["models"]) * int(config["tuning"]["trials"])
+    completed_trials = 0
+    manifest_first = True
+    for fold, train_rows, test_rows, embargo in outer:
+        check()
+        emit("features", f"Fold {fold}/{len(outer)}: constructing partition-local outer and inner features", fold-1, len(outer))
+        manifest = frame[["_row_id", "_animal", "_session", "_timestamp"]].copy()
+        manifest.columns = ["row_id", "animal_id", "session_id", "timestamp"]
+        manifest["fold"] = fold
+        manifest["partition"] = "excluded_other"
+        for label, part in [("train", train_rows), ("test", test_rows), ("embargo", embargo)]:
+            manifest.loc[manifest["row_id"].isin(part["_row_id"]), "partition"] = label
+        manifest.to_csv(out / "split_manifest.csv", index=False, mode="w" if manifest_first else "a", header=manifest_first)
+        manifest_first = False
+        pre_start = time.perf_counter()
+        train, test = extract_features(train_rows, config, check), extract_features(test_rows, config, check)
+        if train.X.empty or test.X.empty:
+            raise DatasetValidationError(f"Fold {fold} has no usable training/test windows. Inspect gaps, labels, filter length and window duration.")
+        inner_batches = []
+        for inner_fold, inner_train, inner_test, inner_gap in inner_plans[fold]:
+            a, b = extract_features(inner_train, config, check), extract_features(inner_test, config, check)
+            if a.X.empty or b.X.empty:
+                raise DatasetValidationError(f"Outer fold {fold}, inner fold {inner_fold} has no usable windows. Change the prespecified split/window policy or provide longer recordings.")
+            inner_batches.append((inner_fold, a, b))
+        feature_seconds = time.perf_counter() - pre_start
+        feature_diagnostics.append({"fold": fold, "train": train.diagnostics, "test": test.diagnostics,
+            "inner": [{"fold": i, "train": a.diagnostics, "validation": b.diagnostics} for i, a, b in inner_batches]})
+        summary = next(v for v in split_summaries if v["fold"] == fold)
+        summary.update(train_windows=len(train.X), test_windows=len(test.X),
+            inner_folds=[_fold_summary(item) for item in inner_plans[fold]])
+        for model_index, name in enumerate(config["models"]):
+            tune_start = time.perf_counter()
+            seed = int(config["validation"]["seed"]) + 100 * fold + model_index
+            def objective(trial):
+                nonlocal completed_trials
+                check()
+                params = _suggest_params(trial, name)
+                scores = []
+                for inner_fold, a, b in inner_batches:
+                    check()
+                    fitted = _fit(a, name, params, config, seed + inner_fold)
+                    predicted, _ = _predict(fitted, b.X, classes)
+                    score = (float(np.mean(predicted == b.y)) if config["tuning"]["metric"] == "accuracy" else
+                        float(f1_score(b.y, predicted, labels=np.unique(b.y), average="macro", zero_division=0)))
+                    scores.append(score)
+                result = float(np.mean(scores))
+                trial.set_user_attr("inner_scores", scores)
+                trial_rows.append({"model": name, "phase": "evaluation", "outer_fold": fold, "trial": trial.number,
+                    "objective": config["tuning"]["metric"], "value": result,
+                    "inner_scores": json.dumps(scores), "params": json.dumps(params, sort_keys=True), "seed": seed})
+                completed_trials += 1
+                emit("tuning", f"{name}: outer fold {fold}, trial {trial.number+1}/{config['tuning']['trials']}",
+                     completed_trials, total_trials, model=name, fold=fold)
+                return result
+            study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed))
+            study.optimize(objective, n_trials=int(config["tuning"]["trials"]), n_jobs=1, show_progress_bar=False)
+            tune_seconds = time.perf_counter() - tune_start
+            check()
+            fit_start = time.perf_counter()
+            fitted = _fit(train, name, study.best_params, config, seed)
+            fit_seconds = time.perf_counter() - fit_start
+            predict_start = time.perf_counter()
+            predicted, proba = _predict(fitted, test.X, classes)
+            inference_seconds = time.perf_counter() - predict_start
+            measured = evaluate(test.y, predicted, proba, classes, test.meta)
+            fold_metrics.append({"model": name, "fold": fold, "selected_params": study.best_params,
+                "inner_score": study.best_value, "metrics": measured,
+                "missing_training_classes": sorted(set(classes) - set(train.y)),
+                "dropped_all_missing_features": fitted["dropped_all_missing_features"]})
+            pred = test.meta.copy()
+            pred["model"] = name; pred["fold"] = fold; pred["prediction"] = predicted
+            for i, label in enumerate(classes):
+                pred["probability_" + str(i)] = proba[:, i]
+            predictions[name].append(pred)
+            joblib.dump({**fitted, "config": config, "classes": classes,
+                "purpose": "outer-fold evaluation model, not an all-data deployment model",
+                "input_sha256": audit["file_info"]["sha256"], "fold": fold,
+                "feature_definitions": feature_spec(config)}, out / "models" / f"{name}_fold_{fold:02d}.joblib")
+            if config["importance"]["enabled"]:
+                emit("importance", f"Calculating held-out sensor-family importance for {name}, fold {fold}", fold-1, len(outer))
+                importance_rows.extend(_importance(fitted, test, classes, config, fold, name, check))
+            timing_rows.append({"model": name, "fold": fold, "raw_train_rows": len(train_rows), "raw_test_rows": len(test_rows),
+                "train_windows": len(train.X), "test_windows": len(test.X), "preprocessing_seconds_shared": feature_seconds,
+                "tuning_seconds": tune_seconds, "fit_seconds": fit_seconds, "inference_seconds": inference_seconds,
+                "threads": config["tuning"]["threads"], "processor": environment["processor"],
+                "platform": environment["platform"], "timing_repetitions": 1})
+            pd.DataFrame(trial_rows).to_csv(out / "tuning_trials.csv", index=False)
+            pd.DataFrame(timing_rows).to_csv(out / "timings.csv", index=False)
+        _write_json(out / "metrics_folds.json", fold_metrics)
+        _write_json(out / "split_summary.json", split_summaries)
+        _write_json(out / "feature_diagnostics.json", feature_diagnostics)
+    emit("summary", "Combining held-out predictions and estimating conditional animal-cluster intervals")
+    all_predictions, model_reports, per_class_rows, per_animal_rows = {}, {}, [], []
+    for name, pieces in predictions.items():
+        table = pd.concat(pieces, ignore_index=True)
+        identity = ["animal_id", "session_id", "raw_start_row", "raw_end_row"]
+        if table.duplicated(identity).any():
+            raise RuntimeError("A feature window was evaluated more than once in outer testing; refusing to pool duplicates.")
+        all_predictions[name] = table
+        probabilities = table[["probability_" + str(i) for i in range(len(classes))]].to_numpy()
+        pooled = evaluate(table["label"], table["prediction"], probabilities, classes, table)
+        per_animal = []
+        for animal, group in table.groupby("animal_id", sort=True):
+            individual = evaluate(group["label"], group["prediction"],
+                group[["probability_" + str(i) for i in range(len(classes))]].to_numpy(), classes, group)
+            per_animal.append({"animal_id": animal, **individual})
+            per_animal_rows.append({"model": name, "animal_id": animal, **{k: v for k, v in individual.items()
+                if k not in {"per_class", "confusion_matrix", "averaging"}}})
+        uncertainty = cluster_bootstrap(table["label"].to_numpy(), table["prediction"].to_numpy(), table["animal_id"].to_numpy(),
+            repeats=int(config["uncertainty"]["bootstrap_repeats"]), seed=int(config["validation"]["seed"]), check_cancel=check)
+        model_reports[name] = {"pooled": pooled, "per_animal": per_animal, "bootstrap": uncertainty}
+        per_class_rows.extend({"model": name, **record} for record in pooled["per_class"])
+    comparisons = []
+    names = list(all_predictions)
+    if len(names) == 2:
+        comparisons.append(paired_comparison(all_predictions[names[0]], all_predictions[names[1]], names[0], names[1],
+            repeats=int(config["uncertainty"]["bootstrap_repeats"]), seed=int(config["validation"]["seed"]), check_cancel=check))
+    pd.concat(all_predictions.values(), ignore_index=True).to_csv(out / "predictions_oof.csv", index=False)
+    _write_json(out / "probability_columns.json", {"probability_" + str(i): label for i, label in enumerate(classes)})
+    pd.DataFrame(per_class_rows).to_csv(out / "metrics_per_class.csv", index=False)
+    pd.DataFrame(per_animal_rows).to_csv(out / "metrics_per_animal.csv", index=False)
+    _write_json(out / "metrics_summary.json", model_reports)
+    _write_json(out / "paired_comparisons.json", comparisons)
+    deployment_fits = []
+    if config["deployment"]["fit_final"]:
+        emit("deployment", "Tuning a separate all-data deployment fit; outer scores are already fixed", completed_trials, total_trials)
+        feature_start = time.perf_counter()
+        all_batch = extract_features(rows, config, check)
+        deployment_inner = []
+        for inner_fold, a, b, gap in _folds(rows, config, inner=True):
+            aa, bb = extract_features(a, config, check), extract_features(b, config, check)
+            if aa.X.empty or bb.X.empty:
+                raise DatasetValidationError("The separate all-data fit has an empty inner fold; no final model was created.")
+            deployment_inner.append((inner_fold, aa, bb))
+        shared_seconds = time.perf_counter() - feature_start
+        for model_index, name in enumerate(config["models"]):
+            check()
+            seed = int(config["validation"]["seed"]) + 10000 + model_index
+            tune_start = time.perf_counter()
+            def final_objective(trial):
+                nonlocal completed_trials
+                params = _suggest_params(trial, name)
+                scores = []
+                for inner_fold, aa, bb in deployment_inner:
+                    check()
+                    candidate = _fit(aa, name, params, config, seed + inner_fold)
+                    prediction, _ = _predict(candidate, bb.X, classes)
+                    scores.append(float(np.mean(prediction == bb.y)) if config["tuning"]["metric"] == "accuracy" else
+                        float(f1_score(bb.y, prediction, labels=np.unique(bb.y), average="macro", zero_division=0)))
+                value = float(np.mean(scores))
+                trial_rows.append({"model": name, "phase": "deployment", "outer_fold": "final", "trial": trial.number,
+                    "objective": config["tuning"]["metric"], "value": value, "inner_scores": json.dumps(scores),
+                    "params": json.dumps(params, sort_keys=True), "seed": seed})
+                completed_trials += 1
+                emit("deployment", f"Separate final fit: {name}, trial {trial.number+1}/{config['tuning']['trials']}", completed_trials, total_trials)
+                return value
+            study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed))
+            study.optimize(final_objective, n_trials=int(config["tuning"]["trials"]), n_jobs=1, show_progress_bar=False)
+            tuning_seconds = time.perf_counter() - tune_start
+            fit_start = time.perf_counter()
+            bundle = _fit(all_batch, name, study.best_params, config, seed)
+            fitting_seconds = time.perf_counter() - fit_start
+            asset = f"models/{name}_final.joblib"
+            joblib.dump({**bundle, "config": config, "classes": classes,
+                "purpose": "deployment fit on all eligible observed rows; validation scores belong to separate outer-fold models",
+                "input_sha256": audit["file_info"]["sha256"], "selected_params": study.best_params,
+                "feature_definitions": feature_spec(config)}, out / asset)
+            deployment_fits.append({"model": name, "asset": asset, "selected_params": study.best_params,
+                "training_windows": len(all_batch.X), "inner_selection_score": study.best_value,
+                "warning": "Selection score is not an independent evaluation of the final model. Use the outer evaluation to characterize the training procedure; external deployment validation remains necessary."})
+            timing_rows.append({"model": name, "fold": "final", "raw_train_rows": len(rows), "raw_test_rows": 0,
+                "train_windows": len(all_batch.X), "test_windows": 0, "preprocessing_seconds_shared": shared_seconds,
+                "tuning_seconds": tuning_seconds, "fit_seconds": fitting_seconds, "inference_seconds": 0,
+                "threads": config["tuning"]["threads"], "processor": environment["processor"],
+                "platform": environment["platform"], "timing_repetitions": 1})
+        _write_json(out / "deployment_fits.json", deployment_fits)
+        pd.DataFrame(trial_rows).to_csv(out / "tuning_trials.csv", index=False)
+        pd.DataFrame(timing_rows).to_csv(out / "timings.csv", index=False)
+    if importance_rows:
+        importance = pd.DataFrame(importance_rows)
+        importance.to_csv(out / "importance_raw.csv", index=False)
+        means = importance.groupby(["model", "fold", "class", "family"], as_index=False).agg(
+            mean_recall_drop=("recall_drop", "mean"), sd_recall_drop=("recall_drop", "std"), support=("support", "first"))
+        positive = means["mean_recall_drop"].clip(lower=0)
+        denominator = positive.groupby([means["model"], means["fold"], means["class"]]).transform("sum")
+        means["positive_share_percent"] = np.where(denominator > 0, positive/denominator*100, np.nan)
+        means.to_csv(out / "importance_normalised.csv", index=False)
+    limitations = [notice["message"] for notice in audit["warnings"]] + [
+        "All hyperparameter selection uses inner folds. Temporal settings are fixed by this run's configuration; selecting a setting after inspecting outer results would require another independent evaluation.",
+        "Outer folds share training animals/recordings. No naive t test, McNemar stability claim or p value is produced.",
+        "Window labels use all native annotations in the physical window. Transition windows are dropped or majority-labelled as configured; ties are dropped. Scores apply to retained windows, not all recording time.",
+        audit["bout_definition"],
+        "Signal filters are centered and operate offline within each partition/run. This is not a validated causal real-time pipeline.",
+        "The supplied VeDBA column is never used: VeDBA is recomputed from retained acceleration after decimation. Previously smoothed acceleration cannot be made raw again.",
+        "Undefined higher moments are missing. Features undefined throughout training are removed; the remaining missing features are imputed from training medians only.",
+        "Measured times are a single run on the recorded host. Preprocessing is shared between models and must not be counted twice; no 100-fold timing or battery-life claim is inferred.",
+        ("A separate all-data deployment fit was tuned after the outer evaluation. Its inner selection score is not independent test performance; deployment validation remains necessary."
+         if deployment_fits else "Saved models are outer-fold evaluation models. No all-data deployment model was fitted; fitting and independently validating a deployment package is a separate step.")]
+    if config["validation"]["strategy"] == "blocked_time":
+        limitations.append("Blocked-time folds can contain the same animals in training and testing. They do not measure generalization to unseen deer; the chosen temporal gap does not prove absence of all autocorrelation.")
+    if importance_rows:
+        limitations.append("Importance permutes sensor families jointly across held-out feature rows. Correlated inputs and out-of-distribution combinations limit interpretation. Raw signed recall changes are retained; plotted shares clip negatives to zero and are undefined if no positive total. These are model reliance diagnostics, not causal contributions or independent uncertainty estimates.")
+    _write_json(out / "pipeline_manifest.json", {"input_sha256": audit["file_info"]["sha256"],
+        "split_manifest_sha256": _sha(out / "split_manifest.csv"), "config_sha256": _sha(out / "config.json"),
+        "raw_row_ids": "zero-based CSV data-row positions, excluding header; never a predictor",
+        "model_assets": "Each joblib contains estimator, train-only imputer, selected feature names, train-only label encoder, configuration and feature definitions. Only load trusted joblib files.",
+        "inference_entry_point": "predict_csv(path, trusted_final_joblib, output_path=None, columns=None) uses the separately fitted final bundle on unlabelled new recordings. If no final bundle was requested, only evaluation models are available.",
+        "feature_order": [s["feature"] for s in feature_spec(config)], "class_order": classes,
+        "deployment_fits": deployment_fits,
+        "scope": "One fixed temporal configuration, nested grouped model tuning and pooled outer predictions.", "limitations": limitations})
+    artifacts = [{"filename": str(p.relative_to(out)), "label": p.name, "size_bytes": p.stat().st_size,
+                  "sha256": _sha(p)} for p in sorted(out.rglob("*")) if p.is_file()]
+    result = {"status": "completed", "summary": {**audit["summary"], "outer_folds": len(outer),
+        "models": names, "elapsed_seconds": time.perf_counter()-started, "configuration": config["features"],
+        "strategy": config["validation"]["strategy"], "input_sha256": audit["file_info"]["sha256"]},
+        "metrics": model_reports, "models": model_reports, "folds": split_summaries, "deployment_fits": deployment_fits,
+        "paired_comparisons": comparisons, "artifacts": artifacts, "limitations": limitations,
+        "warnings": audit["warnings"], "runtime": timing_rows,
+        "confusion_matrices": {name: record["pooled"]["confusion_matrix"] for name, record in model_reports.items()}}
+    _write_json(out / "report.json", result)
+    emit("completed", "Independent evaluation complete; review per-animal support and limitations", 1, 1)
+    return _jsonable(result)
+
+
+def predict_csv(path, model_path, output_path=None, columns=None) -> pd.DataFrame:
+    """Predict new recordings with a trusted, separately fitted final bundle.
+
+    Behaviour labels are neither required nor read. A constant internal target
+    placeholder is used solely to reuse the physical-window extraction code;
+    it is never a predictor. All input timing and numeric checks still apply.
+    Joblib files execute Python when loaded: use only your own trusted artifacts.
+    """
+    bundle = joblib.load(model_path)
+    if not str(bundle.get("purpose", "")).startswith("deployment fit"):
+        raise ValueError("Select a separately fitted final deployment bundle, not an outer-fold evaluation model.")
+    config = deepcopy(bundle["config"])
+    if columns is not None:
+        config["columns"].update(columns)
+    rows, audit = _prepare(path, config, for_inference=True)
+    if not audit["ok"]:
+        raise DatasetValidationError("Inference input audit failed: " + "; ".join(e["message"] for e in audit["errors"]), audit)
+    batch = extract_features(rows, config)
+    if batch.X.empty:
+        raise DatasetValidationError("No complete prediction windows were available in the new recording.")
+    predicted, probabilities = _predict(bundle, batch.X, bundle["classes"])
+    result = batch.meta.drop(columns=["label", "bout_ids"]).copy()
+    result["prediction"] = predicted
+    result["maximum_probability"] = probabilities.max(axis=1)
+    for i, label in enumerate(bundle["classes"]):
+        result["probability_" + str(i)] = probabilities[:, i]
+    result.attrs["probability_columns"] = {"probability_" + str(i): label for i, label in enumerate(bundle["classes"])}
+    result.attrs["warnings"] = audit["warnings"]
+    result.attrs["scope"] = "Forced-label predictions, not a validated unknown-behaviour rejection scheme. Actual labels were not used."
+    if output_path is not None:
+        result.to_csv(output_path, index=False)
+        _write_json(str(output_path) + ".metadata.json", result.attrs)
+    return result
+

@@ -138,6 +138,8 @@ def _compute_class_importance(
 
 
 def main() -> None:
+    from validation_studio.legacy import require_legacy_opt_in
+    require_legacy_opt_in()
     parser = argparse.ArgumentParser(
         description="Compute class-wise SHAP feature importance for a CV fold."
     )
@@ -222,3 +224,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

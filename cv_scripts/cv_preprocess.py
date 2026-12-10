@@ -34,6 +34,8 @@ DEFAULT_CONFIG = os.path.join("configs", "cv_config.yaml")
 
 def main(config_path: str = DEFAULT_CONFIG) -> None:
     """Load raw CSV data, extract features and save full feature set."""
+    from validation_studio.legacy import require_legacy_opt_in
+    require_legacy_opt_in()
 
     print(f"🔍 Loading configuration from {config_path} so we know where the data lives…")
     with open(config_path) as f:
@@ -90,3 +92,4 @@ if __name__ == "__main__":
     config_arg = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CONFIG
     main(config_arg)
     print("🐗 Processing complete! 🦌")
+

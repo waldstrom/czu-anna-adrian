@@ -69,6 +69,8 @@ def setup_logger(log_path: str) -> logging.Logger:
 
 
 def main(config_path: str = DEFAULT_CONFIG) -> None:
+    from validation_studio.legacy import require_legacy_opt_in
+    require_legacy_opt_in()
     # Load the configuration file which tells us where data is stored and how to
     # set up the model. Think of this as the recipe for the whole pipeline.
     with open(config_path) as f:
@@ -587,3 +589,4 @@ if __name__ == "__main__":
     config_arg = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CONFIG
     main(config_arg)
     print("🐗 Processing complete! 🦌")
+

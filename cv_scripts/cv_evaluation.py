@@ -620,6 +620,8 @@ def _load_features_dataset(
 
 
 def main() -> None:
+    from validation_studio.legacy import require_legacy_opt_in
+    require_legacy_opt_in()
     parser = argparse.ArgumentParser(description="Advanced CV evaluation")
     parser.add_argument("--run-dir", required=True, help="Path to cv_run_* directory")
     parser.add_argument("--config", default=None, help="Optional path to cv_config.yaml")
@@ -1423,3 +1425,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

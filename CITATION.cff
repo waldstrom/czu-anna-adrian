@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: >-
+  Please cite the software using these metadata. The associated manuscript is
+  in preparation; update its citation when publication details are verified.
+type: software
+title: Red Deer Behavior Classification with XGBoost and Validation Studio
+authors:
+  - family-names: Meyer
+    given-names: Adrian F.
+    affiliation: University of Applied Sciences and Arts Northwestern Switzerland (FHNW)
+repository-code: https://github.com/waldstrom/czu-anna-adrian
+license: MIT
+abstract: >-
+  Local software for multisensor red-deer behavior classification, grouped
+  validation, nested model tuning and reproducible evaluation reports.
+  Study-specific performance requires verified data and completed analysis.
+preferred-citation:
+  type: unpublished
+  title: "Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach"
+  year: 2026
+  authors:
+    - family-names: Pilská
+      given-names: Anna
+    - family-names: Ježek
+      given-names: Miloš
+    - family-names: Silovský
+      given-names: Václav
+    - family-names: Holton
+      given-names: Mark
+    - family-names: Wilson
+      given-names: Rory
+    - family-names: Bartoš
+      given-names: Luděk
+    - family-names: Meyer
+      given-names: Adrian F.
+  notes: In preparation, as stated in the existing repository. No publication DOI has been assigned in this metadata.

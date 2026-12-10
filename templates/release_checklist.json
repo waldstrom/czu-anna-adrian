@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "purpose": "Author-completed reproducibility release checklist. This file does not publish or register anything.",
+  "status": "not_released",
+  "repository_url": "https://github.com/waldstrom/czu-anna-adrian",
+  "code_commit": null,
+  "software_version": null,
+  "archive_url": null,
+  "archive_doi": null,
+  "data_license": null,
+  "software_license": "MIT",
+  "author_approval_date": null,
+  "checks": [
+    {"id": "animal_identity", "complete": false, "evidence": null, "requirement": "Verify all animal and recording-session identifiers against study records."},
+    {"id": "raw_provenance", "complete": false, "evidence": null, "requirement": "Document sensor acquisition rates, prior processing, calibration, timestamps and synchronization."},
+    {"id": "annotation_metadata", "complete": false, "evidence": null, "requirement": "Provide selection rules, coverage denominators, ethogram, observers, agreement if measured, and exclusions."},
+    {"id": "analysis_plan", "complete": false, "evidence": null, "requirement": "Record the primary validation design and preplanned sensitivity analyses."},
+    {"id": "study_run", "complete": false, "evidence": null, "requirement": "Complete and inspect the actual study-data analysis, not only a synthetic smoke test."},
+    {"id": "code_and_environment", "complete": false, "evidence": null, "requirement": "Pin the exact code commit and save environment, configuration, random seeds and installation instructions."},
+    {"id": "inputs_and_labels", "complete": false, "evidence": null, "requirement": "Include permitted raw or analysis inputs, behavioral labels, mappings, exclusions and checksums."},
+    {"id": "splits_and_predictions", "complete": false, "evidence": null, "requirement": "Include split manifests, tuning histories and traceable out-of-fold predictions."},
+    {"id": "models", "complete": false, "evidence": null, "requirement": "Include fitted transformations, trained model artifacts and exact feature/class definitions."},
+    {"id": "results", "complete": false, "evidence": null, "requirement": "Include final metrics, per-animal/per-class support, uncertainty definitions, timing data, tables and figures."},
+    {"id": "reproduction", "complete": false, "evidence": null, "requirement": "Reproduce the selected analysis from the proposed release in a clean environment."},
+    {"id": "rights", "complete": false, "evidence": null, "requirement": "Confirm author permission, third-party rights and separate data/video licensing where needed."},
+    {"id": "manuscript_alignment", "complete": false, "evidence": null, "requirement": "Update the actual manuscript, supplements and response letter using verified completed results."},
+    {"id": "archive", "complete": false, "evidence": null, "requirement": "Create a versioned archive only after author review; record its real URL and DOI."},
+    {"id": "reviewer_access", "complete": false, "evidence": null, "requirement": "Verify that reviewers can access the complete intended release and instructions."}
+  ]
+}
