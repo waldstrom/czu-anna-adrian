@@ -23,7 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .demo import create_demo
-from .runtime import digest, now, read_json, write_json
+from .author_metadata import parse_metadata, template
+from .runtime import digest, now, read_json, write_json, visible_artifact
 
 ACTIVE = {"queued", "running", "cancelling"}
 MAX_UPLOAD = 512 * 1024 * 1024
@@ -31,7 +32,7 @@ MAX_UPLOAD = 512 * 1024 * 1024
 
 def capabilities() -> dict:
     versions = {}
-    for package in ("numpy", "pandas", "scipy", "scikit-learn", "optuna", "xgboost", "xgboost-cpu", "fastapi"):
+    for package in ("numpy", "pandas", "scipy", "scikit-learn", "optuna", "xgboost", "xgboost-cpu", "fastapi", "matplotlib"):
         try:
             versions[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
@@ -61,6 +62,22 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         if not path.is_dir():
             raise HTTPException(404, "Unknown item")
         return path
+
+    def worker_busy() -> bool:
+        for identifier, process in processes.items():
+            if process.poll() is None:
+                status = read_json(runs / identifier / "status.json", {}).get("status")
+                if status not in ACTIVE:
+                    # A worker writes its final status just before Python exits.
+                    # Reap that short shutdown rather than rejecting the next
+                    # user action after the interface already says completed.
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        return True
+                else:
+                    return True
+        return False
 
     def terminate(identifier: str, status: str):
         path = entity(runs, identifier)
@@ -123,8 +140,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/bootstrap")
     def bootstrap():
+        from .experiments import default_plan
         return {"config": default_config(), "capabilities": capabilities(), "session_token": token,
-                "workflow_version": 1, "storage": "Local project folder", "study": "Seven-animal red deer validation"}
+                "workflow_version": 2, "campaign_plan": default_plan(), "storage": "Local project folder", "study": "Seven-animal red deer validation"}
 
     def inspect(path: Path):
         try:
@@ -175,6 +193,28 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     def dataset(identifier: str):
         return read_json(entity(datasets, identifier) / "dataset.json")
 
+    @app.get("/api/templates/{filename}")
+    def metadata_template(filename: str):
+        try:
+            path = template(filename)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return FileResponse(path, filename=filename, media_type="text/csv")
+
+    @app.get("/api/datasets/{identifier}/metadata")
+    def get_metadata(identifier: str):
+        directory = entity(datasets, identifier)
+        return read_json(directory / "author_metadata.json") or parse_metadata()
+
+    @app.post("/api/datasets/{identifier}/metadata")
+    def set_metadata(identifier: str, payload: dict = Body(...)):
+        directory = entity(datasets, identifier)
+        record = parse_metadata(payload.get("animal_csv", ""), payload.get("annotation_csv", ""))
+        if not record["validation"]["ok"]:
+            raise HTTPException(422, {"message": "Correct the author metadata before saving.", "validation": record["validation"]})
+        write_json(directory / "author_metadata.json", record)
+        return record
+
     def checked_config(payload: dict) -> dict:
         config = payload.get("config")
         if not isinstance(config, dict):
@@ -197,6 +237,18 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         except (ValueError, TypeError, KeyError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
+    @app.post("/api/datasets/{identifier}/campaign-plan")
+    def campaign_plan(identifier: str, payload: dict = Body(...)):
+        from .experiments import plan_experiments
+        path = entity(datasets, identifier) / "input.csv"
+        plan = payload.get("plan")
+        if not isinstance(plan, dict):
+            raise HTTPException(422, "A prespecified comparison plan is required.")
+        try:
+            return plan_experiments(str(path), checked_config(payload), plan)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     def run_state(identifier: str, include_result=True):
         directory = entity(runs, identifier)
         value = read_json(directory / "status.json", {"id": identifier, "status": "failed", "error": "Run status file is unavailable."})
@@ -208,12 +260,14 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             value["result"] = read_json(directory / "result.json")
             request = read_json(directory / "request.json", {})
             value["config"] = request.get("config")
+            value["campaign"] = request.get("campaign")
+            value["metadata_validation"] = request.get("metadata", {}).get("validation")
             log = directory / "worker.log"
             if log.exists():
                 with log.open("rb") as stream:
                     stream.seek(max(0, log.stat().st_size-16000))
                     value["logs"] = stream.read().decode("utf-8", errors="replace")
-            value["artifacts"] = [str(p.relative_to(directory / "artifacts")).replace(os.sep, "/") for p in sorted((directory / "artifacts").rglob("*")) if p.is_file()]
+            value["artifacts"] = [str(p.relative_to(directory / "artifacts")).replace(os.sep, "/") for p in sorted((directory / "artifacts").rglob("*")) if visible_artifact(p, directory / "artifacts")]
         return value
 
     @app.get("/api/runs")
@@ -231,8 +285,22 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         split_result = preview_splits(str(source / "input.csv"), config)
         if not split_result.get("ok"):
             raise HTTPException(422, {"message": "Resolve the validation design checks before starting.", "splits": split_result})
+        campaign = payload.get("campaign")
+        plan = None
+        if campaign is not None:
+            if not isinstance(campaign, dict):
+                raise HTTPException(422, "The comparison plan must be an object.")
+            from .experiments import plan_experiments
+            plan = plan_experiments(str(source / "input.csv"), audit_result.get("config", config), campaign)
+            if not plan.get("ok") or not plan.get("can_run"):
+                raise HTTPException(422, {"message": "Resolve or explicitly exclude unavailable comparisons before starting.", "plan": plan})
+        author = read_json(source / "author_metadata.json", {})
+        metadata = parse_metadata(author.get("animal_csv", ""), author.get("annotation_csv", ""),
+                                  study=config.get("metadata", {}), known_animals={a["animal_id"] for a in audit_result["animals"]})
+        if not metadata["validation"]["ok"]:
+            raise HTTPException(422, {"message": "Author metadata need correction.", "validation": metadata["validation"]})
         with job_lock:
-            if any(p.poll() is None for p in processes.values()):
+            if worker_busy():
                 raise HTTPException(409, "A run is already active. Wait for it to finish or cancel it before starting another.")
             directory = runs / uuid.uuid4().hex
             directory.mkdir()
@@ -241,13 +309,17 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             # Canonical audited settings are what the worker executes.
             config = audit_result.get("config", config)
             request = {"dataset_path": str(source / "input.csv"), "dataset": {k:v for k,v in data.items() if k != "inspection"},
-                       "config": config, "demo": data["demo"]}
+                       "config": config, "demo": data["demo"], "kind": "campaign" if campaign is not None else "single",
+                       "campaign": campaign, "metadata": metadata}
             value = {"id": directory.name, "dataset_id": data["id"], "filename": data["filename"],
+                "kind": request["kind"], "operation": "analysis",
                 "demo": data["demo"], "status": "queued", "created_at": now(), "updated_at": now(),
                 "progress": {"stage": "queued", "message": "Starting the validation worker", "completed": 0, "total": 1}}
             write_json(directory / "request.json", request)
             write_json(directory / "status.json", value)
             write_json(directory / "artifacts" / "dataset_provenance.json", request["dataset"])
+            if plan:
+                write_json(directory / "planned_comparisons.json", plan)
             with (directory / "worker.log").open("wb") as log:
                 try:
                     process = subprocess.Popen([sys.executable, "-m", "validation_studio.worker", str(directory)],
@@ -259,6 +331,47 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     write_json(directory / "status.json", value)
                     raise HTTPException(500, value["error"]) from exc
             return value
+
+    @app.post("/api/runs/{identifier}/report")
+    def regenerate_report(identifier: str, payload: dict = Body(default=None)):
+        payload = payload or {}
+        with job_lock:
+            if worker_busy():
+                raise HTTPException(409, "Wait for the active run or report to finish, or cancel it first.")
+            directory = entity(runs, identifier)
+            value = run_state(identifier, False)
+            existing = (read_json(directory / "analysis_result.json") or read_json(directory / "result.json") or
+                        read_json(directory / "artifacts" / "report.json"))
+            if not existing or existing.get("status") != "completed":
+                raise HTTPException(409, "A completed analysis is required to generate its figures and tables.")
+            request = read_json(directory / "request.json")
+            if payload.get("use_current_metadata"):
+                source = entity(datasets, value["dataset_id"])
+                author = read_json(source / "author_metadata.json", {})
+                metadata = parse_metadata(author.get("animal_csv", ""), author.get("annotation_csv", ""),
+                    study=payload.get("study_metadata", request.get("config", {}).get("metadata", {})))
+            else:
+                metadata = request.get("metadata") or parse_metadata(study=request.get("config", {}).get("metadata", {}))
+            if not metadata["validation"]["ok"]:
+                raise HTTPException(422, {"message": "Author metadata need correction.", "validation": metadata["validation"]})
+            # Keep the original model/config request intact. The report records
+            # the separately selected author-record snapshot and source hashes.
+            write_json(directory / "report_request.json", {"metadata": metadata, "created_at": now(),
+                "use_current_metadata": bool(payload.get("use_current_metadata")), "source_analysis_sha256": digest(directory / "analysis_result.json") if (directory / "analysis_result.json").exists() else None})
+            (directory / "cancel.requested").unlink(missing_ok=True)
+            value.update(status="queued", operation="report", error=None, updated_at=now(),
+                progress={"stage": "publication", "message": "Regenerating figures and tables from the completed analysis", "completed": 0, "total": 1})
+            write_json(directory / "status.json", value)
+            with (directory / "worker.log").open("ab") as log:
+                try:
+                    processes[identifier] = subprocess.Popen([sys.executable, "-m", "validation_studio.worker", str(directory), "--report-only"],
+                        cwd=Path(__file__).resolve().parent.parent, stdout=log, stderr=subprocess.STDOUT,
+                        env={**os.environ, "PYTHONUNBUFFERED": "1", "MPLBACKEND": "Agg"})
+                except OSError as exc:
+                    value.update(status="failed", error=f"Could not start report worker: {exc}")
+                    write_json(directory / "status.json", value)
+                    raise HTTPException(500, value["error"]) from exc
+            return run_state(identifier)
 
     @app.get("/api/runs/{identifier}")
     def get_run(identifier: str):
@@ -282,7 +395,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         temporary = directory / (".export-" + uuid.uuid4().hex + ".zip")
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
             for path in sorted((directory / "artifacts").rglob("*")):
-                if path.is_file():
+                if visible_artifact(path, directory / "artifacts"):
                     archive.write(path, str(path.relative_to(directory)).replace(os.sep, "/"))
             for name in ("status.json", "result.json", "worker.log"):
                 if (directory / name).exists():
@@ -290,7 +403,10 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             request = read_json(directory / "request.json", {})
             write_json(directory / "export_config.json", request.get("config", {}))
             archive.write(directory / "export_config.json", "config.json")
-            archive.writestr("READ_ME.txt", f"Red Deer Validation Studio\nRun status: {value['status']}\nSynthetic demonstration: {value.get('demo', False)}\nRaw data included: {include_data}\nOnly completed study-data runs provide validation estimates. Synthetic results and partial files are not study evidence.\nDataset SHA256 and filename are recorded in artifacts/dataset_provenance.json.\nRe-run from the project with the same dataset and config.json.\nAnimal bootstrap intervals describe observed held-out predictions conditional on these fitted models and seven sampled animals; they do not establish population-wide generalization.\n")
+            if request.get("campaign") is not None:
+                write_json(directory / "export_campaign.json", request["campaign"])
+                archive.write(directory / "export_campaign.json", "campaign.json")
+            archive.writestr("READ_ME.txt", f"Red Deer Validation Studio\nRun status: {value['status']}\nSynthetic demonstration: {value.get('demo', False)}\nFull uploaded source CSV included: {include_data}\nThe short source excerpt used in the signal figure and the source data for figures/tables are included.\nOnly completed study-data runs provide validation estimates. Synthetic results and partial files are not study evidence.\nDataset SHA256 and filename are recorded in artifacts/dataset_provenance.json.\nRe-run with the same dataset, config.json and campaign.json when present.\nAnimal bootstrap intervals describe observed held-out predictions conditional on these fitted models and sampled animals; they do not establish population-wide generalization.\n")
             if include_data:
                 # Resolve through the registered ID, never a client-supplied path.
                 data_path = entity(datasets, value["dataset_id"]) / "input.csv"
@@ -302,9 +418,19 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     def artifact(identifier: str, filename: str):
         directory = entity(runs, identifier) / "artifacts"
         path = (directory / filename).resolve()
-        if not path.is_relative_to(directory.resolve()) or not path.is_file():
+        if not path.is_relative_to(directory.resolve()) or not visible_artifact(path, directory.resolve()):
             raise HTTPException(404, "Unknown result file")
         return FileResponse(path, filename=path.name)
+
+    @app.get("/api/runs/{identifier}/view/{filename:path}")
+    def view_artifact(identifier: str, filename: str):
+        directory = entity(runs, identifier) / "artifacts"
+        path = (directory / filename).resolve()
+        if not path.is_relative_to(directory.resolve()) or not visible_artifact(path, directory.resolve()):
+            raise HTTPException(404, "Unknown result file")
+        if path.suffix.lower() not in {".html", ".png", ".svg", ".pdf", ".jpg", ".jpeg", ".txt"}:
+            raise HTTPException(415, "Download this artifact to inspect its data.")
+        return FileResponse(path, content_disposition_type="inline")
 
     static = Path(__file__).parent / "static"
     if static.exists():

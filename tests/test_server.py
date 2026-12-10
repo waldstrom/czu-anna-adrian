@@ -66,6 +66,35 @@ def test_local_session_and_artifact_boundaries(client):
     assert browser.get("/api/runs/invalid/files/input.csv").status_code == 404
 
 
+def test_author_metadata_and_campaign_launch_gate(client):
+    browser, bootstrap = client
+    dataset, config = demo_config(client)
+    endpoint = f"/api/datasets/{dataset['id']}"
+    template = browser.get("/api/templates/annotation_metadata.csv")
+    assert template.status_code == 200
+    assert template.text.startswith("record_type,animal_id")
+    assert browser.get("/api/templates/arbitrary.csv").status_code == 404
+    assert browser.get(endpoint + "/metadata").json()["validation"]["annotation_rows"] == 0
+    records = {"animal_csv": "animal_id,site_id\n001,site-A\nNA,site-B\n",
+               "annotation_csv": "record_type,animal_id,video_id,video_duration_hours,video_duration_unit\nrecording_summary,001,v1,2,camera_hours\n"}
+    saved = browser.post(endpoint + "/metadata", json=records)
+    assert saved.status_code == 200, saved.text
+    assert [a["animal_id"] for a in saved.json()["animals"]] == ["001", "NA"]
+    assert browser.get(endpoint + "/metadata").json()["animal_csv"] == records["animal_csv"]
+    invalid = browser.post(endpoint + "/metadata", json={"animal_csv": "site_id\nA\n"})
+    assert invalid.status_code == 422
+    assert browser.get(endpoint + "/metadata").json()["animal_csv"] == records["animal_csv"]
+    config["input_stage"] = "preprocessed"
+    plan = {"temporal_windows": [], "acquisition_hz": [5], "feature_sets": [],
+            "pose_addition": False, "other_policies": [], "temporal_holdout": False}
+    preview = browser.post(endpoint + "/campaign-plan", json={"config": config, "plan": plan})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["ok"] and not preview.json()["can_run"]
+    blocked = browser.post("/api/runs", json={"dataset_id": dataset["id"], "config": config, "campaign": plan})
+    assert blocked.status_code == 422, blocked.text
+    assert browser.get("/api/runs").json() == {"runs": []}
+
+
 def test_real_worker_export_and_cancel(client):
     browser, bootstrap = client
     dataset, config = demo_config(client)
@@ -83,6 +112,17 @@ def test_real_worker_export_and_cancel(client):
     assert state["result"]["models"]["random_forest"]["pooled"]["n_windows"] > 0
     assert len(state["result"]["reviewer_readiness"]) == 32
     assert all(item["decision"] == "pending" for item in state["result"]["reviewer_readiness"])
+    publication = state["result"]["publication"]
+    assert publication["demo"] is True
+    assert len(publication["figures"]) >= 18
+    confusion = next(f for f in publication["figures"] if f["id"] == "F04")
+    assert set(confusion["files"]) == {"png", "svg", "pdf"}
+    inline = browser.get(f"/api/runs/{run['id']}/view/{publication['report_html']}")
+    assert inline.status_code == 200
+    assert "SYNTHETIC DEMONSTRATION" in inline.text
+    assert "attachment" not in inline.headers.get("content-disposition", "")
+    assert browser.get(f"/api/runs/{run['id']}/view/%2e%2e%2frequest.json").status_code == 404
+    assert browser.get(f"/api/runs/{run['id']}/view/metrics_summary.json").status_code == 415
     report = browser.get(f"/api/runs/{run['id']}/download")
     assert report.status_code == 200
     with zipfile.ZipFile(io.BytesIO(report.content)) as archive:
@@ -98,9 +138,35 @@ def test_real_worker_export_and_cancel(client):
     with_data = browser.get(f"/api/runs/{run['id']}/download?include_data=true")
     with zipfile.ZipFile(io.BytesIO(with_data.content)) as archive:
         assert "input.csv" in archive.namelist()
+    # Updating author records must regenerate publication files without touching
+    # any fitted predictions, tuning trials or the original model configuration.
+    before_predictions = browser.get(f"/api/runs/{run['id']}/files/predictions_oof.csv").content
+    before_trials = browser.get(f"/api/runs/{run['id']}/files/tuning_trials.csv").content
+    before_config = browser.get(f"/api/runs/{run['id']}/files/config.json").content
+    author_csv = "animal_id,site_id\n001,verified-site\nNA,verified-site\n"
+    assert browser.post(f"/api/datasets/{dataset['id']}/metadata", json={"animal_csv": author_csv}).status_code == 200
+    regenerated = browser.post(f"/api/runs/{run['id']}/report", json={"use_current_metadata": True,
+        "study_metadata": {"selection_rules": "Explicitly supplied for the synthetic check."}})
+    assert regenerated.status_code == 200, regenerated.text
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        state = browser.get(f"/api/runs/{run['id']}").json()
+        if state["status"] not in {"queued", "running"}:
+            break
+        time.sleep(.2)
+    assert state["status"] == "completed", state
+    assert state["operation"] == "report"
+    assert browser.get(f"/api/runs/{run['id']}/files/predictions_oof.csv").content == before_predictions
+    assert browser.get(f"/api/runs/{run['id']}/files/tuning_trials.csv").content == before_trials
+    assert browser.get(f"/api/runs/{run['id']}/files/config.json").content == before_config
+    assert browser.get(f"/api/runs/{run['id']}/files/author_metadata/animal_metadata.csv").text == author_csv
+    metadata = browser.get(f"/api/runs/{run['id']}/files/author_metadata/metadata.json").json()
+    assert metadata["study"]["selection_rules"].startswith("Explicitly supplied")
     # Cancellation must terminate an actual process and preserve an honest state.
     config["tuning"]["trials"] = 20
-    pending = browser.post("/api/runs", json={"dataset_id": dataset["id"], "config": config}).json()
+    next_run = browser.post("/api/runs", json={"dataset_id": dataset["id"], "config": config})
+    assert next_run.status_code == 200, next_run.text
+    pending = next_run.json()
     cancelled = browser.post(f"/api/runs/{pending['id']}/cancel")
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"

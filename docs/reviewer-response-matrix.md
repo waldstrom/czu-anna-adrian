@@ -15,6 +15,12 @@ The source audit found substantive implementation issues, including test-set sco
 
 Use these as separate evidence states. A comment can have implemented support while still requiring a run and author information. Do not mark all comments resolved after a successful smoke test.
 
+## Automatic evidence package
+
+The **Full reviewer analysis** workflow now executes prespecified window/rate/feature/pose comparisons and creates the primary figures, supplementary figures, exact tables, captions, HTML report and PDF atlas directly from the resulting artifacts. The [reviewer output catalog](reviewer-output-catalog.md) maps the individual files to all 32 comments. Each report's `publication_outputs` links and machine-readable evidence index distinguish generated outputs from pending facts; reviewer decisions remain pending until an author evaluates the evidence.
+
+The campaign adds common-annotated-time comparisons alongside native scenario metrics, so changing retained time is visible. Annotation/deployment CSVs populate documentary tables without being used as predictors. Reports can be regenerated with explicitly updated author records after fitting; model predictions and tuning histories are preserved.
+
 ## Major comments
 
 | ID and easy summary | Support and evidence location | Remaining evidence/status |

@@ -1,6 +1,6 @@
 # Red Deer Behavior Classification with XGBoost
 
-This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. The Studio guides the user through CSV mapping, animal-aware validation, matched XGBoost/Random Forest tuning, reporting and the outstanding reviewer actions.
+This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. The Studio guides the user through CSV mapping, animal-aware validation, matched XGBoost/Random Forest tuning, prespecified sensitivity analyses and a complete figure/table export. Each completed run produces captioned publication figures, exact source tables, a browsable HTML report and a PDF figure atlas.
 
 **The revised scientific results still need to be generated from correctly identified animal data.** The new workflow supplies the analysis and reporting machinery. It does not turn historical random-split scores into independent validation results, supply missing observations, or establish transferability to free-ranging deer.
 
@@ -38,9 +38,28 @@ The existing columns `Acc_x sm`, `Acc_y sm`, `Acc_z sm` and `VeDBA` may already 
 2. Check recording continuity, sensor provenance and the treatment of `Other`. The default retains `Other`; exclusions must be explicit and reported.
 3. Select leave-one-animal-out validation. With seven animals, this produces seven outer test folds. The default tuning uses three inner grouped folds and 20 Optuna trials for each algorithm in each outer fold.
 4. Review the split manifest, class support and warnings before starting. A class absent from a training fold cannot be learned in that fold.
-5. Read per-animal and per-class results alongside pooled out-of-fold metrics. Use the reviewer matrix to identify the author information, additional data and external release work that remain.
+5. In **Models**, choose **Full reviewer analysis**, review the proposed comparisons and estimated workload, then start the campaign. The default one-factor-at-a-time plan covers 0.1/1/2/3-second feature windows, 10/5/2/1-Hz acquisition sensitivities, sensor ablations and pitch/roll. Equivalent settings reuse the baseline. Invalid or unavailable experiments must be corrected or explicitly skipped.
+6. Open **Results** to inspect the main figures, supplementary figures and table gallery. Download individual PNG/SVG/PDF figures, CSV/Markdown/LaTeX/HTML tables, the self-contained report, the figure atlas or the complete evidence ZIP.
+7. Add verified annotation/deployment records using the blank templates in the audit step. **Regenerate figures and tables** can refresh a completed report with explicitly selected metadata without repeating model fitting. Use the reviewer evidence index to track the remaining author facts and external release work.
 
-Predefine separate sensitivity runs for window duration, acquisition-rate simulations, feature groups and pose features. Do not select the most favorable configuration by repeatedly examining the same outer test results and then present that score as untouched confirmatory performance.
+The full preset enables held-out sensor-family importance visibly in the interface. If it is disabled, the corresponding figure stays pending. Acquisition experiments require raw inputs; an explicitly selected processed-input diagnostic remains labeled as such. Predefine the comparisons before running them. Choosing a favorable configuration from the outer results does not create a new untouched confirmatory test.
+
+## Figures and tables produced automatically
+
+![Publication gallery from a completed synthetic verification run](docs/images/reviewer-publication-gallery.png)
+
+The [output catalog](docs/reviewer-output-catalog.md) maps every figure/table to the reviewer comments and the artifacts used to calculate it. The package includes the source collar photograph, a deterministic labeled sensor excerpt, sensor-family importance, absolute and normalized confusion matrices, the validation diagram, class metrics, animal/class/bout coverage, conditional uncertainty, ROC/precision-recall curves, RF/XGBoost effects, measured runtimes and tuning records. A full campaign adds window-duration tables, acquisition-rate comparisons, feature/pose ablations, retained-time coverage and paired effects on common annotated times.
+
+The HTML report and manifest distinguish generated outputs from missing evidence. No agreement statistic, video-selection denominator or calibration record is invented. Original figure numbering is documented in the catalog; the new validation diagram occupies the previously missing Figure 5 slot as a proposed revised layout.
+
+For unattended execution, use the same pipeline from Python:
+
+```bash
+python -m validation_studio.run --data study.csv --config config.json --full-review --output results/revision --zip
+python -m validation_studio.run --render-existing results/revision --zip
+```
+
+Use a configuration exported from the interface so the column mapping and input provenance are explicit. See the [campaign and command-line guide](docs/validation-studio.md#5-generate-the-full-reviewer-package) for custom plans, metadata imports and preflight-only checks.
 
 ## Read next
 
@@ -48,6 +67,7 @@ Predefine separate sensitivity runs for window duration, acquisition-rate simula
 |---|---|
 | [Validation checks](docs/validation-checks.md) | Recorded engine, service and browser verification |
 | [Validation Studio guide](docs/validation-studio.md) | Input mapping, validation modes, temporal settings, output files and interpretation |
+| [Reviewer figure/table catalog](docs/reviewer-output-catalog.md) | Automatic outputs, source data, reviewer IDs and prerequisites |
 | [Reviewer response matrix](docs/reviewer-response-matrix.md) | All 32 comments, implementation support and unresolved evidence |
 | [Manuscript revision drafts](docs/manuscript-revisions.md) | Before/after wording anchored to the supplied manuscript; conditional text is marked |
 | [Animal metadata template](templates/animal_metadata.csv) | Individual and deployment information |
@@ -60,7 +80,7 @@ The interface's **Manuscript decisions** link opens the interactive review: 32 r
 
 | Path | Contents |
 |---|---|
-| `validation_studio/` | Local web application and animal-aware validation engine |
+| `validation_studio/` | Local web application, validation/campaign engines and publication exporters |
 | `docs/` | Workflow instructions, source audit, reviewer mapping and manuscript drafts |
 | `templates/` | Blank author metadata and release planning templates |
 | `tests/` | Focused checks for the revised workflow |

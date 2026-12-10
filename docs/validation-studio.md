@@ -123,7 +123,72 @@ Use the emitted feature definitions to describe the new model; do not copy the h
 
 The optional importance analysis jointly permutes a sensor family's columns across held-out feature rows, then records the decrease in recall by class. `importance_raw.csv` preserves signed results. `importance_normalised.csv` clips negative mean decreases to zero for relative shares and leaves shares undefined when no positive total exists. Correlated predictors, unequal feature-family sizes, perturbations outside the data distribution and small sampled class support limit interpretation. This explicitly documented new statistic is not automatically the method behind the manuscript's historical Figure 3.
 
-## 5. Read run outputs
+## 5. Generate the full reviewer package
+
+The **Models** step offers a single analysis or **Full reviewer analysis**. Both produce the primary publication report automatically. A full campaign also runs the prespecified sensitivity settings and builds their comparison figures/tables. The [output catalog](reviewer-output-catalog.md) gives every output ID, reviewer mapping and prerequisite.
+
+### Plan the analyses before fitting
+
+![Campaign preflight in the browser, using synthetic verification data](images/reviewer-campaign-plan.png)
+
+| Comparison | Default requests | What stays comparable |
+|---|---|---|
+| Temporal feature support | 0.1, 1, 2 and 3 s | Native acquisition, feature family, model budget and animal holdouts; stride equals each requested width |
+| Acquisition sensitivity | 10, 5, 2 and 1 Hz | Feature duration, sensor family, model budget and animal holdouts; requires appropriate raw samples |
+| Sensor alternatives | Combined, acceleration-only and invariant | Timing, tuning budget and animal holdouts |
+| Pose addition | Baseline with gravity-derived pitch/roll added | Baseline inputs and validation design |
+| Optional `Other` sensitivity | Explicit keep/exclude requests | Interpretation includes the change in modeled label support |
+| Optional temporal holdout | Contiguous-time evaluation | A different prediction target, shown descriptively rather than as an equivalent new-animal test |
+
+The plan varies one factor at a time. It does not execute a Cartesian product. With default raw 10-Hz inputs, equivalent baseline requests collapse to ten unique configurations. The preview shows reuse, requested/actual filter support, invalid or skipped configurations, retained-window counts, exact holdout groups, optimization trials and estimated model fits. At seven outer folds, three inner folds, two algorithms and 20 trials, that default plan entails 2,800 optimization trials and 8,540 total model fits. Importance permutations and report rendering add computation beyond those fits. The interface displays the workload before starting.
+
+The primary baseline is retained regardless of the sensitivity results. Optional final deployment fitting happens only for that baseline. Sensitivity results do not silently choose or refit a winning configuration.
+
+For reduced-rate runs, the default filter policy approximates the baseline smoothing duration with an admissible odd sample count at each rate. Exact equality is often impossible, especially at 1 Hz. The manifest records requested and actual sample counts, durations and polynomial orders. The alternative fixed-sample policy explicitly changes physical smoothing duration and is reported as an additional confound. Raw point decimation remains a sampling approximation, not a measurement of device battery life.
+
+Preprocessed inputs cannot silently satisfy the acquisition experiment. Either provide verified raw measurements, deselect the unavailable rate comparisons, or explicitly permit a processed-input diagnostic. That diagnostic is labeled separately and leaves the raw-acquisition reviewer request unresolved. Invalid requests stop launch unless the user explicitly chooses to skip them; skipped analyses remain visible in the package.
+
+### Read performance together with coverage
+
+Each scenario retains its native window-based metrics. Different durations and transition policies can retain different moments. The campaign therefore also projects nonoverlapping out-of-fold predictions onto the original annotated sample times, intersects baseline and variant coverage, and recomputes metrics on the same original observations. The original sample label is the truth for this comparison, including when majority-label windows were used for model fitting.
+
+Each comparison has its own baseline intersection. A common-support baseline for one variant cannot be reused as the baseline for another. Coverage tables show the excluded time and classes; common-support performance does not erase this loss. Paired intervals resample whole animals' fixed confusion counts and remain conditional on the fitted models. If test groups or prediction targets differ, the output explains why matched inference is withheld. There is no automatic p-value or winner.
+
+### Figure and table exports
+
+Generated figures have 300-dpi PNG and vector SVG/PDF versions. Each table has CSV, Markdown, LaTeX and HTML versions; very wide LaTeX tables use a documented long layout. Captions identify the measured quantities, denominators, missing support and sources. A self-contained HTML report embeds the figure previews and table previews, and a PDF atlas contains the figures with their captions. The ZIP also contains the complete table data, prediction records, configuration, trial history, software/source fingerprints and reviewer evidence index.
+
+`publication/` holds a single analysis's report. A campaign keeps all analysis artifacts under `scenarios/<scenario-id>/`, generates the full primary report under the baseline scenario, and combines it with sensitivity outputs under `campaign_publication/`. A machine-readable `manifest.json` provides the paths, status, reviewer IDs and hashes. The browser gallery uses this manifest, so missing evidence appears as a pending output with a reason.
+
+Figure 1 uses the original supplied collar photograph, with its provenance retained. Figure 2 uses the first 60 seconds of the first continuous available segment, capped at 10,000 source samples, chosen without inspecting model performance. The short excerpt and exact plotted data are exported. The default ZIP omits the full uploaded CSV but includes this excerpt. Explicitly choosing the data-inclusive ZIP adds the complete sensor input.
+
+### Update a report without refitting
+
+After a completed analysis, **Regenerate figures and tables** checks the saved analysis artifacts against their recorded hashes, then reuses the predictions and trial results. A missing or changed analysis file stops the refresh rather than mixing altered data with original summary scores. By default it uses the frozen author records. The explicit current-metadata option substitutes the selected annotation/deployment records and study-description fields, while retaining the original model configuration. A regeneration record and a separate publication software fingerprint document this operation. Predictions and optimization results are not recomputed. Previously completed reports are preserved if a new render fails; the job status records that failure.
+
+Changing a model, validation split, feature setting or input observations requires a new analysis. A report refresh is appropriate for captions, verified author records and updated publication formatting.
+
+### Run the same pipeline without the browser
+
+Export the configured model settings from the interface, then run:
+
+```bash
+python -m validation_studio.run --data study.csv --config config.json --full-review --output results/revision --zip
+```
+
+The full-review command enables importance and uses the documented default comparison plan. For a custom plan, copy [reviewer_campaign.json](../templates/reviewer_campaign.json), edit the lists, and replace `--full-review` with `--campaign reviewer_campaign.json`. Set `importance.enabled` explicitly in the exported configuration when using a custom plan. A single run omits both campaign flags.
+
+Use `--plan-only` to write the preflight without fitting. The same output directory can subsequently be used for the actual run while it contains only a preflight. Existing completed/partial analysis directories are protected from overwrite. Optional `--animal-metadata animal_metadata.csv` and `--annotation-metadata annotation_metadata.csv` import the documentary records.
+
+```bash
+python -m validation_studio.run --data study.csv --config config.json --campaign reviewer_campaign.json --output results/revision --plan-only
+python -m validation_studio.run --data study.csv --config config.json --campaign reviewer_campaign.json --output results/revision --animal-metadata animal_metadata.csv --annotation-metadata annotation_metadata.csv --zip
+python -m validation_studio.run --render-existing results/revision --zip
+```
+
+Passing metadata files with `--render-existing` explicitly replaces those author records for the report. Without them it uses the original run snapshot. `--demo` marks a user-provided synthetic input and all publication outputs as demonstration material. The browser's built-in demo is labeled automatically.
+
+## 6. Read run outputs
 
 | Output | Purpose |
 |---|---|
@@ -168,9 +233,11 @@ Outer-fold model files are evaluation artifacts, each fitted without its own hel
 
 For programmatic prediction, `validation_studio.engine.predict_csv` accepts a new recording CSV and a trusted final bundle. Behavior labels are not required or used as predictors. It applies saved feature construction and fitted transformations and writes predictions with a metadata sidecar when an output path is supplied. Final models still force inputs into modeled classes; they do not provide a validated unknown-behavior rejection scheme. Validate new deployment conditions before ecological interpretation.
 
-## 6. Complete author information and release records
+## 7. Complete author information and release records
 
 The [animal](../templates/animal_metadata.csv) and [annotation](../templates/annotation_metadata.csv) metadata templates are header-only forms with no invented study records. Fill them from source logs; unknown values should remain explicitly unknown. They are documentary companion files, not additional predictor tables or substitutes for correct IDs in the sensor CSV.
+
+Download and upload these CSVs in the browser's audit step. The interface validates their columns and numeric fields, preserves literal animal IDs, and reports incomplete records. The exact source CSVs and hashes accompany each run. Uploaded records populate the study metadata, annotation-accounting, synchronization and observer-agreement tables. Unknown facts remain pending.
 
 Use one animal-metadata row per deployment/session, retaining the same animal ID across repeated deployments. For annotation metadata, use `record_type` to distinguish a recording summary, a behavior summary or an agreement assessment. Put video-level hours on recording-summary rows and class-specific hours/counts on behavior-summary rows; do not sum repeated recording metadata across behaviors. Record whether duration means camera-hours or focal-animal hours in `video_duration_unit`.
 

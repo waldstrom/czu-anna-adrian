@@ -41,3 +41,8 @@ def digest(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(chunk)
     return value.hexdigest()
+
+
+def visible_artifact(path: Path, root: Path) -> bool:
+    """Do not expose transactional report workspaces or half-written files."""
+    return path.is_file() and all(not part.startswith(".") for part in path.relative_to(root).parts)

@@ -88,7 +88,7 @@ Other-label policy was `{config['other_policy']}` and transition-window policy w
         pooled = record["pooled"]
         text += f"- {name}: {pooled['n_windows']} held-out windows; accuracy {pooled['accuracy']:.6f}; macro F1 {pooled['macro_f1']:.6f}. Per-class estimates and the complete confusion matrix are in `metrics_summary.json`.\n"
     text += """
-Macro F1 averages classes present in the evaluated data. One-versus-rest ROC AUC and average precision require both positives and negatives and their eligible class counts are reported. Undefined metrics remain missing. Accuracy is the sum of the confusion-matrix diagonal divided by its total. Interval estimates resample entire animals' fixed held-out predictions and are conditional on the fitted models; they do not include model-refitting uncertainty. Seven animals provide limited independent replication. No naive repeated-fold significance test was performed.
+Macro F1 averages classes present in the evaluated data. One-versus-rest ROC AUC and average precision require both positives and negatives and their eligible class counts are reported. Undefined metrics remain missing. Accuracy is the sum of the confusion-matrix diagonal divided by its total. Interval estimates resample entire animals' fixed held-out predictions and are conditional on the fitted models; they do not include model-refitting uncertainty. The observed animals provide limited independent replication; report their actual number and shared herd/site conditions. No naive repeated-fold significance test was performed.
 
 ## Required author completion
 

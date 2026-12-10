@@ -93,6 +93,22 @@ def _write_json(path, value):
     Path(path).write_text(json.dumps(_jsonable(value), indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
 
 
+def _write_sensor_excerpt(frame, config, output_dir):
+    out = Path(output_dir)
+    # A deterministic illustration of the actual imported signals. This is a
+    # descriptive source excerpt, never a model-selection or training input.
+    first_segment = frame.loc[frame["_segment"] == frame["_segment"].iloc[0]]
+    excerpt = first_segment.loc[(first_segment["_time_ns"] - first_segment["_time_ns"].iloc[0]) < 60e9].head(10000)
+    excerpt_columns = ["_row_id", "_animal", "_session", "_timestamp", "_label"] + [
+        c for c in ["acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z"] if c in excerpt]
+    excerpt[excerpt_columns].rename(columns={"_row_id": "row_id", "_animal": "animal_id", "_session": "session_id",
+        "_timestamp": "timestamp", "_label": "behavior"}).to_csv(out / "sensor_excerpt.csv", index=False)
+    _write_json(out / "sensor_excerpt.json", {"selection": "First continuous segment in animal/session/time order; first 60 seconds, capped at 10000 native samples. Not selected by classification performance.",
+        "input_stage": config["input_stage"], "sampling_hz": config["sampling_hz"], "rows": len(excerpt),
+        "animal_id": str(excerpt["_animal"].iloc[0]), "session_id": str(excerpt["_session"].iloc[0]),
+        "source_columns": config["columns"], "note": "These are imported sensor values before new filtering; preprocessed inputs are not relabeled as raw measurements."})
+
+
 def _sha(path):
     h = hashlib.sha256()
     with open(path, "rb") as stream:
@@ -594,6 +610,7 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     _write_json(out / "audit.json", audit)
     if not audit["ok"]:
         raise DatasetValidationError("Dataset/configuration audit failed: " + "; ".join(e["message"] for e in audit["errors"]), audit)
+    _write_sensor_excerpt(frame, config, out)
     try:
         import optuna
     except ImportError as exc:
@@ -667,6 +684,10 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
             "inner": [{"fold": i, "train": a.diagnostics, "validation": b.diagnostics} for i, a, b in inner_batches]})
         summary = next(v for v in split_summaries if v["fold"] == fold)
         summary.update(train_windows=len(train.X), test_windows=len(test.X),
+            train_class_windows={str(k): int(v) for k, v in pd.Series(train.y).value_counts().items()},
+            test_class_windows={str(k): int(v) for k, v in pd.Series(test.y).value_counts().items()},
+            retained_train_seconds=len(train.X) * float(config["features"]["window_seconds"]),
+            retained_test_seconds=len(test.X) * float(config["features"]["window_seconds"]),
             inner_folds=[_fold_summary(item) for item in inner_plans[fold]])
         for model_index, name in enumerate(config["models"]):
             tune_start = time.perf_counter()
