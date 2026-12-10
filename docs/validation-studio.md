@@ -19,17 +19,24 @@ The interface is served on localhost. Inputs and outputs are stored under `.vali
 
 ### If the opening screen does not finish loading
 
-If the launcher reports `Application startup complete` but the page stays at **Opening your validation workspace**, check whether its request log contains `GET /api/bootstrap`. Successful downloads of `/`, `styles.css`, and `app.js` alone do not show that the browser executed the interface code.
+**No existing dataset, trained model, or saved run is required.** Version **0.4.2** opens the Data screen after connecting to the analysis service. Run history loads separately; a slow, unavailable, or empty history cannot prevent a new analysis. This path is verified with a nonexistent workspace folder and empty browser storage before importing any test data.
 
-Version **0.4.1** fixes two reproducible causes: Windows file associations causing JavaScript to be sent as `text/plain`, which the browser refuses to execute, and an older cached HTML page being combined with newer JavaScript. The server now supplies explicit HTML, JavaScript, and CSS content types and fresh bundled interface files. Browser MIME checks and the existing content-security policy remain enabled. Python documents the Windows registry behavior in [mimetypes](https://docs.python.org/3.12/library/mimetypes.html); the browser's script-type checks are described in [MDN's nosniff documentation](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Content-Type-Options).
+If the launcher reports `Application startup complete` but the page stays at **Opening your validation workspace**, check whether its request log contains a completed `GET /api/bootstrap`. Successful downloads of `/`, `styles.css`, and `app.js` alone do not show that the browser executed the interface code.
+
+Open `http://127.0.0.1:8765/static/startup.js` to check the installed interface. **A 404 for that file means the server is serving an older or incomplete copy**, because the file has been included since version 0.4.1. Creating a run cannot resolve that missing file. Verify the feature branch and code folder before changing analysis settings.
 
 To apply the fix:
 
 1. Press **Ctrl+C** in the running launcher window.
-2. Update the `codex/reviewer-validation-studio-20261210` branch. From the repository directory, run `git pull --ff-only` or use your Git client's pull action.
-3. Start `launch_validation_studio.bat` again, then press **Ctrl+Shift+R** in the Studio browser tab once to replace responses cached before the fix.
+2. Fetch and switch to `codex/reviewer-validation-studio-20261210`, then pull with `git pull --ff-only`. Stop if Git reports an error; launching afterward could reopen the older code. Check that `validation_studio/static/startup.js` exists.
+3. Start `launch_validation_studio.bat` again. The terminal now prints **version 0.4.2**, the build and instance identifiers, process ID, and absolute code/data folders. It opens the browser only after that exact server is ready, using an instance-specific URL.
+4. Compare the version/build in the page footer with the terminal. The always-visible **Startup diagnostics** link opens `/diagnostics`, which works without JavaScript or an external stylesheet. `/api/status` provides the same running-code identity and asset checksums as JSON without a session token or model data.
 
-A separate startup script now displays **The workspace could not start**, a reload button, and expandable technical details if the main interface cannot load or fails before connecting. Initial connection and draft-restoration requests have a 15-second timeout per request and offer reconnection on service failure; this timeout is not applied to uploads, model runs, or their analysis requests. If a problem remains, include the visible technical details or browser-console error with the launcher log.
+The launcher reserves the requested port before creating the application. If the port is already in use, it stops with an explicit message instead of opening the previous process or modifying its run statuses. Close the previous launcher, or explicitly select another port with `launch_validation_studio.bat --port 8766`; use the URL printed by that invocation. Incomplete interface checkouts are rejected with the missing filenames.
+
+The earlier Windows MIME and cache fixes remain: explicit HTML, JavaScript, and CSS content types, fresh interface responses, and build-specific asset URLs. Python documents the Windows registry behavior in [mimetypes](https://docs.python.org/3.12/library/mimetypes.html); the browser's script-type checks are described in [MDN's nosniff documentation](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Content-Type-Options).
+
+The startup guard is embedded before the stylesheet and main script, with an exact content-security-policy hash. It can therefore report a stalled stylesheet or script even when deferred application code cannot execute. It displays **The workspace could not start**, reload and diagnostics links, and expandable technical details. Initial connection and draft-restoration requests have a 15-second timeout per request; this timeout is not applied to uploads, model runs, or their analysis requests. Saved drafts survive connection failures. If a problem remains, include the diagnostics identity and visible technical details or browser-console error with the launcher log.
 
 ## 1. Map and audit the input
 

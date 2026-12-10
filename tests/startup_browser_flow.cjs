@@ -1,7 +1,9 @@
 /* Real Chromium startup regressions. Start the local Studio service first.
  * Uses one real synthetic-data import and audit; never starts model fitting.
  * Optional: STUDIO_URL, PLAYWRIGHT_MODULE, STUDIO_CHROMIUM_MODULE,
- * STUDIO_SCREENSHOTS, STUDIO_BROWSER_REPORT. The failure cases deliberately
+ * STUDIO_SCREENSHOTS, STUDIO_BROWSER_REPORT, STUDIO_EXPECT_EMPTY_WORKSPACE.
+ * Set the latter to 1 when the service uses a brand-new empty data directory.
+ * The failure cases deliberately
  * alter browser responses; the healthy case exercises the actual local API.
  */
 const assert = require('node:assert/strict');
@@ -81,11 +83,28 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     assert.equal(html.status(),200);
     assert(/no-store/i.test(html.headers()['cache-control']||''),'The HTML shell must not retain an obsolete DOM contract.');
     const body=await html.text();
-    assert(body.indexOf('/static/startup.js')>=0 && body.indexOf('/static/startup.js')<body.indexOf('/static/app.js'));
-    pass('Live static responses supply executable script MIME, CSS MIME, nosniff, no-store HTML and startup guard before app.js',{contentTypes:staticResponses});
+    const inlineGuard=body.search(/<script\b[^>]*\bid=["']studio-startup["']/i);
+    assert(inlineGuard>=0 && inlineGuard<body.indexOf('/static/styles.css'),'The inline startup guard must execute before any blocking stylesheet.');
+    assert(!/<script\b[^>]*\bsrc=["']\/static\/startup\.js/i.test(body),'Recovery must not require a second external script request.');
+    assert(/\bid=["']version-label["'][^>]*>[^<]*0\.4\.2/.test(body),'The version must be visible in the initial HTML before JavaScript executes.');
+    assert(/\bdata-studio-instance=/.test(body));
+    assert(/<meta\b[^>]*name=["']studio-build["']/.test(body));
+    assert(/\bid=["']startup-diagnostics-link["'][^>]*href=["']\/diagnostics["']|href=["']\/diagnostics["'][^>]*\bid=["']startup-diagnostics-link["']/.test(body));
+    pass('Live static responses supply explicit MIME and no-store HTML; the hash-authorized inline guard precedes CSS and the initial shell contains version, instance and diagnostics',{contentTypes:staticResponses});
+    await live.context.addInitScript(()=>{window.__startupInitialStorageCount=localStorage.length;});
     await live.page.goto(base+'/');await healthy(live.page);
     assert(live.trace.requests.some(item=>item.path==='/api/bootstrap'));
     assert.equal(await live.page.locator('.step-button').count(),8);
+    assert.equal(await live.page.evaluate(()=>window.__startupInitialStorageCount),0,'The healthy browser context must begin with empty localStorage.');
+    if(process.env.STUDIO_EXPECT_EMPTY_WORKSPACE==='1') {
+      const history=await live.page.request.get(base+'/api/runs');assert.equal(history.status(),200);
+      assert.deepEqual((await history.json()).runs,[],'A brand-new workspace must contain no prior model runs.');
+      const initial=await live.page.evaluate(()=>Studio.getState());
+      assert.equal(initial.datasetId,null);assert.equal(initial.runId,null);assert.equal(initial.history.length,0);
+      await live.page.locator('#empty-run-history').waitFor();
+      pass('A completely fresh browser opens Data against an empty server data directory without a dataset, model or prior run',{dataDir:process.env.STUDIO_EMPTY_WORKSPACE||null,initialStorageKeys:0,historyRuns:0});
+      await capture(live.page,'startup-empty-workspace-data');
+    }
     await live.page.locator('[data-action="load-demo"]').click();
     await live.page.waitForFunction(()=>Studio.getState().dataset?.demo&&!Studio.getState().busy.upload,null,{timeout:30000});
     await live.page.locator('.step-button[data-step="audit"]').click();
@@ -113,6 +132,22 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     assert.equal(await mime.page.evaluate(()=>localStorage.getItem('startup-regression-preserve')),'keep this draft marker');
     pass('Wrong JavaScript MIME reproduces zero bootstrap requests but now shows a responsive failure card; reload recovers without clearing storage');
     await finish(mime,{injected:true});
+
+    const stalledCSS=await makePage('stylesheet pending before deferred main script');
+    await stalledCSS.page.clock.install();
+    let heldCSS,signalCSS;const cssStarted=new Promise(resolve=>signalCSS=resolve);
+    await stalledCSS.page.route('**/static/styles.css*',route=>{heldCSS=route;signalCSS();});
+    const appDownloaded=stalledCSS.page.waitForResponse(response=>new URL(response.url()).pathname==='/static/app.js');
+    await stalledCSS.page.goto(base+'/',{waitUntil:'commit'});await cssStarted;
+    await (await appDownloaded).finished();
+    await stalledCSS.page.locator('#step-content').waitFor({state:'attached'});
+    await stalledCSS.page.waitForFunction(()=>typeof window.StudioStartup==='object');
+    assert.equal(stalledCSS.trace.requests.filter(item=>item.path==='/api/bootstrap').length,0);
+    await stalledCSS.page.clock.fastForward(16000);await failure(stalledCSS.page);
+    assert.equal(stalledCSS.trace.requests.filter(item=>item.path==='/api/bootstrap').length,0);
+    await heldCSS.continue();await healthy(stalledCSS.page);
+    pass('The inline guard executes while CSS is stalled, explains the deferred-script timeout, and lets Data recover when CSS is released');
+    await finish(stalledCSS);
 
     const stale=await makePage('injected stale HTML shell');
     await stale.page.route(base+'/',async route=>{const response=await route.fetch();const original=await response.text();const modified=original.replace(/\s*<input\b[^>]*\bid=["']manuscript-file["'][^>]*>/i,'');assert.notEqual(original,modified);await route.fulfill({response,body:modified});});
@@ -168,23 +203,43 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     pass('Two overlapping bootstrap calls issue exactly one request and keep Reconnect disabled until completion');
     await finish(service,{injected:true});
 
-    const lateMetadata=await makePage('injected history failure and delayed author metadata');
+    const lateMetadata=await makePage('optional history failure and delayed author metadata');
     await seedDraft(lateMetadata.context);
     let releaseMetadata,signalMetadata;const metadataGate=new Promise(resolve=>releaseMetadata=resolve),metadataStarted=new Promise(resolve=>signalMetadata=resolve);
     const metadataPattern=`**/api/datasets/${demoSnapshot.datasetId}/metadata`;
     await lateMetadata.page.route(metadataPattern,async route=>{const response=await route.fetch();signalMetadata();await metadataGate;await route.fulfill({response});});
     await lateMetadata.page.route('**/api/runs',route=>route.fulfill({status:500,json:{detail:'Injected startup history failure'}}));
-    await lateMetadata.page.goto(base+'/');await metadataStarted;
-    await lateMetadata.page.locator('[data-action="bootstrap"]').waitFor();
-    assert((await lateMetadata.page.locator('#step-content').innerText()).includes('Injected startup history failure'));
-    assert.equal(await lateMetadata.page.evaluate(key=>localStorage.getItem(key),savedKey),savedDraft);
+    const historyFailed=lateMetadata.page.waitForResponse(response=>new URL(response.url()).pathname==='/api/runs'&&response.status()===500);
+    await lateMetadata.page.goto(base+'/');await metadataStarted;await historyFailed;await healthy(lateMetadata.page);
+    await lateMetadata.page.locator('#sidebar-history [role="status"][data-history-error]').waitFor();
+    assert((await lateMetadata.page.locator('#sidebar-history').innerText()).includes('You can start a new analysis'));
+    assert.equal(await lateMetadata.page.locator('[data-action="bootstrap"]').count(),0);
+    assert.equal(await lateMetadata.page.evaluate(()=>Studio.getState().datasetId),demoSnapshot.datasetId);
     releaseMetadata();await lateMetadata.page.waitForFunction(()=>!Studio.getState().busy.metadata);
-    assert.equal(await lateMetadata.page.locator('[data-action="bootstrap"]').isVisible(),true);
-    assert((await lateMetadata.page.locator('#step-content').innerText()).includes('Injected startup history failure'));
-    assert.equal(await lateMetadata.page.locator('#save-status').innerText(),'Connection needed');
+    await healthy(lateMetadata.page);
+    const afterMetadata=await lateMetadata.page.evaluate(()=>Studio.getState());
+    assert.equal(afterMetadata.config.features.window_seconds,2);
+    assert.equal(afterMetadata.config.metadata.startup_preserve_note,preservedConfig.metadata.startup_preserve_note);
+    assert.notEqual(await lateMetadata.page.locator('#save-status').innerText(),'Connection needed');
     assert.equal(lateMetadata.trace.pageErrors.length,0,JSON.stringify(lateMetadata.trace));
-    pass('Late metadata completion cannot replace a failed-startup Reconnect screen or overwrite the stored draft');
+    pass('Optional history HTTP 500 does not block Data or discard the restored dataset and author notes; late metadata completion stays usable');
     await finish(lateMetadata,{injected:true});
+
+    const slowHistory=await makePage('pending optional history in a fresh browser');
+    await slowHistory.page.clock.install();
+    const historyRoutes=[];
+    await slowHistory.page.route('**/api/runs',route=>{historyRoutes.push(route);});
+    const historyStarted=slowHistory.page.waitForRequest(request=>new URL(request.url()).pathname==='/api/runs');
+    await slowHistory.page.goto(base+'/');await historyStarted;await healthy(slowHistory.page);
+    assert.equal(await slowHistory.page.evaluate(()=>Studio.getState().datasetId),null);
+    assert.equal(await slowHistory.page.evaluate(()=>Studio.getState().runId),null);
+    assert.equal(historyRoutes.length,1);
+    await slowHistory.page.clock.fastForward(16000);await healthy(slowHistory.page);
+    await slowHistory.page.locator('#sidebar-history [role="status"][data-history-error]').waitFor();
+    assert.equal(await slowHistory.page.locator('[data-action="bootstrap"]').count(),0);
+    for(const route of historyRoutes){try{await route.abort();}catch(_){}}
+    pass('The first Data screen opens while optional run history is still pending and remains usable after its deadline');
+    await finish(slowHistory,{injected:true});
 
     const timeout=await makePage('injected stalled bootstrap with controlled clock');
     assert.equal(typeof timeout.page.clock?.install,'function','This regression requires Playwright Clock support.');
@@ -230,7 +285,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     pass('Disabled JavaScript exposes the native enable-JavaScript explanation');
     await finish(disabled);
 
-    const report={result:'passed',mode:'Actual Chromium; live local service plus explicitly injected startup failures; synthetic audit only, no model fitting',checks,expectedInjectedErrors:expectedErrors,unexpectedErrors};
+    const report={result:'passed',mode:'Actual Chromium; live local service plus explicitly injected startup failures; synthetic audit only, no model fitting',emptyServerDataDir:process.env.STUDIO_EMPTY_WORKSPACE||null,checks,expectedInjectedErrors:expectedErrors,unexpectedErrors};
     if(process.env.STUDIO_BROWSER_REPORT)fs.writeFileSync(process.env.STUDIO_BROWSER_REPORT,JSON.stringify(report,null,2));
     console.log(JSON.stringify({result:report.result,checks:checks.length,unexpectedErrors:unexpectedErrors.length}));
   } finally {await browser.close();}

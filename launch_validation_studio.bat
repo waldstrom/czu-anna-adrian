@@ -1,6 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if errorlevel 1 goto :error
 set "STUDIO_PYTHON=python"
 where py >nul 2>nul
 if not errorlevel 1 set "STUDIO_PYTHON=py -3"
@@ -22,6 +23,8 @@ exit /b 0
 :error
 echo.
 echo Validation Studio could not start. Read the error above.
-echo Install Python 3.10 or newer with pip and venv, then try again.
+echo If its port is in use, close the older Studio launcher yourself or try:
+echo   launch_validation_studio.bat --port 8766
+echo If Python or an installation step failed, install Python 3.10 or newer with pip and venv.
 pause
 exit /b 1

@@ -6,9 +6,11 @@
   <meta name="color-scheme" content="light">
   <meta name="description" content="A local, reproducible workflow for independent animal validation of biologging classifiers.">
   <title>Deer Validation Studio</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <meta name="studio-build" content="__STUDIO_BUILD_ID__">
+  <!-- STUDIO_STARTUP -->
+  <link rel="stylesheet" href="/static/styles.css?v=__STUDIO_BUILD_ID__">
 </head>
-<body>
+<body data-studio-instance="__STUDIO_INSTANCE_ID__">
   <a class="skip-link" href="#main-content">Skip to the current step</a>
   <div class="app-shell">
     <aside class="sidebar" aria-label="Study workflow">
@@ -35,10 +37,10 @@
       </header>
       <main id="main-content" tabindex="-1">
         <div id="global-message" class="global-message" role="status" hidden></div>
-        <div id="step-content"><div class="loading-screen"><span class="spinner" aria-hidden="true"></span><h1>Opening your validation workspace</h1><p>Checking the local analysis service and available models.</p></div></div>
+        <div id="step-content"><div class="loading-screen"><span class="spinner" aria-hidden="true"></span><h1>Opening your validation workspace</h1><p>You can start with new data. No previous run is required.</p><p>Connecting to the local analysis service.</p></div></div>
         <div id="step-footer"></div>
       </main>
-      <footer class="workspace-footer"><span>Deer Validation Studio</span><span>Animal identity is a grouping variable, never a model feature.</span><span id="version-label">Local analysis</span></footer>
+      <footer class="workspace-footer"><span>Deer Validation Studio</span><a id="startup-diagnostics-link" href="/diagnostics" target="_blank" rel="noopener">Startup diagnostics</a><span id="version-label">Studio __STUDIO_VERSION__ · build __STUDIO_BUILD_ID__</span></footer>
     </div>
   </div>
   <input type="file" id="dataset-file" accept=".csv,.zip,text/csv,application/zip" hidden>
@@ -48,7 +50,6 @@
   <input type="file" id="annotation-metadata-file" accept=".csv,text/csv" hidden>
   <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
   <noscript><div class="noscript">JavaScript is required to upload data, configure validation, and run the local analysis. Enable JavaScript and reload this page.</div></noscript>
-  <script src="/static/startup.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=__STUDIO_BUILD_ID__" defer></script>
 </body>
 </html>

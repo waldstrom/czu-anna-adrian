@@ -1,4 +1,4 @@
 """Independent, reproducible validation for multisensor behaviour classifiers."""
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 

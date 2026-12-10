@@ -22,7 +22,7 @@ python -m validation_studio --open
 
 The application runs on localhost. Sensor data, run outputs and model files remain on the computer where it is running. Generated inputs and outputs belong under `.validation_studio/`, which is excluded from Git.
 
-If the page stays at **Opening your validation workspace**, follow the [startup recovery instructions](docs/validation-studio.md#if-the-opening-screen-does-not-finish-loading). Version 0.4.1 corrects Windows script content types and cached interface mismatches.
+No previous dataset, model, or run is required. The Data screen opens before optional run history is loaded. If the page stays at **Opening your validation workspace**, follow the [startup recovery instructions](docs/validation-studio.md#if-the-opening-screen-does-not-finish-loading). Version 0.4.2 identifies the exact running checkout, waits for its own server before opening the browser, and provides startup diagnostics that work without JavaScript.
 
 ![Validation Studio with the identified study data and disclosed timing policy](docs/images/studio-study-timing-audit.png)
 

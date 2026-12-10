@@ -40,7 +40,7 @@
   const STORAGE_KEY = 'deer-validation-studio:draft:v1';
   let bootstrapInFlight = false;
   const state = {
-    config:clone(DEFAULT_CONFIG),defaults:clone(DEFAULT_CONFIG),capabilities:{available_models:[],versions:{}},sessionToken:'',
+    config:clone(DEFAULT_CONFIG),defaults:clone(DEFAULT_CONFIG),capabilities:{available_models:[],versions:{}},sessionToken:'',service:null,
     datasetId:null,dataset:null,audit:null,preview:null,runId:null,run:null,history:[],step:'data',
     revision:0,auditRevision:-1,previewRevision:-1,heatmapMetric:'seconds',resultsModel:'',timeLayout:'timestamp',
     analysisMode:'single',campaignOptions:clone(DEFAULT_CAMPAIGN),campaignDefaults:clone(DEFAULT_CAMPAIGN),campaignPlan:null,campaignPlanRevision:-1,campaignRemembered:{},fullModeInitialized:false,
@@ -487,8 +487,9 @@
     const shown=ids.length?ids.slice(0,18):Array.from({length:Math.min(18,Math.max(2,Number(state.config.expected_animals)||7))},()=>null);
     $('animal-dots').innerHTML=shown.map((id,i)=>`<span class="animal-dot ${id!==null?'present':''}" title="${id!==null?esc(id):'Awaiting audit'}" aria-label="${id!==null?'Animal '+esc(id):'Expected animal '+(i+1)}">${id!==null?i+1:''}</span>`).join('')+(ids.length>18?`<span class="tiny muted">+${ids.length-18}</span>`:'');
     $('animal-help').textContent=ids.length?'Exact animal IDs are listed in the audit and fold memberships.':'The audit will identify each animal in your records.';
-    $('sidebar-history').innerHTML=state.history.length?state.history.slice(0,3).map(item=>`<button class="history-mini" data-action="open-run" data-id="${esc(item.id)}"><span class="status-dot ${statusStyle(item.status)==='red'?'red':statusStyle(item.status)==='amber'?'amber':'green'}" aria-hidden="true"></span><span>${item.demo?'Demo · ':''}${item.kind==='campaign'?'Campaign · ':''}${esc(formatDate(item.created_at))} · ${esc(item.status)}</span></button>`).join(''):'<p class="muted tiny">Your runs will appear here.</p>';
-    const versions=state.capabilities.versions||{};$('version-label').textContent=versions.python?`Python ${versions.python} · local execution`:'Local execution';
+    const historyNotice=state.errors.history?`<p class="muted tiny" role="status" data-history-error title="${esc(state.errors.history)}">Run history is unavailable. You can start a new analysis.</p>`:'';
+    $('sidebar-history').innerHTML=historyNotice+(state.history.length?state.history.slice(0,3).map(item=>`<button class="history-mini" data-action="open-run" data-id="${esc(item.id)}"><span class="status-dot ${statusStyle(item.status)==='red'?'red':statusStyle(item.status)==='amber'?'amber':'green'}" aria-hidden="true"></span><span>${item.demo?'Demo · ':''}${item.kind==='campaign'?'Campaign · ':''}${esc(formatDate(item.created_at))} · ${esc(item.status)}</span></button>`).join(''):state.busy.history?'<p class="muted tiny">Checking recent runs…</p>':state.errors.history?'':'<p id="empty-run-history" class="muted tiny">No runs yet. Start by loading your data.</p>');
+    if(state.service?.version)$('version-label').textContent=`Studio ${state.service.version} · build ${state.service.build_id||'local'}`;
   }
   function renderStep(){
     if(state.busy.bootstrap)return;
@@ -622,7 +623,13 @@
     catch(error){state.errors.report=error.message;message(`Publication regeneration could not start: ${error.message}`,'red');}
     finally{state.busy.report=false;renderStep();}
   }
-  async function refreshHistory({quiet=false}={}){if(state.busy.history)return;state.busy.history=true;if(!quiet&&state.step==='run')renderStep();try{const response=await api('/api/runs');state.history=asList(response.runs);}catch(error){if(!quiet)message(`Could not refresh run history: ${error.message}`,'amber');}finally{state.busy.history=false;renderChrome();if(!quiet&&state.step==='run')renderStep();}}
+  async function refreshHistory({quiet=false}={}){
+    if(state.busy.history)return;state.busy.history=true;state.errors.history=null;
+    if(state.bootstrapped){renderChrome();if(!quiet&&state.step==='run')renderStep();}
+    try{const response=await api('/api/runs',{timeout:15000});state.history=asList(response.runs);}
+    catch(error){state.errors.history=error.message;if(!quiet)message(`Could not refresh run history: ${error.message}. You can still start a new analysis.`,'amber');}
+    finally{state.busy.history=false;if(state.bootstrapped){renderChrome();if(['run','manuscript'].includes(state.step))renderStep();}}
+  }
   async function openRun(id){if(!id)return;try{const run=await api(`/api/runs/${safeId(id)}`);state.run=run;state.runId=run.id;state.analysisMode=campaignRun(run)?'campaign':'single';state.resultsScenario='';state.reportUseCurrentMetadata=false;state.errors.poll=null;draftSave();navigate(availableResults(run)?'results':'run');if(activeRun(run))startPolling(300);else clearTimeout(state.pollTimer);}catch(error){message(`Could not open the run: ${error.message}`,'red');}}
   function startPolling(delay=1300){clearTimeout(state.pollTimer);if(state.runId)state.pollTimer=setTimeout(()=>void pollRun(),delay);}
   async function pollRun(){
@@ -647,14 +654,14 @@
     state.bootstrapped=false;
     state.busy.bootstrap=true;
     try{
-      const response=await api('/api/bootstrap',{timeout:15000});state.sessionToken=response.session_token;state.capabilities=response.capabilities||{available_models:[],versions:{}};state.defaults=merge(DEFAULT_CONFIG,response.config||{});state.config=clone(state.defaults);state.campaignDefaults=merge(DEFAULT_CAMPAIGN,response.campaign_plan||{});state.campaignOptions=clone(state.campaignDefaults);
+      const response=await api('/api/bootstrap',{timeout:15000});state.sessionToken=response.session_token;state.service=response.service||null;state.capabilities=response.capabilities||{available_models:[],versions:{}};state.defaults=merge(DEFAULT_CONFIG,response.config||{});state.config=clone(state.defaults);state.campaignDefaults=merge(DEFAULT_CAMPAIGN,response.campaign_plan||{});state.campaignOptions=clone(state.campaignDefaults);
       let saved=null;try{const text=localStorage.getItem(STORAGE_KEY);if(text){saved=JSON.parse(text);if(saved.schema_version===1)state.config=parseConfiguration(saved.config);else saved=null;}}catch(error){state.storageAvailable=false;message('The saved draft could not be restored. The server defaults are shown; you can import an exported configuration.','amber');}
       if(saved){state.datasetId=saved.dataset_id||null;state.runId=saved.run_id||null;state.manuscript.runId=saved.manuscript_run_id||null;state.manuscript.runChoice=saved.manuscript_run_id||'';state.manuscript.scenarioIds=Array.isArray(saved.manuscript_selection?.scenario_ids)?saved.manuscript_selection.scenario_ids:[];state.manuscript.primaryScenario=saved.manuscript_selection?.primary_scenario_id||'';state.syntheticIds=Array.isArray(saved.synthetic_ids)?saved.synthetic_ids.filter(id=>typeof id==='string'):[];state.step=STEPS.some(step=>step.id===saved.step)?saved.step:'data';state.analysisMode=['single','campaign'].includes(saved.analysis_mode)?saved.analysis_mode:'single';const savedPlan=restoreCampaignOptions(saved.campaign_plan);if(!validateCampaignOptions(savedPlan).length)state.campaignOptions=savedPlan;state.fullModeInitialized=!!saved.full_mode_initialized;}
       const installed=availableModels();if(installed.length){const missing=state.config.models.filter(name=>!installed.includes(name));if(missing.length){state.config.models=state.config.models.filter(name=>installed.includes(name));if(!state.config.models.length)state.config.models=[installed[0]];message(`${missing.map(modelLabel).join(' and ')} ${missing.length>1?'are':'is'} not available in this runtime. The selected models now match the installed capabilities.`, 'amber');}}
       if(state.datasetId){try{const ds=await api(`/api/datasets/${safeId(state.datasetId)}`,{timeout:15000});applyDataset(ds,{preserveMapping:true});}catch(error){if(error.status!==404)throw error;state.datasetId=null;state.dataset=null;state.step='data';message('The previous dataset is not available in this server workspace. Upload it again or load the synthetic demo.','amber');}}
       if(state.runId){try{state.run=await api(`/api/runs/${safeId(state.runId)}`,{timeout:15000});}catch(error){if(error.status!==404)throw error;state.runId=null;state.run=null;}}
-      const history=await api('/api/runs',{timeout:15000});state.history=asList(history.runs);if(!state.datasetId&&!['run','results','manuscript'].includes(state.step))state.step='data';
-      state.timeLayout=state.config.columns.timestamp?'timestamp':state.config.columns.date||state.config.columns.time?'separate':'timestamp';state.busy.bootstrap=false;renderStep();state.bootstrapped=true;draftSave();window.StudioStartup?.ready();void refreshStudyData({quiet:true});if(state.step==='manuscript'&&state.manuscript.runId)void loadManuscript(state.manuscript.runId);if(activeRun(state.run))startPolling(500);
+      if(!state.datasetId&&!['run','results','manuscript'].includes(state.step))state.step='data';
+      state.timeLayout=state.config.columns.timestamp?'timestamp':state.config.columns.date||state.config.columns.time?'separate':'timestamp';state.busy.bootstrap=false;renderStep();state.bootstrapped=true;draftSave();window.StudioStartup?.ready();void refreshHistory({quiet:true});void refreshStudyData({quiet:true});if(state.step==='manuscript'&&state.manuscript.runId)void loadManuscript(state.manuscript.runId);if(activeRun(state.run))startPolling(500);
     }catch(error){state.busy.bootstrap=false;$('step-content').innerHTML=emptyState('terminal','The local analysis service is not ready',esc(error.message),'<button class="button primary" data-action="bootstrap">Reconnect to the service</button>');$('step-footer').innerHTML='';$('save-status').textContent='Connection needed';message('Start the local Validation Studio launcher, then reconnect. This page needs the accompanying analysis service to run models.','amber');window.StudioStartup?.ready();}
     finally{bootstrapInFlight=false;}
   }

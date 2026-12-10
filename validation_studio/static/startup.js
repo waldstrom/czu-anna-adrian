@@ -22,7 +22,11 @@
     phase = 'failed';
     finish();
     var content = document.getElementById('step-content');
-    if (!content) return;
+    if (!content) {
+      phase = 'waiting-for-document';
+      setTimeout(function () { if (phase === 'waiting-for-document') fail(message, detail); }, 50);
+      return;
+    }
     var card = element('section', '', 'card');
     card.id = 'startup-error';
     card.setAttribute('role', 'alert');
@@ -35,6 +39,12 @@
     button.type = 'button';
     button.addEventListener('click', function () { window.location.reload(); });
     card.appendChild(button);
+    var diagnostic = element('a', 'Open startup diagnostics', 'button');
+    diagnostic.href = '/diagnostics';
+    diagnostic.target = '_blank';
+    diagnostic.rel = 'noopener';
+    diagnostic.style.marginLeft = '8px';
+    card.appendChild(diagnostic);
     if (detail) {
       var details = element('details', '', 'section-gap');
       details.appendChild(element('summary', 'Technical details'));
@@ -78,6 +88,6 @@
   window.addEventListener('unhandledrejection', onRejection);
   timer = setTimeout(function () {
     fail('The interface did not finish loading.',
-      'The main script did not start its connection to the local service within 15 seconds.');
+      'The main script did not start within 15 seconds. A blocked stylesheet or script can prevent initialization. Open startup diagnostics to verify the running code folder, version, and interface files.');
   }, 15000);
 }());

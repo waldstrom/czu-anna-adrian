@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import base64
 import hashlib
+import html
 import importlib.metadata
 import importlib.util
 import os
@@ -18,12 +19,13 @@ import uuid
 import zipfile
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Scope
 
 from .demo import create_demo
+from . import __version__
 from .author_metadata import parse_metadata, template
 from .runtime import digest, now, read_json, write_json, visible_artifact
 
@@ -47,8 +49,19 @@ class StudioStaticFiles(StaticFiles):
         ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2",
     }
 
+    def __init__(self, *args, identity=None, startup_script="", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.identity = identity
+        self.startup_script = startup_script
+
     def file_response(self, full_path: str | os.PathLike[str], stat_result: os.stat_result,
                       scope: Scope, status_code: int = 200) -> Response:
+        if Path(full_path).name == "index.html" and self.identity:
+            page = Path(full_path).read_text(encoding="utf-8")
+            page = page.replace("<!-- STUDIO_STARTUP -->", '<script id="studio-startup">' + self.startup_script + '</script>')
+            for key in ("version", "build_id", "instance_id"):
+                page = page.replace("__STUDIO_" + key.upper() + "__", html.escape(str(self.identity[key]), quote=True))
+            return HTMLResponse(page, status_code=status_code, headers={"Cache-Control": "no-store"})
         # Return the current body even if an older response supplied validators.
         # A 304 could retain a wrong cached Content-Type or an outdated shell.
         return FileResponse(full_path, status_code=status_code, stat_result=stat_result,
@@ -73,6 +86,19 @@ def capabilities() -> dict:
 def create_app(data_dir: str | Path | None = None) -> FastAPI:
     from .engine import audit_dataset, default_config, inspect_csv, preview_splits
 
+    static = Path(__file__).parent / "static"
+    required_assets = ("index.html", "startup.js", "app.js", "styles.css")
+    missing = [name for name in required_assets if not (static / name).is_file()]
+    if missing:
+        raise RuntimeError("The Validation Studio checkout is incomplete. Missing interface files: "
+                           + ", ".join(missing) + ". Update the complete feature branch before starting the launcher.")
+    assets = {name: {"sha256": digest(static / name), "bytes": (static / name).stat().st_size,
+                     "media_type": StudioStaticFiles.MEDIA_TYPES[Path(name).suffix]}
+              for name in required_assets}
+    build_id = hashlib.sha256((__version__ + "\n" + "\n".join(
+        name + ":" + value["sha256"] for name, value in assets.items())).encode()).hexdigest()[:12]
+    startup_script = (static / "startup.js").read_text(encoding="utf-8")
+    startup_hash = base64.b64encode(hashlib.sha256(startup_script.encode()).digest()).decode()
     root = Path(data_dir or os.environ.get("CZU_STUDIO_DATA", ".validation_studio")).resolve()
     datasets, runs = root / "datasets", root / "runs"
     datasets.mkdir(parents=True, exist_ok=True)
@@ -138,6 +164,12 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Red Deer Validation Studio", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.data_dir = root
+    app.state.build_id = build_id
+    app.state.instance_id = uuid.uuid4().hex
+    identity = {"application": "Deer Validation Studio", "version": __version__, "build_id": build_id,
+                "instance_id": app.state.instance_id, "process_id": os.getpid(), "ready": True,
+                "source_directory": str(Path(__file__).resolve().parent.parent),
+                "data_directory": str(root), "assets": assets}
 
     @app.middleware("http")
     async def local_request(request: Request, call_next):
@@ -153,7 +185,12 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Studio-Version"] = __version__
+        response.headers["X-Studio-Build"] = build_id
+        response.headers["X-Studio-Instance"] = app.state.instance_id
         script_policy = "'self'"
+        if request.url.path in {"/", "/index.html", "/static/index.html"}:
+            script_policy += " 'sha256-" + startup_hash + "'"
         if request.url.path in {"/revision-review.html", "/additional-review.html"}:
             review_path = Path(__file__).parent / "static" / request.url.path.lstrip("/")
             if review_path.exists():
@@ -164,11 +201,35 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    @app.get("/api/status")
+    def status():
+        # Intentionally excludes the session token, model data, and run history.
+        return identity
+
+    @app.get("/diagnostics", response_class=HTMLResponse)
+    def diagnostics():
+        rows = "".join("<tr><th>" + label + "</th><td>" + html.escape(str(identity[key])) + "</td></tr>"
+                       for label, key in (("Version", "version"), ("Build", "build_id"),
+                                          ("Instance", "instance_id"), ("Process ID", "process_id"),
+                                          ("Code folder", "source_directory"), ("Data folder", "data_directory")))
+        links = "".join('<li><a href="/static/' + name + '?v=' + build_id + '">' + name
+                        + '</a> · ' + value["media_type"] + ' · ' + str(value["bytes"]) + ' bytes</li>'
+                        for name, value in assets.items() if name != "index.html")
+        page = '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Studio startup diagnostics</title><style>body{max-width:900px;margin:40px auto;padding:0 24px;font:16px/1.6 system-ui;color:#203c43;background:#f6f8f3}h1{line-height:1.2}table{width:100%;border-collapse:collapse;background:white}th,td{text-align:left;vertical-align:top;padding:12px;border-bottom:1px solid #dce4db;overflow-wrap:anywhere}th{width:135px}a{color:#1f7068}code{overflow-wrap:anywhere}</style>
+<h1>Studio startup diagnostics</h1><p>This page works without JavaScript or external stylesheets. Compare the version, build and instance with the launcher window.</p>
+<p><strong>No previous dataset or run is required.</strong> Open the workspace and start in Data by importing the repository training file or uploading a CSV or ZIP.</p><table>'''
+        page += rows + '</table><h2>Interface files</h2><ul>' + links + '</ul>'
+        page += '<p>A missing interface file indicates an incomplete or different checkout. Stop the launcher, update the feature branch, and restart from its code folder.</p>'
+        page += '<p><a href="/?studio_instance=' + identity["instance_id"] + '">Open workspace</a> · <a href="/api/status">View status JSON</a> · <a href="/diagnostics">Refresh diagnostics</a></p></html>'
+        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/bootstrap")
     def bootstrap():
         from .experiments import default_plan
         return {"config": default_config(), "capabilities": capabilities(), "session_token": token,
-                "workflow_version": 3, "campaign_plan": default_plan(), "storage": "Local project folder", "study": "Seven-animal red deer validation"}
+                "workflow_version": 3, "campaign_plan": default_plan(), "storage": "Local project folder", "study": "Seven-animal red deer validation",
+                "service": {key: identity[key] for key in ("version", "build_id", "instance_id")}}
 
     def inspect(path: Path):
         try:
@@ -576,8 +637,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             raise HTTPException(415, "Download this artifact to inspect its data.")
         return FileResponse(path, content_disposition_type="inline")
 
-    static = Path(__file__).parent / "static"
     if static.exists():
-        app.mount("/static", StudioStaticFiles(directory=static), name="static")
-        app.mount("/", StudioStaticFiles(directory=static, html=True), name="studio")
+        app.mount("/static", StudioStaticFiles(directory=static, identity=identity, startup_script=startup_script), name="static")
+        app.mount("/", StudioStaticFiles(directory=static, html=True, identity=identity, startup_script=startup_script), name="studio")
     return app
