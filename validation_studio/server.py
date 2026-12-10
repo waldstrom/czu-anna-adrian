@@ -21,6 +21,7 @@ from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Scope
 
 from .demo import create_demo
 from .author_metadata import parse_metadata, template
@@ -28,6 +29,31 @@ from .runtime import digest, now, read_json, write_json, visible_artifact
 
 ACTIVE = {"queued", "running", "cancelling"}
 MAX_UPLOAD = 512 * 1024 * 1024
+
+
+class StudioStaticFiles(StaticFiles):
+    """Serve the bundled interface independently of OS file associations.
+
+    Windows registry entries can label JavaScript as text/plain. With nosniff
+    the browser then downloads the file but refuses to execute it. Also avoid
+    mixing a cached HTML shell with newer scripts after a repository update.
+    StaticFiles still performs its normal path-containment and existence checks.
+    """
+
+    MEDIA_TYPES = {
+        ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
+        ".json": "application/json", ".svg": "image/svg+xml",
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2",
+    }
+
+    def file_response(self, full_path: str | os.PathLike[str], stat_result: os.stat_result,
+                      scope: Scope, status_code: int = 200) -> Response:
+        # Return the current body even if an older response supplied validators.
+        # A 304 could retain a wrong cached Content-Type or an outdated shell.
+        return FileResponse(full_path, status_code=status_code, stat_result=stat_result,
+                            media_type=self.MEDIA_TYPES.get(Path(full_path).suffix.lower()),
+                            headers={"Cache-Control": "no-store"})
 
 
 def capabilities() -> dict:
@@ -552,6 +578,6 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     static = Path(__file__).parent / "static"
     if static.exists():
-        app.mount("/static", StaticFiles(directory=static), name="static")
-        app.mount("/", StaticFiles(directory=static, html=True), name="studio")
+        app.mount("/static", StudioStaticFiles(directory=static), name="static")
+        app.mount("/", StudioStaticFiles(directory=static, html=True), name="studio")
     return app

@@ -38,6 +38,7 @@
     allow_preprocessed_rate_diagnostic:false,rate_filter_policy:'preserve_duration'
   };
   const STORAGE_KEY = 'deer-validation-studio:draft:v1';
+  let bootstrapInFlight = false;
   const state = {
     config:clone(DEFAULT_CONFIG),defaults:clone(DEFAULT_CONFIG),capabilities:{available_models:[],versions:{}},sessionToken:'',
     datasetId:null,dataset:null,audit:null,preview:null,runId:null,run:null,history:[],step:'data',
@@ -46,7 +47,7 @@
     resultsScenario:'',galleryFilter:'all',reportUseCurrentMetadata:false,metadataDocuments:{animal_csv:'',annotation_csv:'',validation:null},studyData:null,
     manuscript:{runId:null,runChoice:'',packet:null,decisions:{},revision:0,savedAt:null,history:[],view:'narrative',scenarioOpen:false,search:'',filter:'all',round:'all',selectedEdit:'',scenarioIds:[],primaryScenario:'',changed:0,savedChanged:0,saveTimer:null,saving:false,loading:false,stale:false,error:null,localRecovery:null,storageAvailable:true},
     busy:{bootstrap:true,upload:false,audit:false,preview:false,starting:false,cancel:false,history:false,campaignPlan:false,metadata:false,report:false,studyData:false,studyImport:false},
-    errors:{},message:null,pollTimer:null,polling:false,storageAvailable:true,draftTimer:null,toastTimer:null,syntheticIds:[]
+    errors:{},message:null,pollTimer:null,polling:false,storageAvailable:true,draftTimer:null,toastTimer:null,syntheticIds:[],bootstrapped:false
   };
   const ICONS = {
     upload:'<path d="M12 16V4m-4 4 4-4 4 4M4 15v5h16v-5"/>',
@@ -141,6 +142,7 @@
   }
   function draftSave() {
     clearTimeout(state.draftTimer);
+    if(!state.bootstrapped)return;
     try {localStorage.setItem(STORAGE_KEY,JSON.stringify({schema_version:1,config:state.config,dataset_id:state.datasetId,run_id:state.runId,step:state.step,manuscript_run_id:state.manuscript.runId,manuscript_selection:state.manuscript.packet?.selection||{scenario_ids:state.manuscript.scenarioIds,primary_scenario_id:state.manuscript.primaryScenario},synthetic_ids:state.syntheticIds,analysis_mode:state.analysisMode,campaign_plan:state.campaignOptions,full_mode_initialized:state.fullModeInitialized}));state.storageAvailable=true;} catch (_) {state.storageAvailable=false;}
     $('save-status').textContent=state.storageAvailable?'Draft saved':'Export to save';
   }
@@ -152,14 +154,19 @@
   function toast(message) {clearTimeout(state.toastTimer);$('toast-region').innerHTML=`<div class="toast">${esc(message)}</div>`;state.toastTimer=setTimeout(()=>$('toast-region').innerHTML='',5500);}
   function message(text,type='blue'){state.message={text,type};renderMessage();}
   function renderMessage(){$('global-message').hidden=!state.message;if(state.message)$('global-message').innerHTML=`<div class="alert ${esc(state.message.type)}">${icon('info')}<div>${esc(state.message.text)}</div><button class="icon-button dismiss" data-action="dismiss-message" aria-label="Dismiss notification">×</button></div>`;}
-  async function api(path,{method='GET',body,form=false}={}) {
+  async function api(path,{method='GET',body,form=false,timeout=0}={}) {
     const headers={'Accept':'application/json'};
     if(method!=='GET'){if(!state.sessionToken)throw new Error('The local session is not ready. Reconnect to the analysis service.');headers['X-Studio-Token']=state.sessionToken;}
     if(body!==undefined&&!form)headers['Content-Type']='application/json';
-    const response=await fetch(path,{method,credentials:'same-origin',headers,body:body===undefined?undefined:form?body:JSON.stringify(body)});
-    let payload;try{payload=await response.json();}catch(_){if(!response.ok)throw new Error(`The local service returned HTTP ${response.status}.`);throw new Error('The local service returned an unreadable response.');}
-    if(!response.ok){const detail=payload.detail??payload.error??payload;const error=new Error(Array.isArray(detail)?detail.map(errorText).join(' '):errorText(detail));error.detail=detail;error.status=response.status;throw error;}
-    return payload;
+    const controller=timeout>0?new AbortController():null;
+    const timer=controller?setTimeout(()=>controller.abort(),timeout):null;
+    try{
+      const response=await fetch(path,{method,credentials:'same-origin',headers,body:body===undefined?undefined:form?body:JSON.stringify(body),...(controller?{signal:controller.signal}:{})});
+      let payload;try{payload=await response.json();}catch(error){if(controller?.signal.aborted)throw error;if(!response.ok)throw new Error(`The local service returned HTTP ${response.status}.`);throw new Error('The local service returned an unreadable response.');}
+      if(!response.ok){const detail=payload.detail??payload.error??payload;const error=new Error(Array.isArray(detail)?detail.map(errorText).join(' '):errorText(detail));error.detail=detail;error.status=response.status;throw error;}
+      return payload;
+    }catch(error){if(controller?.signal.aborted)throw new Error(`The local service did not respond to ${path} within ${timeout/1000} seconds. Check the launcher window, then reconnect.`);throw error;}
+    finally{if(timer!==null)clearTimeout(timer);}
   }
   const errorPanel = (error,title='Please check the configuration') => error ? `<div class="alert red">${icon('info')}<div><strong>${esc(title)}</strong><p>${esc(errorText(error))}</p></div></div>` : '';
   const errorsPanel = errors => errors.length ? `<div class="alert red">${icon('info')}<div><strong>${errors.length===1?'One item needs attention':`${errors.length} items need attention`}</strong><ul>${errors.map(item=>`<li>${esc(item.message||errorText(item))}</li>`).join('')}</ul></div></div>` : '';
@@ -596,7 +603,7 @@
     if(!quiet)renderStep();
     try{const documents=await api(`/api/datasets/${safeId(id)}/metadata`);if(state.datasetId===id){state.metadataDocuments=documents;state.errors.metadata=null;}return documents;}
     catch(error){if(state.datasetId===id)state.errors.metadata=error.message;return null;}
-    finally{state.busy.metadata=false;if(state.step==='audit')renderStep();if(id!==state.datasetId&&state.datasetId)void refreshAuthorMetadata({quiet:true});}
+    finally{state.busy.metadata=false;if(state.bootstrapped&&state.step==='audit')renderStep();if(id!==state.datasetId&&state.datasetId)void refreshAuthorMetadata({quiet:true});}
   }
   async function uploadAuthorMetadata(kind,file){
     if(!file||!state.datasetId||!['animal','annotation'].includes(kind)||locked()||state.busy.metadata)return;
@@ -633,17 +640,23 @@
   function parseConfiguration(value){rejectUnsafeKeys(value);const wrapped=value&&typeof value==='object'&&Object.hasOwn(value,'config');if(wrapped&&(value.kind&&value.kind!=='deer-validation-studio-config'||value.schema_version!==undefined&&value.schema_version!==1))throw new Error('This configuration file belongs to a different tool or schema version.');const raw=wrapped?value.config:value;if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Error('Choose a configuration JSON object.');const allowed=new Set(Object.keys(DEFAULT_CONFIG));for(const key of Object.keys(raw))if(!allowed.has(key))throw new Error(`Unknown configuration section: ${key}.`);const config=merge(state.defaults,raw),errors=validateConfig(config,false,true);if(errors.length)throw new Error(errors.map(item=>item.message).join(' '));return config;}
   async function importConfig(file){if(!file||locked())return;try{if(file.size>2000000)throw new Error('The configuration file is unexpectedly large.');const raw=JSON.parse(await file.text()),config=parseConfiguration(raw),mode=raw.analysis_mode||'single',campaign=restoreCampaignOptions(raw.campaign_plan);if(!['single','campaign'].includes(mode))throw new Error('Choose a supported analysis mode.');const campaignErrors=validateCampaignOptions(campaign);if(campaignErrors.length)throw new Error(campaignErrors.map(item=>item.message).join(' '));if(!window.confirm('Replace the current draft settings with this configuration? The uploaded dataset and previous runs remain available.'))return;state.config=config;state.analysisMode=mode;state.campaignOptions=campaign;state.fullModeInitialized=mode==='campaign';state.revision++;state.audit=null;state.preview=null;state.campaignPlan=null;state.auditRevision=-1;state.previewRevision=-1;state.campaignPlanRevision=-1;state.timeLayout=config.columns.timestamp?'timestamp':config.columns.date||config.columns.time?'separate':'timestamp';draftSave();renderStep();toast('Configuration imported. Confirm the mappings and rebuild the audit or campaign plan.');}catch(error){message(`Import stopped: ${error.message}`,'red');}finally{$('config-file').value='';}}
   async function bootstrap(){
+    if(bootstrapInFlight)return;
+    bootstrapInFlight=true;
+    const reconnect=document.querySelector('[data-action="bootstrap"]');if(reconnect){reconnect.disabled=true;reconnect.textContent='Reconnecting…';}
+    window.StudioStartup?.started();
+    state.bootstrapped=false;
     state.busy.bootstrap=true;
     try{
-      const response=await api('/api/bootstrap');state.sessionToken=response.session_token;state.capabilities=response.capabilities||{available_models:[],versions:{}};state.defaults=merge(DEFAULT_CONFIG,response.config||{});state.config=clone(state.defaults);state.campaignDefaults=merge(DEFAULT_CAMPAIGN,response.campaign_plan||{});state.campaignOptions=clone(state.campaignDefaults);
+      const response=await api('/api/bootstrap',{timeout:15000});state.sessionToken=response.session_token;state.capabilities=response.capabilities||{available_models:[],versions:{}};state.defaults=merge(DEFAULT_CONFIG,response.config||{});state.config=clone(state.defaults);state.campaignDefaults=merge(DEFAULT_CAMPAIGN,response.campaign_plan||{});state.campaignOptions=clone(state.campaignDefaults);
       let saved=null;try{const text=localStorage.getItem(STORAGE_KEY);if(text){saved=JSON.parse(text);if(saved.schema_version===1)state.config=parseConfiguration(saved.config);else saved=null;}}catch(error){state.storageAvailable=false;message('The saved draft could not be restored. The server defaults are shown; you can import an exported configuration.','amber');}
       if(saved){state.datasetId=saved.dataset_id||null;state.runId=saved.run_id||null;state.manuscript.runId=saved.manuscript_run_id||null;state.manuscript.runChoice=saved.manuscript_run_id||'';state.manuscript.scenarioIds=Array.isArray(saved.manuscript_selection?.scenario_ids)?saved.manuscript_selection.scenario_ids:[];state.manuscript.primaryScenario=saved.manuscript_selection?.primary_scenario_id||'';state.syntheticIds=Array.isArray(saved.synthetic_ids)?saved.synthetic_ids.filter(id=>typeof id==='string'):[];state.step=STEPS.some(step=>step.id===saved.step)?saved.step:'data';state.analysisMode=['single','campaign'].includes(saved.analysis_mode)?saved.analysis_mode:'single';const savedPlan=restoreCampaignOptions(saved.campaign_plan);if(!validateCampaignOptions(savedPlan).length)state.campaignOptions=savedPlan;state.fullModeInitialized=!!saved.full_mode_initialized;}
       const installed=availableModels();if(installed.length){const missing=state.config.models.filter(name=>!installed.includes(name));if(missing.length){state.config.models=state.config.models.filter(name=>installed.includes(name));if(!state.config.models.length)state.config.models=[installed[0]];message(`${missing.map(modelLabel).join(' and ')} ${missing.length>1?'are':'is'} not available in this runtime. The selected models now match the installed capabilities.`, 'amber');}}
-      if(state.datasetId){try{const ds=await api(`/api/datasets/${safeId(state.datasetId)}`);applyDataset(ds,{preserveMapping:true});}catch(error){state.datasetId=null;state.dataset=null;state.step='data';message('The previous dataset is not available in this server workspace. Upload it again or load the synthetic demo.','amber');}}
-      if(state.runId){try{state.run=await api(`/api/runs/${safeId(state.runId)}`);}catch(error){state.runId=null;state.run=null;}}
-      const history=await api('/api/runs');state.history=asList(history.runs);if(!state.datasetId&&!['run','results','manuscript'].includes(state.step))state.step='data';
-      state.timeLayout=state.config.columns.timestamp?'timestamp':state.config.columns.date||state.config.columns.time?'separate':'timestamp';state.busy.bootstrap=false;renderStep();draftSave();void refreshStudyData({quiet:true});if(state.step==='manuscript'&&state.manuscript.runId)void loadManuscript(state.manuscript.runId);if(activeRun(state.run))startPolling(500);
-    }catch(error){state.busy.bootstrap=false;$('step-content').innerHTML=emptyState('terminal','The local analysis service is not ready',esc(error.message),'<button class="button primary" data-action="bootstrap">Reconnect to the service</button>');$('step-footer').innerHTML='';$('save-status').textContent='Connection needed';message('Start the local Validation Studio launcher, then reconnect. This page needs the accompanying analysis service to run models.','amber');}
+      if(state.datasetId){try{const ds=await api(`/api/datasets/${safeId(state.datasetId)}`,{timeout:15000});applyDataset(ds,{preserveMapping:true});}catch(error){if(error.status!==404)throw error;state.datasetId=null;state.dataset=null;state.step='data';message('The previous dataset is not available in this server workspace. Upload it again or load the synthetic demo.','amber');}}
+      if(state.runId){try{state.run=await api(`/api/runs/${safeId(state.runId)}`,{timeout:15000});}catch(error){if(error.status!==404)throw error;state.runId=null;state.run=null;}}
+      const history=await api('/api/runs',{timeout:15000});state.history=asList(history.runs);if(!state.datasetId&&!['run','results','manuscript'].includes(state.step))state.step='data';
+      state.timeLayout=state.config.columns.timestamp?'timestamp':state.config.columns.date||state.config.columns.time?'separate':'timestamp';state.busy.bootstrap=false;renderStep();state.bootstrapped=true;draftSave();window.StudioStartup?.ready();void refreshStudyData({quiet:true});if(state.step==='manuscript'&&state.manuscript.runId)void loadManuscript(state.manuscript.runId);if(activeRun(state.run))startPolling(500);
+    }catch(error){state.busy.bootstrap=false;$('step-content').innerHTML=emptyState('terminal','The local analysis service is not ready',esc(error.message),'<button class="button primary" data-action="bootstrap">Reconnect to the service</button>');$('step-footer').innerHTML='';$('save-status').textContent='Connection needed';message('Start the local Validation Studio launcher, then reconnect. This page needs the accompanying analysis service to run models.','amber');window.StudioStartup?.ready();}
+    finally{bootstrapInFlight=false;}
   }
   const ACTIONS = {
     'goto':target=>navigate(target.dataset.step),

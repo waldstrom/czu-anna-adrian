@@ -17,6 +17,20 @@ python -m validation_studio --open
 
 The interface is served on localhost. Inputs and outputs are stored under `.validation_studio/`; this directory is ignored by Git. Keep research data there or in another private local directory, rather than adding it to the source repository. The application does not publish the dataset or register an archive DOI.
 
+### If the opening screen does not finish loading
+
+If the launcher reports `Application startup complete` but the page stays at **Opening your validation workspace**, check whether its request log contains `GET /api/bootstrap`. Successful downloads of `/`, `styles.css`, and `app.js` alone do not show that the browser executed the interface code.
+
+Version **0.4.1** fixes two reproducible causes: Windows file associations causing JavaScript to be sent as `text/plain`, which the browser refuses to execute, and an older cached HTML page being combined with newer JavaScript. The server now supplies explicit HTML, JavaScript, and CSS content types and fresh bundled interface files. Browser MIME checks and the existing content-security policy remain enabled. Python documents the Windows registry behavior in [mimetypes](https://docs.python.org/3.12/library/mimetypes.html); the browser's script-type checks are described in [MDN's nosniff documentation](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Content-Type-Options).
+
+To apply the fix:
+
+1. Press **Ctrl+C** in the running launcher window.
+2. Update the `codex/reviewer-validation-studio-20261210` branch. From the repository directory, run `git pull --ff-only` or use your Git client's pull action.
+3. Start `launch_validation_studio.bat` again, then press **Ctrl+Shift+R** in the Studio browser tab once to replace responses cached before the fix.
+
+A separate startup script now displays **The workspace could not start**, a reload button, and expandable technical details if the main interface cannot load or fails before connecting. Initial connection and draft-restoration requests have a 15-second timeout per request and offer reconnection on service failure; this timeout is not applied to uploads, model runs, or their analysis requests. If a problem remains, include the visible technical details or browser-console error with the launcher log.
+
 ## 1. Map and audit the input
 
 ### Identity and label information
