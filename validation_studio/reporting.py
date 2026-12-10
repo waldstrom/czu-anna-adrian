@@ -77,8 +77,12 @@ def _additional_review_outputs(result: dict, out: Path, *, demo: bool) -> list[s
 def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> None:
     items = json.loads((Path(__file__).parent / "review_items.json").read_text(encoding="utf-8"))
     checklist = []
+    reconstructed = config.get("timestamp_policy") == "uniform_within_second"
     for item in items:
         state, remaining, candidates = FOLLOW_UP[item["number"]]
+        if reconstructed and item["number"] in {4, 5, 7, 19, 20, 28}:
+            remaining += " This run uses disclosed t+rank/n assumed timestamps, variable exported rows per second and nominal row-thinning settings; it does not establish measured fixed-rate acquisition or fixed physical SG support."
+            candidates = [*candidates, "timestamp_reconstruction_audit.json"]
         if item["number"] in {8, 9, 11} and len(config["models"]) < 2:
             state = "Additional comparison"
         if item["number"] in {23, 24} and not config["importance"]["enabled"]:
@@ -93,7 +97,9 @@ def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> 
     f, v, t = config["features"], config["validation"], config["tuning"]
     flags = effective_sensor_flags(config)
     sensor_text = ("Magnetometer-derived features were included." if flags["include_magnetometer"] else "All magnetometer-derived predictors were excluded.")
-    vedba_text = ("VeDBA was recomputed from dynamic acceleration after subsampling and filtering." if flags["include_vedba"] else "VeDBA was neither computed nor included as a predictor.")
+    vedba_text = ("VeDBA was recomputed from dynamic acceleration after the configured row thinning and any enabled filtering." if flags["include_vedba"] else "VeDBA was neither computed nor included as a predictor.")
+    smoothing_text = ("Savitzky–Golay filtering was disabled (configured length: one sample)." if f["smoothing_samples"] == 1 else
+        f"Savitzky–Golay filtering used {f['smoothing_samples']} retained samples and polynomial order {f['smoothing_polyorder']} where a continuous processing segment contained sufficient samples.")
     static_text = (f"The separate centered static-acceleration estimate used {f['static_window_seconds']} s." if flags["include_vedba"] or f["include_pose"] else "No static-acceleration estimate was needed because both VeDBA and pose features were disabled.")
     temporal_text = (f"Temporal validation used label-independent fixed intervals of {v['block_seconds']} s within each continuous animal/session recording, with a separate {v['gap_seconds']} s training exclusion around held-out blocks. These intervals were not asserted to be observed independent behavioral bouts." if v["strategy"] == "blocked_time" else
         "LOOCV over individual animals held every eligible record from one animal outside both training and tuning in each outer fold. The configured temporal-block length was not applied to the animal holdout assignment." if v["strategy"] == "leave_one_animal_out" else
@@ -105,6 +111,10 @@ def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> 
     raw = config["input_stage"] == "raw"
     intro = ("Input was declared to be raw sensor data. This declaration still requires acquisition-provenance confirmation." if raw else
              "Input was declared preprocessed. Earlier processing may have crossed validation boundaries; this evaluation does not establish fully raw, leakage-free preprocessing.")
+    timing_text = ("Subsecond timestamps were explicitly assigned as t + rank/n within each biological-animal/true-session/source-second bucket, using the actual exported row count n and original within-bucket CSV order. Source backsteps were then sorted chronologically. Repeated and overlapping records and their existing labels were retained, with exact source lines disclosed in `timestamp_reconstruction_audit.json` and its CSV files. These are assumed times, not recovered subsecond measurements or verified fixed-rate acquisition. Entire source seconds stay in one train/test/inner-validation/embargo partition."
+                   if reconstructed else "")
+    frequency_text = (f"The nominal acquisition/target settings were {config['sampling_hz']}/{f['target_hz']} Hz and specify an optional row-thinning ratio, not a measured retained frequency. Feature windows use reconstructed elapsed time and variable actual sample counts. Any enabled sample-index Savitzky–Golay filtering has variable physical duration; any centered static estimate uses the reconstructed clock."
+                      if reconstructed else f"The configured acquisition frequency was {config['sampling_hz']} Hz; retained samples were processed at {f['target_hz']} Hz.")
     strategy = {"leave_one_animal_out": "leave-one-animal-out cross-validation", "stratified_group": "stratified group cross-validation with complete animals held out", "blocked_time": "blocked-time cross-validation with whole recording blocks held out"}[v["strategy"]]
     text = f"""# Run-specific Methods and Results draft
 
@@ -112,13 +122,15 @@ def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> 
 
 {intro} The imported table contained {summary.get('row_count')} rows from {summary.get('animal_count')} distinct animal identifiers. Animal identity, timestamps, recording identifiers and behavior labels were excluded from the predictor matrix. The input file is identified by SHA256 `{summary.get('input_sha256')}`.
 
+{timing_text}
+
 Performance was evaluated using {strategy}, with {summary.get('outer_folds')} outer folds. Original sensor rows were partitioned before new signal filtering and feature calculation. New processing was confined to continuous segments within each animal, recording session and validation partition. Hyperparameters were selected exclusively inside the outer training partitions using grouped inner validation and {t['trials']} trials per selected algorithm, optimizing {t['metric']}. Outer-test outcomes were not used by this algorithm to choose hyperparameters.
 
 {temporal_text} {isolation_text}
 
 ## Feature construction
 
-The configured acquisition frequency was {config['sampling_hz']} Hz; retained samples were processed at {f['target_hz']} Hz. Feature windows spanned {f['window_seconds']} s with a stride of {f['stride_seconds']} s. Savitzky–Golay filtering used {f['smoothing_samples']} retained samples and polynomial order {f['smoothing_polyorder']} (a length of one disables filtering). {static_text} {vedba_text} The supplied VeDBA column was not used. {sensor_text} Feature set: {f['feature_set']}; sensor-frame pitch/roll enabled: {f['include_pose']}. All formulas and the statistics actually available at this window size are in `feature_definitions.csv`.
+{frequency_text} Feature windows spanned {f['window_seconds']} s with a stride of {f['stride_seconds']} s. {smoothing_text} {static_text} {vedba_text} The supplied VeDBA column was not used. {sensor_text} Feature set: {f['feature_set']}; sensor-frame pitch/roll enabled: {f['include_pose']}. Candidate feature formulas and minimum actual sample counts for their statistics are in `feature_definitions.csv`; actual per-window availability and training-column selection remain separate.
 
 Other-label policy was `{config['other_policy']}` and transition-window policy was `{f['transition_policy']}`. Undefined higher moments were missing; columns entirely undefined in training were removed and remaining missing features used training-only median imputation. Report these rules and all exclusions together with the final animal/class/bout support.
 

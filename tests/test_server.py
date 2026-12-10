@@ -118,6 +118,35 @@ def test_real_worker_export_and_cancel(client):
     assert all(item["decision"] == "pending" for item in state["result"]["reviewer_readiness"])
     assert len(state["result"]["additional_reviewer_readiness"]) == 22
     assert all(item["decision"] == "pending" for item in state["result"]["additional_reviewer_readiness"])
+    # Completion must include the manuscript artifacts, not race their export.
+    assert state["result"]["manuscript"]["status"] == "available", state["result"].get("manuscript")
+    manuscript_endpoint = f"/api/runs/{run['id']}/manuscript"
+    manuscript_response = browser.get(manuscript_endpoint)
+    assert manuscript_response.status_code == 200, manuscript_response.text
+    manuscript = manuscript_response.json()
+    assert len(manuscript["review"]["comments"]) == 54
+    assert len(manuscript["review"]["edits"]) == 58
+    assert len(manuscript["review"]["run_paragraphs"]) == 10
+    fingerprint = manuscript["source_fingerprint"]
+    custom_text = "SYNTHETIC CHECK: reviewed wording <script>literal text</script>."
+    decisions = manuscript["decisions"]
+    decisions["RP01"] = {"status": "accepted", "text": custom_text, "notes": "Editorial integration check."}
+    save_payload = {"source_fingerprint": fingerprint, "revision": manuscript["revision"],
+        "selection": manuscript["selection"], "decisions": decisions}
+    saved = browser.post(manuscript_endpoint, json=save_payload)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["revision"] == 1
+    assert browser.post(manuscript_endpoint, json=save_payload).status_code == 409
+    assert browser.post(manuscript_endpoint, json={**save_payload, "revision": 1, "source_fingerprint": "0" * 64}).status_code == 409
+    manuscript_json = browser.get(manuscript_endpoint + "/export?format=json")
+    assert manuscript_json.status_code == 200, manuscript_json.text
+    assert manuscript_json.json()["decisions"]["RP01"]["text"] == custom_text
+    manuscript_md = browser.get(manuscript_endpoint + "/export?format=md")
+    assert manuscript_md.status_code == 200 and custom_text in manuscript_md.text
+    manuscript_html = browser.get(manuscript_endpoint + "/export?format=html")
+    assert manuscript_html.status_code == 200
+    assert "&lt;script&gt;literal text&lt;/script&gt;" in manuscript_html.text
+    assert "<script>literal text</script>" not in manuscript_html.text
     publication = state["result"]["publication"]
     assert publication["demo"] is True
     assert len(publication["figures"]) >= 18
@@ -141,6 +170,13 @@ def test_real_worker_export_and_cancel(client):
         assert json.loads(archive.read("artifacts/report.json"))["demo"] is True
         assert "SYNTHETIC" in archive.read("artifacts/data_source_notice.txt").decode()
         assert "validation_studio/engine.py" in json.loads(archive.read("artifacts/software_manifest.json"))["files"]
+        assert "artifacts/manuscript/review.json" in archive.namelist()
+        assert "artifacts/manuscript/draft.md" in archive.namelist()
+        assert "artifacts/manuscript/review.html" in archive.namelist()
+        assert custom_text in archive.read("artifacts/manuscript/draft.md").decode()
+        assert "&lt;script&gt;literal text&lt;/script&gt;" in archive.read("artifacts/manuscript/review.html").decode()
+        saved_decisions = json.loads(archive.read(f"artifacts/manuscript/decisions/{fingerprint}.json"))
+        assert saved_decisions["decisions"]["RP01"]["text"] == custom_text
     assert browser.get(f"/api/runs/{run['id']}/files/%2e%2e%2frequest.json").status_code == 404
     assert browser.get(f"/api/runs/{run['id']}/files/metrics_summary.json").status_code == 200
     with_data = browser.get(f"/api/runs/{run['id']}/download?include_data=true")
@@ -170,6 +206,15 @@ def test_real_worker_export_and_cancel(client):
     assert browser.get(f"/api/runs/{run['id']}/files/author_metadata/animal_metadata.csv").text == author_csv
     metadata = browser.get(f"/api/runs/{run['id']}/files/author_metadata/metadata.json").json()
     assert metadata["study"]["selection_rules"].startswith("Explicitly supplied")
+    refreshed = browser.get(manuscript_endpoint)
+    assert refreshed.status_code == 200, refreshed.text
+    refreshed = refreshed.json()
+    assert refreshed["source_fingerprint"] != fingerprint
+    assert refreshed["decisions"]["RP01"]["status"] == "pending"
+    assert fingerprint in {item["source_fingerprint"] for item in refreshed["history"]}
+    history = browser.get(manuscript_endpoint + f"/decisions/{fingerprint}")
+    assert history.status_code == 200
+    assert history.json()["decisions"]["RP01"]["text"] == custom_text
     # Cancellation must terminate an actual process and preserve an honest state.
     config["tuning"]["trials"] = 20
     next_run = browser.post("/api/runs", json={"dataset_id": dataset["id"], "config": config})

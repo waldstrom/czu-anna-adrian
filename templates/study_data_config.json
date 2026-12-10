@@ -1,0 +1,36 @@
+{
+  "columns": {
+    "animal_id": "Animal_ID",
+    "label": "Category",
+    "timestamp": null,
+    "date": "Date",
+    "time": "Time hh:mm:ss",
+    "session": null,
+    "acc_x": "Acc_x",
+    "acc_y": "Acc_y",
+    "acc_z": "Acc_z",
+    "mag_x": "Mag_x",
+    "mag_y": "Mag_y",
+    "mag_z": "Mag_z",
+    "supplied_vedba": "VeDBA"
+  },
+  "animal_id_policy": "logger_individual_suffix",
+  "expected_animals": 7,
+  "sampling_hz": 10.0,
+  "timestamp_format": "%d/%m/%Y %H:%M:%S",
+  "timestamp_policy": "uniform_within_second",
+  "input_stage": "raw",
+  "other_policy": "keep",
+  "metadata": {
+    "study_data_profile": "red-deer-logger-individual-v2",
+    "animal_identity_definition": "DT suffix = biological individual; numeric prefix = hardware logger. Neither is a predictor.",
+    "raw_column_provenance_confirmed": false,
+    "sampling_hz_confirmed": false,
+    "timing_readiness": "ready_under_explicit_approximation_subject_to_engine_checks",
+    "timestamp_reconstruction_basis": "Explicit user choice: distribute rows evenly within each displayed second using original-order rank divided by actual bucket count; integer-floor nanosecond offsets; preserve all original CSV rows and labels.",
+    "repeated_rows_policy": "retain_and_disclose",
+    "label_arbitration_performed": false,
+    "configuration_notice": "Biological-animal grouping and an explicitly approximate timeline. Buckets use animal plus genuine session plus displayed second, never bookmark. Repetitions and conflicting labels are retained and disclosed by exact source CSV lines. No source CSV values are rewritten. Assigned timing is not measured 10 Hz acquisition.",
+    "remaining_timing_uncertainty": "Original fractional times or acquisition counters would validate the approximation, but are not required to proceed under the authorized convention. Nominal sample-count window/filter duration can differ from reconstructed-clock support."
+  }
+}

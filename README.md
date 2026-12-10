@@ -1,8 +1,8 @@
 # Red Deer Behavior Classification with XGBoost
 
-This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. The Studio guides the user through CSV mapping, animal-aware validation, matched XGBoost/Random Forest tuning, prespecified sensitivity analyses and a complete figure/table export. Each completed run produces captioned publication figures, exact source tables, a browsable HTML report and a PDF figure atlas.
+This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. Its eight steps cover data mapping, animal-aware validation, matched XGBoost/Random Forest tuning, prespecified sensitivity analyses, publication figures/tables, and a final **Manuscript** workspace with run-specific paragraph suggestions and saved editorial decisions.
 
-**The revised scientific results still need to be generated from correctly identified animal data.** The new workflow supplies the analysis and reporting machinery. It does not turn historical random-split scores into independent validation results, supply missing observations, or establish transferability to free-ranging deer.
+**The identified training archive is available with an explicitly disclosed timing reconstruction.** For the seven DT individuals, the authorized `uniform_within_second` policy places each second's records at evenly spaced offsets using that second's actual row count. Repeated observations and conflicting labels remain in the data and are flagged by original CSV line number. This is an approximate reconstructed timeline, not evidence of measured subsecond timing or a verified uniform 10-Hz acquisition stream. Historical random-split scores remain historical until the revised analysis is completed and reviewed.
 
 ## Start the Validation Studio
 
@@ -22,11 +22,15 @@ python -m validation_studio --open
 
 The application runs on localhost. Sensor data, run outputs and model files remain on the computer where it is running. Generated inputs and outputs belong under `.validation_studio/`, which is excluded from Git.
 
-![Validation Studio browser interface](docs/images/validation-studio.png)
+![Validation Studio with the identified study data and disclosed timing policy](docs/images/studio-study-timing-audit.png)
 
 ## Prepare the study CSV
 
-Add a first column named **`animal_id`** containing a stable string identifier for each of the seven individual deer. Keep the same identifier across all recordings of the same animal. Use separate session identifiers for deployments or recording sessions when available.
+In **Data**, choose **Use repository training data** to import `example_data/merge_train_data_ID.zip`, or upload that ZIP directly. The importer selects only `merge_train_data_ID/XGB_all_logger.csv`; the four logger exports are already included in that aggregate and are not concatenated again. CSV uploads remain supported. The source rows and timestamp values are preserved exactly.
+
+The recognized study profile maps `Animal_ID` with the explicit **logger/individual suffix** policy: `032_DT1` becomes biological individual **DT1**, while **032** remains logger metadata. The seven individuals are DT1–DT7; loggers 168, 172 and 182 were reused. Full source IDs and logger IDs remain in `identity_crosswalk.json` and never become predictors. Generic CSVs retain the default literal-ID policy.
+
+The profile selects `Acc_x`, `Acc_y`, `Acc_z` and `Mag_x`, `Mag_y`, `Mag_z`. Dates are day-first. `Total secs` is another whole-second clock field; `Bookmark number` is annotation metadata and must not be used as a workaround to hide overlapping observations. The original CSV remains unchanged. Derived sample times use source order within each second, and the audit discloses the algorithm, row counts, repeated-value groups, overlapping bookmarks and original line positions. See the [training-data audit and exact mapping](docs/training-data-ID.md).
 
 The interface maps your actual column names. It accepts a combined timestamp or separate date and time columns, including the existing `Date` and `Time hh:mm:ss` convention, a behavior/category label, and the selected sensor axes. Animal IDs, session IDs, labels and timestamps are metadata; they must never become predictors. A numeric-looking animal ID is still an identifier.
 
@@ -34,13 +38,14 @@ The existing columns `Acc_x sm`, `Acc_y sm`, `Acc_z sm` and `VeDBA` may already 
 
 ## Recommended first study run
 
-1. Import the CSV and verify all seven animal identifiers, timestamp parsing and behavior labels in the data audit.
+1. Import the study ZIP/CSV and inspect the DT/logger crosswalk, original-axis mapping and source audit. The supplied profile applies the authorized evenly distributed timing policy and retains repeated/conflicting records. Keep the reconstructed-time and annotation limitations with every report. Measured fractional times can replace this assumption in a later sensitivity analysis.
 2. Check recording continuity, sensor provenance and the treatment of `Other`. The default retains `Other`; exclusions must be explicit and reported.
 3. Select leave-one-animal-out validation. With seven animals, this produces seven outer test folds. The default tuning uses three inner grouped folds and 20 Optuna trials for each algorithm in each outer fold.
 4. Review the split manifest, class support and warnings before starting. A class absent from a training fold cannot be learned in that fold.
 5. In **Models**, choose **Full reviewer analysis**, review the proposed comparisons and estimated workload, then start the campaign. The plan covers 0.1/1/2/3-second feature windows, 10/5/2/1-Hz acquisition sensitivities, feature representations, pitch/roll and all four magnetometer/VeDBA combinations. Equivalent settings reuse the baseline. Invalid or unavailable experiments must be corrected or explicitly skipped.
 6. Open **Results** to inspect the main figures, supplementary figures and table gallery. Download individual PNG/SVG/PDF figures, CSV/Markdown/LaTeX/HTML tables, the self-contained report, the figure atlas or the complete evidence ZIP.
 7. Add verified annotation/deployment records using the blank templates in the audit step. **Regenerate figures and tables** can refresh a completed report with explicitly selected metadata without repeating model fitting. Use the reviewer evidence index to track the remaining author facts and external release work.
+8. Open **Manuscript**, select the completed run and prespecified primary scenario, then review the generated Methods/Results and all 54 editor/reviewer comments. Edit, accept, reject or leave paragraphs pending; add notes and export the saved decisions, Markdown text or HTML overview. Numbers and evidence links come from the selected run, with synthetic status and missing facts retained.
 
 The full preset enables held-out sensor-family importance visibly in the interface. If it is disabled, the corresponding figure stays pending. Acquisition experiments require raw inputs; an explicitly selected processed-input diagnostic remains labeled as such. Predefine the comparisons before running them. Choosing a favorable configuration from the outer results does not create a new untouched confirmatory test.
 
@@ -52,7 +57,13 @@ In **Features**, independent switches control magnetometer predictors and derive
 
 ### Additional document review
 
-Open **Additional reviewer comments** in the sidebar, or [additional-review.html](validation_studio/static/additional-review.html) locally, for the **22 additional Reviewer 1 comments**, shared before/after paragraph edits, accept/reject decisions, notes and offline exports. The original 32 editor-comment decisions remain separate. The [document audit](docs/additional-review-audit.md) also distinguishes four author replies, conflicting tracked changes and the now-supplied supplement. Table S2's “20 data points (1 sec)” still conflicts with five samples at 10 Hz in Methods; the actual processing stage needs confirmation. Reports include source-aware review tables **ST23/ST24** without automatically accepting any request.
+The final **Manuscript** step now integrates the **32 original editor comments and 22 additional Reviewer 1 comments** with run-derived wording. It retains original passages, editorial source drafts, shared paragraph links, actual run evidence and pending author facts. The prespecified baseline stays primary by default; selecting a different scenario is explicit and does not create an independently validated winner.
+
+Decisions are saved for one run, scenario selection and evidence fingerprint. A changed analysis or report does not silently inherit accepted wording. Older decisions remain recoverable in history, simultaneous saves use revision checks, and incompatible replacements of the same source passage cannot both be accepted. Acceptance concerns wording, not proof that missing analyses or author facts have been completed.
+
+![Before/after manuscript editor with saved decisions; the displayed scores are synthetic software checks](docs/images/studio-manuscript-review.png)
+
+The original [revision-review.html](validation_studio/static/revision-review.html) and [additional-review.html](validation_studio/static/additional-review.html) remain available as standalone source worksheets. The [document audit](docs/additional-review-audit.md) distinguishes four author replies, conflicting tracked changes and the supplied supplement. Reports include **ST23/ST24**, and completed runs also generate `manuscript/review.json`, `manuscript/draft.md` and `manuscript/review.html`.
 
 ## Figures and tables produced automatically
 
@@ -84,7 +95,7 @@ Use a configuration exported from the interface so the column mapping and input 
 | [Annotation metadata template](templates/annotation_metadata.csv) | Video selection, labeling, synchronization and coverage |
 | [Release checklist](templates/release_checklist.json) | Prepare a reviewed reproducibility release; no upload or DOI registration is automatic |
 
-The interface's **Manuscript decisions** link opens the interactive review: 32 reviewer comments, 36 proposed edits, accept/reject controls, editable wording, saved decisions and export. Accepting text records an editorial decision; it does not resolve outstanding data or analysis requirements.
+The final **Manuscript** step contains all 54 comments, 58 shared source-edit proposals and ten coherent run-derived paragraph drafts. The older **Manuscript decisions** link opens the original standalone worksheet. Both retain editorial decisions separately from analysis evidence.
 
 ## Project structure
 

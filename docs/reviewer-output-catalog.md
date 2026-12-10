@@ -8,7 +8,9 @@ The figures are evidence for author review. They do not automatically accept a m
 
 After a run, use the **Figures and tables** gallery. Open the complete report for the captions, support information and reviewer index. The existing **Manuscript decisions** page retains the before/after paragraph editor and its independent accept/reject/custom-text decisions.
 
-The companion **Additional reviewer comments** page provides the new comment-by-comment review, shared paragraph drafts, notes and accept/reject/export controls. Its independent decision store preserves the original review. The [document audit](additional-review-audit.md) and `additional_review_findings.json` retain file hashes, comment IDs, native Word paragraph IDs, tables and tracked-change provenance.
+The final Studio **Manuscript** step combines all 54 original/additional comments and their 58 shared source-edit proposals with ten paragraphs generated from a selected completed run. It links measured scores, configuration choices, figures and tables to the before/after wording. Saved decisions, custom text and notes are bound to the run evidence and scenario selection; prior versions remain in history. The older companion **Additional reviewer comments** page remains a standalone source worksheet. The [document audit](additional-review-audit.md) and `additional_review_findings.json` retain file hashes, comment IDs, native Word paragraph IDs, tables and tracked-change provenance.
+
+For the identified study export, timing is reconstructed under the author's explicit `uniform_within_second` decision. The five source-audit files disclose every original CSV line, approximate sample position, repeated raw-value group and overlapping source block. Repetitions and conflicting labels are retained. Publication and manuscript text distinguish reconstructed durations and nominal row-thinning from measured acquisition timing; see [training-data-ID.md](training-data-ID.md).
 
 | Deliverable | Single analysis | Campaign |
 |---|---|---|

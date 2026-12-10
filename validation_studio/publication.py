@@ -39,6 +39,18 @@ def _records(value):
     return value if isinstance(value, list) else []
 
 
+def _reconstructed_clock(audit, config=None):
+    return ((config or {}).get("timestamp_policy") == "uniform_within_second" or
+            audit.get("config", {}).get("timestamp_policy") == "uniform_within_second" or
+            audit.get("summary", {}).get("timestamp_policy") == "uniform_within_second")
+
+
+def _duration_basis_note(audit, config=None):
+    return ("Sensor durations sum each retained source row's 1/n-second share of its animal/session/source-second bucket. These are reconstructed durations under an assumed within-second clock, not measured elapsed or video-observation hours."
+            if _reconstructed_clock(audit, config) else
+            "Sensor durations derive from recorded sample counts and the declared sampling rate; they are not equivalent video-observation hours.")
+
+
 def _classes(result):
     output = []
     for record in result.get("models", result.get("metrics", {})).values():
@@ -176,7 +188,7 @@ def _author_outputs(bundle, metadata, audit, config):
     bundle.table("ST19", "Annotation metadata and measured observer agreement", annotations,
         "Supplied annotation records, including record type and explicit duration denominator. Do not sum repeated recording-level hours across behavior-summary rows. Agreement and timing uncertainty require actual measurement.", reviewers=[12,13,20], sources=metadata.get("source_files", []), status="generated" if annotations else "pending")
     bundle.table("ST01b", "Coverage stages and their distinct denominators", rows,
-        "These stages do not imply a subtractable loss funnel. Only recording_summary rows contribute author-record totals: camera-hours are deduplicated by video_id and focal-animal hours by (video_id, animal_id). Conflicting or partial records retain a known subtotal and a pending total. Behavior-summary rows are never added again. Imported and retained-label hours come from sensor sample counts; transition-window exclusions occur later.", reviewers=[12,18,20], sources=["audit.json"] + metadata.get("source_files", []))
+        "These stages do not imply a subtractable loss funnel. Only recording_summary rows contribute author-record totals: camera-hours are deduplicated by video_id and focal-animal hours by (video_id, animal_id). Conflicting or partial records retain a known subtotal and a pending total. Behavior-summary rows are never added again. " + _duration_basis_note(audit, config) + " Transition-window exclusions occur later.", reviewers=[12,18,20], sources=["audit.json"] + metadata.get("source_files", []))
     fig, ax = plt.subplots(figsize=(11,max(6.8,len(rows)*.95))); ax.axis("off")
     height=.85/max(1,len(rows))
     for i,row in enumerate(rows):
@@ -189,7 +201,7 @@ def _author_outputs(bundle, metadata, audit, config):
         ax.text(.065,y+height*.15,str(unit).replace("_"," "),transform=ax.transAxes,fontsize=9,color="#536975")
     ax.set_title("Observation and analysis coverage",pad=12,weight="bold")
     bundle.figure("S01", "Coverage stages with explicit pending facts", fig,
-        "Available author facts and computed sensor coverage are shown without inventing an exclusion rate. Different denominators must be reconciled by the author team. This diagram is a reporting checklist, not a demonstrated flow of equivalent observation units.", reviewers=[12,14,18,20], sources=["audit.json"], tables=["ST01","ST01b","ST19"])
+        "Available author facts and computed sensor coverage are shown without inventing an exclusion rate. " + _duration_basis_note(audit, config) + " Different denominators must be reconciled by the author team. This diagram is a reporting checklist, not a demonstrated flow of equivalent observation units.", reviewers=[12,14,18,20], sources=["audit.json"], tables=["ST01","ST01b","ST19"])
 
 
 def _source_figures(bundle, metadata, config):
@@ -210,6 +222,10 @@ def _source_figures(bundle, metadata, config):
     csv_path = metadata.get("sensor_excerpt_csv") or (str(automatic) if automatic.is_file() else None)
     if not csv_path or not Path(csv_path).is_file():
         bundle.pending_figure("F02", "Labeled signal example (original Fig. 2)", "Requires a source sensor excerpt and its synchronized behavior labels. The out-of-fold feature table cannot reconstruct raw signals.", category="main", reviewers=[5,12,17,20,28]); return
+    reconstructed_excerpt = config.get("timestamp_policy") == "uniform_within_second" and Path(csv_path).resolve() == automatic.resolve()
+    timing_note = ("The plotted subsecond times are user-authorized t+rank/n reconstructions using actual source-second row counts and original within-bucket order; the horizontal scale is an assumed clock, not measured acquisition timing. Repeated source records and labels are retained. "
+                   if reconstructed_excerpt else
+                   "This run uses within-second reconstruction; the timing provenance of this separately supplied excerpt requires author verification. " if config.get("timestamp_policy") == "uniform_within_second" else "")
     from .engine import _csv_info
     info = _csv_info(csv_path)
     frame = pd.read_csv(csv_path, sep=info["delimiter"], encoding=info["encoding"], dtype=str, keep_default_na=False, nrows=5000)
@@ -236,7 +252,7 @@ def _source_figures(bundle, metadata, config):
     selected=[m.get(k) for k in ["acc_x","acc_y","acc_z","mag_x","mag_y","mag_z"] if m.get(k) in frame]
     table=frame[[c for c in [m.get("animal_id"),m.get("session"),m.get("label")]+selected if c in frame]].copy()
     table.insert(0,"timestamp",ts.astype(str).to_numpy());table.insert(1,"elapsed_seconds",elapsed.to_numpy())
-    bundle.table("ST18", "Exact plotted signal excerpt", table, "First identified animal/session excerpt, limited to 600 observed records. Input processing stage is retained; these signals are not described as raw unless provenance supports that.", reviewers=[5,17,20], sources=[source_name(csv_path)])
+    bundle.table("ST18", "Exact plotted signal excerpt", table, "First identified animal/session excerpt, limited to 600 imported records. " + timing_note + "Input processing stage is retained; these signals are not described as raw unless provenance supports that.", reviewers=[5,17,20], sources=[source_name(csv_path)])
     fig,axes=plt.subplots(3,1,figsize=(12,7),sharex=True,gridspec_kw={"height_ratios":[2,2,1]})
     for axis,keys,title in [(axes[0],["acc_x","acc_y","acc_z"],"Acceleration input"),(axes[1],["mag_x","mag_y","mag_z"],"Magnetometer input")]:
         for i,key in enumerate(keys):
@@ -250,24 +266,26 @@ def _source_figures(bundle, metadata, config):
         labels=list(dict.fromkeys(frame[m["label"]]));codes=[labels.index(v) for v in frame[m["label"]]]
         axes[2].step(elapsed,codes,where="post",color=COLORS[0]);axes[2].set_yticks(range(len(labels)),labels)
     else: axes[2].text(.5,.5,"Behavior labels unavailable",transform=axes[2].transAxes,ha="center")
-    axes[2].set_xlabel("Elapsed time (s)");axes[2].set_ylabel("Observed label");fig.tight_layout(rect=(0,.06,1,.95))
+    axes[2].set_xlabel("Reconstructed elapsed time (s)" if reconstructed_excerpt else "Elapsed time (s)");axes[2].set_ylabel("Observed label");fig.tight_layout(rect=(0,.06,1,.95))
     fig.suptitle("Input signal and annotation example",weight="bold")
-    bundle.figure("F02", "Labeled signal example", fig, "Observed input excerpt from one animal/session. Sensor units and upstream processing require the supplied acquisition metadata. The label trace illustrates synchronization inputs; it does not measure annotation agreement or model accuracy. The historical DDMT screenshot and its VeDBA trace are not reconstructed from this excerpt.",category="main",reviewers=[5,12,17,20,28],sources=[source_name(csv_path)],tables=["ST18"])
+    bundle.figure("F02", "Labeled signal example", fig, "Imported input excerpt from one animal/session. " + timing_note + "Sensor units and upstream processing require the supplied acquisition metadata. The label trace illustrates synchronization inputs; it does not measure annotation agreement or model accuracy. The historical DDMT screenshot and its VeDBA trace are not reconstructed from this excerpt.",category="main",reviewers=[5,12,17,20,28],sources=[source_name(csv_path)],tables=["ST18"])
 
 
 def _support_outputs(bundle, audit, folds, fold_metrics, predictions):
+    reconstructed = _reconstructed_clock(audit)
+    duration_note = _duration_basis_note(audit)
     coverage=pd.DataFrame(audit.get("coverage", []))
     if not coverage.empty:
         coverage["hours"]=numeric(coverage,"seconds")/3600
         bundle.table("ST04", "Sensor duration, animal and annotation-run support by class", coverage,
-            "Input sample counts and durations before feature-window exclusion. 'Bouts' are contiguous annotation label runs, not verified independent biological episodes.", reviewers=[12,13,14,18],sources=["audit.json"])
+            "Input sample counts and durations before feature-window exclusion. " + duration_note + " 'Bouts' are contiguous annotation label runs, not verified independent biological episodes.", reviewers=[12,13,14,18],sources=["audit.json"])
         matrix=coverage.pivot(index="animal_id",columns="label",values="hours")
         # A missing animal/class combination is an observed zero only when the audit covers that animal.
         matrix=matrix.fillna(0)
         fig,ax=plt.subplots(figsize=(max(9,len(matrix.columns)*1.1),max(4.5,len(matrix)*.5)))
         im=_heatmap(ax,matrix.to_numpy(),matrix.index.tolist(),matrix.columns.tolist(),"Labeled sensor duration by animal and class")
-        fig.colorbar(im,ax=ax,label="Recorded label duration (h)",fraction=.03);fig.tight_layout(rect=(0,.05,1,1))
-        bundle.figure("S02", "Animal-by-class coverage",fig,"Complete audit counts of imported labeled sensor observations. Zero denotes an observed absence in the audited input, not missing author metadata. This is annotation coverage, not an unbiased natural activity budget.",reviewers=[12,13,14],sources=["audit.json"],tables=["ST04"])
+        fig.colorbar(im,ax=ax,label="Reconstructed label duration (h)" if reconstructed else "Configured-rate label duration (h)",fraction=.03);fig.tight_layout(rect=(0,.05,1,1))
+        bundle.figure("S02", "Animal-by-class coverage",fig,"Complete audit counts of imported labeled sensor observations. " + duration_note + " Zero denotes an observed absence in the audited input, not missing author metadata. This is annotation coverage, not an unbiased natural activity budget.",reviewers=[12,13,14],sources=["audit.json"],tables=["ST04"])
     else:
         bundle.table("ST04","Animal-by-class sensor support",[],"Coverage audit is unavailable.",reviewers=[12,13,14],status="pending")
         bundle.pending_figure("S02","Animal-by-class coverage","Requires the dataset coverage audit.",reviewers=[12,13])
@@ -275,10 +293,10 @@ def _support_outputs(bundle, audit, folds, fold_metrics, predictions):
     if not cls.empty:
         fig,axes=plt.subplots(1,3,figsize=(13,5.5),sharey=True)
         order=cls["label"].tolist()
-        for ax,column,label,scale in [(axes[0],"seconds","Labeled hours",1/3600),(axes[1],"animals","Contributing animals",1),(axes[2],"bouts","Annotation label runs",1)]:
+        for ax,column,label,scale in [(axes[0],"seconds","Reconstructed labeled hours" if reconstructed else "Configured-rate labeled hours",1/3600),(axes[1],"animals","Contributing animals",1),(axes[2],"bouts","Annotation label runs",1)]:
             ax.barh(order,numeric(cls,column)*scale,color=COLORS[0]);ax.set_xlabel(label);ax.grid(axis="x",alpha=.15)
         axes[0].invert_yaxis();fig.suptitle("Class support in the imported data",weight="bold");fig.tight_layout(rect=(0,.06,1,.95))
-        bundle.figure("S03","Class duration and replication",fig,"Durations derive from actual recorded sample counts and the declared sampling rate. Animal counts and contiguous annotation runs describe observed support; label-run counts are not proof of statistical independence.",reviewers=[12,13,14,18],sources=["audit.json"],tables=["ST04"])
+        bundle.figure("S03","Class duration and replication",fig,duration_note + " Animal counts and contiguous annotation runs describe observed support; label-run counts are not proof of statistical independence.",reviewers=[12,13,14,18],sources=["audit.json"],tables=["ST04"])
     fold_rows=[]
     for f in folds:
         base={k:f.get(k) for k in ["fold","train_rows","test_rows","gap_rows","train_windows","test_windows","train_animals","test_animals","train_classes","test_classes","missing_training_classes"]}
@@ -499,11 +517,11 @@ def _retained_coverage(bundle, audit, predictions, diagnostics):
         for animal,group in own.groupby("animal_id",sort=False):
             retained=numeric(group,"window_seconds").sum(min_count=1);total=original.get(animal,np.nan)
             rows.append({"animal_id":animal,"model_reference":model,"imported_labeled_seconds":total,"retained_test_window_seconds":retained,"retained_fraction":retained/total if np.isfinite(total) and total>0 else None,"retained_test_windows":len(group)})
-    bundle.table("ST20","Retained window coverage by animal",rows,"The denominator is imported labeled sensor time, not camera time. Removed Other observations, transitions, short runs and strides can reduce coverage. Only one model's shared test windows are counted, avoiding double counting.",reviewers=[2,6,12,13,18,28],sources=["audit.json","predictions_oof.csv","feature_diagnostics.json"])
+    bundle.table("ST20","Retained window coverage by animal",rows,"The denominator is imported labeled sensor time, not camera time. " + _duration_basis_note(audit) + " The numerator sums retained feature-window widths on that run's timing scale. Removed Other observations, transitions, short runs and strides can reduce coverage. Only one model's shared test windows are counted, avoiding double counting.",reviewers=[2,6,12,13,18,28],sources=["audit.json","predictions_oof.csv","feature_diagnostics.json"])
     if rows:
         frame=pd.DataFrame(rows);fig,ax=plt.subplots(figsize=(10,max(4,len(rows)*.45)))
         ax.barh(frame["animal_id"],numeric(frame,"retained_fraction")*100,color=COLORS[0]);ax.set_xlabel("Retained test-window time / imported labeled sensor time (%)");ax.set_xlim(0,105);ax.invert_yaxis();ax.grid(axis="x",alpha=.2);fig.tight_layout(rect=(0,.05,1,1))
-        bundle.figure("S11","Evaluation coverage after window selection",fig,"Coverage is computed from actual held-out window durations. Pure-window metrics do not measure every moment in deployment. Comparisons among window lengths must consider differences in eligibility and coverage.",reviewers=[6,12,13,18,28],sources=["audit.json","predictions_oof.csv"],tables=["ST20"])
+        bundle.figure("S11","Evaluation coverage after window selection",fig,"Coverage sums recorded held-out window widths under the run's timing policy. " + _duration_basis_note(audit) + " Pure-window metrics do not measure every moment in deployment. Comparisons among window lengths must consider differences in eligibility and coverage.",reviewers=[6,12,13,18,28],sources=["audit.json","predictions_oof.csv"],tables=["ST20"])
     bundle.table("ST20b","Feature construction and exclusion diagnostics",_flatten(diagnostics),"Recorded diagnostic counts for each training/test/inner partition. These are workflow counts, not independent observations.",reviewers=[4,5,6,18,28],sources=["feature_diagnostics.json"])
 
 
@@ -533,7 +551,7 @@ def generate_publication_bundle(result, config, artifacts_dir, *, demo=False, me
             _timing_outputs(bundle,read_csv(root/"timings.csv"),read_csv(root/"tuning_trials.csv"))
             _retained_coverage(bundle,audit,predictions,read_json(root/"feature_diagnostics.json",[]))
             bundle.table("ST02","Feature definitions, filtering and temporal support",read_csv(root/"feature_definitions.csv"),
-                "Actual generated features and available statistics at this sampling/window configuration. Acquisition, retained sampling, smoothing support, feature width and stride are distinct. Sensor-frame pose requires calibration and axis interpretation.",reviewers=[4,5,7,16,17,19,28],sources=["feature_definitions.csv","config.json"])
+                "Candidate feature definitions for this configuration. Actual per-window sample counts determine statistic availability; columns entirely missing in training are removed within that partition. Acquisition, retained sampling, smoothing support, feature width and stride are distinct. Under within-second reconstruction, Hz settings are nominal row-thinning parameters, windows/static estimates use assumed elapsed time, and sample-index SG has variable physical duration. Sensor-frame pose requires calibration and axis interpretation.",reviewers=[4,5,7,16,17,19,28],sources=["feature_definitions.csv","config.json"])
             isolation = read_json(root / "partition_isolation.json", {})
             bundle.table("ST22", "Outer and inner partition-isolation evidence", _flatten(isolation),
                 "Executable checks for raw-row and validation-group separation, feature-window and filter-support membership, and recorded temporal gaps in outer and inner folds. Fixed intervals are not verified biological bouts; 15 seconds is the prospective starting configuration. Passing these checks establishes isolation of this pipeline's new processing only, not the absence of upstream smoothing or residual animal/herd/behavior dependence.",

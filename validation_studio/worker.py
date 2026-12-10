@@ -48,7 +48,7 @@ def verify_analysis_inputs(result: dict, out: Path) -> dict:
                      "reviewer_readiness.json", "methods_results_draft.md",
                      "additional_review_readiness.json", "additional_review_findings.json",
                      "publication_software_manifest.json", "report_regeneration.json"}
-    mutable_dirs = {"author_metadata", "publication", "campaign_publication"}
+    mutable_dirs = {"author_metadata", "publication", "campaign_publication", "manuscript"}
     expected = {}
     def collect(record, prefix=Path()):
         for item in record.get("artifacts", []):
@@ -235,8 +235,26 @@ def execute(run_dir: Path, *, report_only=False) -> int:
         write_json(run_dir / "result.json", result)
         write_json(out / "report.json", result)
         write_json(out / "studio_result.json", result)
+        progress({"stage": "manuscript", "message": "Preparing run-derived manuscript paragraphs and reviewer decisions", "completed": 0, "total": 1})
+        # Keep the overall job running until every automatic deliverable has
+        # been written, so a completion poll cannot race the ZIP download.
+        # Editorial failures remain explicit without discarding fitted models.
+        try:
+            from .manuscript_store import write_manuscript_artifacts
+            result["manuscript"] = write_manuscript_artifacts(run_dir, _publication_finalizing=True)
+            result["artifacts"] = artifact_index(out)
+        except Exception as exc:
+            result["manuscript"] = {"status": "pending", "error": str(exc),
+                "note": "The analysis is complete. Open the manuscript step to retry its evidence-bound drafts."}
+            traceback.print_exc()
+        if cancelled():
+            raise RuntimeError("Manuscript preparation cancelled by the user")
+        write_json(run_dir / "result.json", result)
+        write_json(out / "report.json", result)
+        write_json(out / "studio_result.json", result)
         state.update(status="completed", error=None, progress={"stage": "completed",
-            "message": "Figures, tables, captions and the complete evidence package are ready", "completed": 1, "total": 1})
+            "message": ("Figures, tables, captions and manuscript drafts are ready" if result["manuscript"]["status"] == "available"
+                        else "Model outputs are ready; manuscript preparation needs attention"), "completed": 1, "total": 1})
     except Exception as exc:
         if cancelled():
             state.update(status="cancelled", error="Cancelled by the user. Partial publication files are not a complete report.")

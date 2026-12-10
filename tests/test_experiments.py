@@ -107,6 +107,38 @@ class CampaignTests(unittest.TestCase):
             if not cfg["include_vedba"]:
                 self.assertNotIn("VeDBA", definitions["family"].tolist())
 
+    def test_actual_four_arm_reconstructed_campaign_retains_source_and_reports_time_weights(self):
+        # Exercise the entire variable-count extraction, fitting and projection
+        # path. This is a synthetic software check, not a study-data estimate.
+        raw = self.raw.copy()
+        raw["timestamp"] = pd.to_datetime(raw["timestamp"]).dt.floor("s").astype(str)
+        parts = []
+        for index, (_, group) in enumerate(raw.groupby(["animal_id", "timestamp"], sort=False)):
+            parts.append(group.iloc[1:] if index % 2 == 0 else pd.concat([group, group.iloc[[-1]]]))
+        source = pd.concat(parts, ignore_index=True)
+        source.to_csv(self.path, index=False)
+        before = self.path.read_bytes()
+        config = deepcopy(self.config)
+        config["timestamp_policy"] = "uniform_within_second"
+        config["validation"].update(strategy="stratified_group", n_splits=2)
+        output = self.root / "uniform-campaign"
+        result = run_campaign(self.path, config, {**self.minimal,
+            "sensor_ablations": ["without_magnetometer", "without_vedba", "without_both"]}, output)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(self.path.read_bytes(), before)
+        support = pd.read_csv(output / "support_comparisons.csv")
+        self.assertTrue(support["same_test_groups"].all())
+        self.assertTrue(support["native_sampling_hz"].isna().all())
+        self.assertTrue(support["duration_basis"].str.contains("1/n").all())
+        self.assertTrue(np.allclose(support["common_seconds"], 63.0))
+        for scenario in result["scenarios"]:
+            directory = output / scenario["artifacts_path"]
+            audit = json.loads((directory / "timestamp_reconstruction_audit.json").read_text())
+            self.assertEqual(audit["source_rows"], len(source))
+            self.assertEqual(audit["dropped_rows"], 0)
+            actual = pd.read_csv(directory / "predictions_oof.csv")
+            self.assertEqual(set(actual["raw_samples_per_window"]), {9, 11})
+
     def test_preprocessed_rates_need_explicit_diagnostic_opt_in(self):
         config = deepcopy(self.config); config["input_stage"] = "preprocessed"
         requested = {**self.minimal, "acquisition_hz": [5, 1]}
@@ -207,6 +239,45 @@ class CampaignTests(unittest.TestCase):
         self.assertTrue(np.isnan(stats["recall"][2]))
         self.assertTrue(np.isnan(stats["precision"][2]))
         self.assertTrue(np.isnan(stats["f1"][2]))
+
+    def test_reconstructed_common_time_uses_actual_duration_not_duplicate_density(self):
+        # A and B occupy one second each per animal. B has twice as many
+        # exported rows, which must not double its time-weight in comparisons.
+        rows, windows = [], []
+        for fold, animal in enumerate(["DT1", "DT2"], start=1):
+            for second, (label, count) in enumerate([("A", 2), ("B", 4)]):
+                first = len(rows)
+                for rank in range(count):
+                    rows.append({"_row_id": len(rows), "_animal": animal, "_segment": fold,
+                        "_session": "s", "_label": label, "_bout": f"{animal}-{label}",
+                        "_time_ns": int((second + rank / count) * 1e9), "_sample_duration_seconds": 1 / count})
+                windows.append({"raw_start_row": first, "raw_end_row": len(rows) - 1,
+                    "raw_samples_per_window": count, "window_start_ns": second * 10**9,
+                    "window_end_ns": (second + 1) * 10**9, "window_seconds": 1, "fold": fold,
+                    "prediction": "A"})
+        raw = pd.DataFrame(rows)
+        baseline = {"id": "baseline", "label": "baseline",
+            "config": {"sampling_hz": 10, "timestamp_policy": "uniform_within_second"},
+            "folds": [{"fold": 1, "test_group_hash": "DT1"}, {"fold": 2, "test_group_hash": "DT2"}]}
+        candidate = {**baseline, "id": "candidate", "label": "candidate"}
+        left = _project_predictions(raw, pd.DataFrame(windows), baseline)
+        right_table = pd.DataFrame(windows).assign(prediction="B")
+        right = _project_predictions(raw, right_table, candidate)
+        comparison = {"id": "paired", "family": "sensor_ablation", "paired_eligible": True, "comparison_scope": "Matched animals"}
+        result = _common_comparison(raw, baseline, candidate, left, right, comparison, "rf", 5, 42)
+        self.assertEqual(result["support"]["common_samples"], 12)
+        self.assertAlmostEqual(result["support"]["common_seconds"], 4)
+        self.assertIsNone(result["support"]["native_sampling_hz"])
+        self.assertEqual([row["accuracy"] for row in result["metrics"]], [.5, .5])
+        effect = next(row for row in result["paired_effects"] if row["metric"] == "accuracy")
+        self.assertAlmostEqual(effect["estimate"], 0)
+        by_class = {row["class"]: row for row in result["class_support"]}
+        self.assertEqual((by_class["A"]["common_samples"], by_class["B"]["common_samples"]), (4, 8))
+        self.assertEqual((by_class["A"]["common_seconds"], by_class["B"]["common_seconds"]), (2, 2))
+        bad = right_table.copy()
+        bad.loc[0, "window_start_ns"] = 1
+        with self.assertRaisesRegex(ValueError, "outside"):
+            _project_predictions(raw, bad, candidate)
 
     def test_invalid_plan_values_are_reported_without_fitting(self):
         for change in [{"acquisition_hz": [float("inf")]}, {"temporal_windows": None}, {"rate_filter_policy": []}]:

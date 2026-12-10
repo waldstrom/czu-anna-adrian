@@ -50,7 +50,7 @@ def default_config() -> dict:
     return {"columns": {k: None for k in ["animal_id", "timestamp", "date", "time", "session", "label",
              "acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z", "supplied_vedba"]},
         "sampling_hz": 10.0, "expected_animals": 7, "input_stage": "preprocessed", "other_policy": "keep",
-        "timestamp_format": None, "timestamp_policy": "exact",
+        "timestamp_format": None, "timestamp_policy": "exact", "animal_id_policy": "literal",
         "features": {"window_seconds": 1.0, "stride_seconds": 1.0, "target_hz": 10.0,
              "smoothing_samples": 5, "smoothing_polyorder": 2, "static_window_seconds": 2.0,
              "feature_set": "combined", "include_pose": False, "include_magnetometer": True,
@@ -139,11 +139,11 @@ def _csv_info(path):
             "sha256": _sha(path), "delimiter": delimiter, "encoding": encoding}
 
 
-def _read_csv(path, info=None):
+def _read_csv(path, info=None, **kwargs):
     info = info or _csv_info(path)
     # IDs such as 001, NA and 1e3 are identifiers, never inferred numbers/NaNs.
     frame = pd.read_csv(path, sep=info["delimiter"], encoding=info["encoding"], dtype=str,
-                        keep_default_na=False, na_filter=False)
+                        keep_default_na=False, na_filter=False, **kwargs)
     frame.columns = [str(c).strip() for c in frame.columns]
     return frame
 
@@ -167,9 +167,19 @@ def _suggest(columns):
 
 def inspect_csv(path) -> dict:
     info = _csv_info(path)
-    frame = _read_csv(path, info)
-    return {"columns": list(frame.columns), "preview": frame.head(8).to_dict("records"),
-            "suggested_mapping": _suggest(list(frame.columns)), "row_count": len(frame), "file_info": info}
+    header = _read_csv(path, info, nrows=0)
+    columns, preview, count = list(header.columns), [], 0
+    # Large study tables contain many unused derived signals. Inspection needs
+    # a count and eight rows, not every string value resident simultaneously.
+    with pd.read_csv(path, sep=info["delimiter"], encoding=info["encoding"], dtype=str,
+                     keep_default_na=False, na_filter=False, chunksize=50000) as reader:
+        for chunk in reader:
+            chunk.columns = [str(c).strip() for c in chunk.columns]
+            if len(preview) < 8:
+                preview.extend(chunk.head(8 - len(preview)).to_dict("records"))
+            count += len(chunk)
+    return {"columns": columns, "preview": preview, "suggested_mapping": _suggest(columns),
+            "row_count": count, "file_info": info}
 
 
 def _config_errors(config):
@@ -209,7 +219,7 @@ def _config_errors(config):
             check(abs(hz / target - round(hz / target)) < 1e-7, "Acquisition rate must be an integer multiple of target_hz for point subsampling.")
         for key in ["window_seconds", "stride_seconds", "static_window_seconds"]:
             check(float(f[key]) > 0, key + " must be positive.")
-            if key != "static_window_seconds" or f.get("include_vedba", True) or f["include_pose"]:
+            if config.get("timestamp_policy") != "uniform_within_second" and (key != "static_window_seconds" or f.get("include_vedba", True) or f["include_pose"]):
                 check(abs(float(f[key]) * target - round(float(f[key]) * target)) < 1e-7 and round(float(f[key]) * target) >= 1,
                       key + " must contain an integer number of retained samples (at least one) when its derivation is enabled.")
         check(float(f["stride_seconds"]) >= float(f["window_seconds"]),
@@ -219,7 +229,8 @@ def _config_errors(config):
         check(poly >= 0 and (sg == 1 or poly < sg), "Smoothing polynomial order must be smaller than the smoothing window.")
         check(config["input_stage"] in {"raw", "preprocessed"}, "input_stage must be raw or preprocessed.")
         check(config["other_policy"] in {"keep", "exclude"}, "other_policy must be keep or exclude.")
-        check(config.get("timestamp_policy", "exact") in {"exact", "ordered_samples_within_second"}, "Unknown timestamp_policy.")
+        check(config.get("timestamp_policy", "exact") in {"exact", "ordered_samples_within_second", "uniform_within_second"}, "Unknown timestamp_policy.")
+        check(config.get("animal_id_policy", "literal") in {"literal", "logger_individual_suffix"}, "Unknown animal_id_policy.")
         check(f["feature_set"] in {"combined", "acceleration", "invariant"}, "Unknown feature_set.")
         check(f["transition_policy"] in {"drop", "majority"}, "Unknown transition_policy.")
         check(v["strategy"] in {"leave_one_animal_out", "stratified_group", "blocked_time"}, "Unknown validation strategy.")
@@ -227,6 +238,11 @@ def _config_errors(config):
         check(int(v["n_splits"]) >= 2 and int(v["inner_splits"]) >= 2, "Outer and inner fold counts must be at least two.")
         check(float(v["block_seconds"]) > 0 and float(v["gap_seconds"]) >= 0, "Block duration must be positive; gap cannot be negative.")
         check(float(v["block_seconds"]) * hz >= 1, "A fixed time block must span at least one native sample period.")
+        if config.get("timestamp_policy") == "uniform_within_second":
+            check(float(v["block_seconds"]) >= 1 and float(v["block_seconds"]).is_integer(),
+                  "Uniform-within-second reconstruction requires whole-second block lengths of at least 1 s, so a source second cannot cross temporal train/test/validation groups.")
+            check(all(float(f[key]) >= 1e-9 for key in ["window_seconds", "stride_seconds", "static_window_seconds"]),
+                  "Elapsed-time window durations must be at least one nanosecond.")
         check(int(t["trials"]) >= 1 and int(t["threads"]) >= 1, "At least one tuning trial and one thread are required.")
         check(t["metric"] in {"macro_f1", "accuracy"}, "Tuning metric must be macro_f1 or accuracy.")
         check(bool(config["models"]) and len(set(config["models"])) == len(config["models"]) and
@@ -251,7 +267,7 @@ def _prepare(path, supplied, for_inference=False):
         return pd.DataFrame(), result
     try:
         info = _csv_info(path)
-        raw = _read_csv(path, info)
+        header = _read_csv(path, info, nrows=0)
     except Exception as exc:
         errors.append({"code": "csv", "message": "Cannot read the CSV: " + str(exc)})
         return pd.DataFrame(), result
@@ -259,10 +275,12 @@ def _prepare(path, supplied, for_inference=False):
     sensor_flags = effective_sensor_flags(config)
     result["effective_sensor_flags"] = sensor_flags
     mapping = config["columns"]
-    suggested = _suggest(list(raw.columns))
+    suggested = _suggest(list(header.columns))
     for key in default_config()["columns"]:
         if mapping.get(key) in {None, ""}:
             mapping[key] = suggested.get(key)
+    if config.get("timestamp_policy") == "uniform_within_second" and str(mapping.get("session") or "").strip().casefold() == "bookmark number":
+        errors.append({"code": "annotation_bookmark_session", "message": "Bookmark number is annotation metadata, not a verified recording session. Leave session unmapped or use a true deployment/session field so overlapping source seconds remain in one validation group."})
     required = ["animal_id", "acc_x", "acc_y", "acc_z"]
     if not for_inference:
         required += ["label"]
@@ -273,7 +291,7 @@ def _prepare(path, supplied, for_inference=False):
     else:
         required += ["date", "time"]
     for key in required:
-        if not mapping.get(key) or mapping[key] not in raw:
+        if not mapping.get(key) or mapping[key] not in header:
             errors.append({"code": "missing_column", "message": f"Map the required {key} column to an existing CSV header."})
     inactive = {"supplied_vedba"}
     if not sensor_flags["include_magnetometer"]:
@@ -281,7 +299,7 @@ def _prepare(path, supplied, for_inference=False):
     for key, name in mapping.items():
         if key in inactive or (for_inference and key == "label"):
             continue
-        if name and name not in raw:
+        if name and name not in header:
             errors.append({"code": "unknown_column", "message": f"The mapped {key} column {name!r} is not present."})
     names = [mapping[k] for k in required if mapping.get(k)]
     if len(names) != len(set(names)):
@@ -291,13 +309,43 @@ def _prepare(path, supplied, for_inference=False):
                       if k not in inactive} - {None, ""}
     if metadata_columns & sensor_columns:
         errors.append({"code": "metadata_predictor", "message": "Metadata/annotation columns cannot also be mapped to sensor predictors."})
+    if errors:
+        return pd.DataFrame(), result
+    selected = {name for key, name in mapping.items() if key not in inactive and name in header}
+    # Annotation bookmarks are audit metadata only, never recording sessions,
+    # split groups or predictors. Overlapping bookmarks share one source second.
+    if config.get("timestamp_policy") == "uniform_within_second" and "Bookmark number" in header:
+        selected.add("Bookmark number")
+    try:
+        raw = _read_csv(path, info, usecols=lambda name: str(name).strip() in selected)
+    except Exception as exc:
+        errors.append({"code": "csv", "message": "Cannot read mapped CSV fields: " + str(exc)})
+        return pd.DataFrame(), result
     if not len(raw):
         errors.append({"code": "empty_csv", "message": "The CSV has no data rows."})
-    if errors:
         return pd.DataFrame(), result
     frame = pd.DataFrame({"_row_id": np.arange(len(raw)), "_animal": raw[mapping["animal_id"]].astype(str),
                           "_label": "_unlabelled" if for_inference else raw[mapping["label"]].astype(str).str.strip()})
+    frame["_source_animal"] = frame["_animal"]
     frame["_session"] = raw[mapping["session"]].astype(str) if mapping.get("session") else "recording"
+    identity = pd.DataFrame({"source_animal_id": frame["_animal"], "animal_id": frame["_animal"], "logger_id": ""})
+    if config.get("animal_id_policy") == "logger_individual_suffix":
+        parsed = frame["_animal"].str.extract(r"^(?P<logger_id>[0-9]+)_(?P<animal_id>DT[1-9][0-9]*)$")
+        invalid_identity = parsed.isna().any(axis=1)
+        if invalid_identity.any():
+            errors.append({"code": "animal_id_format", "message": "The selected logger/individual policy requires IDs such as 032_DT1. The DT suffix is the biological individual; the logger prefix is hardware metadata.",
+                "rows": frame.loc[invalid_identity, "_row_id"].head(10).tolist()})
+            return pd.DataFrame(), result
+        identity[["animal_id", "logger_id"]] = parsed[["animal_id", "logger_id"]]
+        frame["_animal"] = parsed["animal_id"]
+        # Hardware replacement cannot join filter support, while all deployments
+        # of the same DT individual still share the outer animal holdout.
+        frame["_session"] = frame["_session"] + "|logger:" + parsed["logger_id"]
+        notices.append({"code": "animal_identity_suffix", "message": "Validation groups use the unique DT individual suffix. Logger prefixes and full source IDs remain metadata; logger reuse does not create a shared biological individual."})
+    crosswalk = identity.groupby(["source_animal_id", "animal_id", "logger_id"], sort=True, dropna=False).size().rename("rows").reset_index()
+    result["identity"] = {"policy": config.get("animal_id_policy", "literal"), "crosswalk": crosswalk.to_dict("records"),
+        "predictors": False, "source_column": mapping["animal_id"],
+        "definition": "The biological animal identifier defines grouped validation. Original identifiers and logger hardware are retained for provenance and never used as model features."}
     for field in ["_animal", "_label", "_session"]:
         invalid = frame[field].str.strip().eq("")
         if invalid.any():
@@ -317,6 +365,41 @@ def _prepare(path, supplied, for_inference=False):
         errors.append({"code": "invalid_timestamp", "message": f"{int(invalid.sum())} timestamps could not be parsed. No rows were silently discarded.",
                        "rows": frame.loc[invalid, "_row_id"].head(10).tolist()})
     reconstructed = False
+    if config.get("timestamp_policy") == "uniform_within_second" and not invalid.any():
+        frame["_source_timestamp"] = frame["_timestamp"].copy()
+        frame["_source_second_ns"] = frame["_timestamp"].astype("int64")
+        frame["_source_line"] = frame["_row_id"] + 2
+        if "Bookmark number" in raw:
+            frame["_bookmark"] = raw["Bookmark number"].astype(str)
+        if not frame["_timestamp"].eq(frame["_timestamp"].dt.floor("s")).all():
+            errors.append({"code": "timestamp_reconstruction", "message": "Uniform-within-second reconstruction requires original whole-second timestamps. Use exact timing for a source with genuine subsecond times."})
+        else:
+            keys = ["_animal", "_session", "_source_second_ns"]
+            grouped = frame.groupby(keys, sort=False)
+            frame["_bucket_count"] = grouped["_row_id"].transform("size").astype(np.int64)
+            frame["_bucket_rank"] = grouped.cumcount().astype(np.int64)
+            frame["_source_bucket"] = grouped.ngroup().astype(np.int64)
+            original_delta = frame.groupby(["_animal", "_session"], sort=False)["_source_second_ns"].diff()
+            source_backsteps = int((original_delta < 0).sum())
+            offsets = (frame["_bucket_rank"].to_numpy(dtype=np.int64) * 1_000_000_000) // frame["_bucket_count"].to_numpy(dtype=np.int64)
+            frame["_timestamp"] = pd.to_datetime(frame["_source_second_ns"].to_numpy() + offsets, utc=True)
+            frame["_sample_end_ns"] = frame["_source_second_ns"].to_numpy() + (
+                (frame["_bucket_rank"].to_numpy(dtype=np.int64) + 1) * 1_000_000_000) // frame["_bucket_count"].to_numpy(dtype=np.int64)
+            counts = grouped.size()
+            reconstructed = True
+            result["timestamp_reconstruction"] = {
+                "policy": "uniform_within_second", "algorithm": "t + rank/n seconds, rounded down to nanoseconds; rank starts at zero and follows original CSV order within each source bucket",
+                "grouping": ["biological animal identifier", "true session including logger hardware", "original whole-second timestamp"],
+                "bookmarks_define_sessions": False, "source_rows": len(frame), "retained_rows": len(frame), "rows_deleted": 0,
+                "source_second_buckets": len(counts), "minimum_rows_per_second": int(counts.min()),
+                "maximum_rows_per_second": int(counts.max()), "rows_per_second_histogram": {str(k): int(v) for k, v in counts.value_counts().sort_index().items()},
+                "source_backwards_steps": source_backsteps, "chronological_sort_after_assignment": True,
+                "subsecond_times_measured": False, "native_sampling_hz_verified": False,
+                "nominal_sampling_hz": float(config["sampling_hz"]), "repetition_policy": "Retain repeated/overlapping records and labels; flag source lines without deduplication. Whole source seconds stay in one train/test/validation/embargo partition.",
+                "duration_basis": "Each retained source row is assigned 1/n of its source second; these are reconstructed durations, not independently measured recording time.",
+                "filter_caveat": "SG operates on sample indices with variable physical duration. Static estimation and feature windows use reconstructed elapsed time; nominal target_hz denotes only an optional row-thinning ratio.",
+                "line_number_basis": "_source_line = data row index + 2 for single-line CSV records; timestamp_row_audit.csv additionally records exact physical CSV start/end lines when the source file is supplied."}
+            notices.append({"code": "uniform_timestamp_reconstruction", "message": "User-authorized uniform-within-second timestamps use each bucket's actual exported row count, retain all rows and repetition flags, and sort source backsteps chronologically. They are assumed times, not recovered measured timestamps or proof of fixed 10 Hz acquisition."})
     if config.get("timestamp_policy") == "ordered_samples_within_second" and not invalid.any():
         hz = float(config["sampling_hz"])
         original_delta = frame.groupby(["_animal", "_session"], sort=False)["_timestamp"].diff()
@@ -350,6 +433,9 @@ def _prepare(path, supplied, for_inference=False):
         errors.append({"code": "duplicate_timestamp", "message": f"{int(dupe.sum())} rows share an animal/session timestamp. Supply actual subsecond times; the engine does not invent them.",
                        "rows": frame.loc[dupe, "_row_id"].head(10).tolist()})
     result["summary"] = {"row_count": len(frame), "animal_count": len(animals), "sampling_hz": config["sampling_hz"],
+                         "animal_id_policy": config.get("animal_id_policy", "literal"),
+                         "source_identifier_count": int(crosswalk["source_animal_id"].nunique()),
+                         "logger_count": int(crosswalk["logger_id"].nunique()) if config.get("animal_id_policy") == "logger_individual_suffix" else None,
                          "input_stage": config["input_stage"], "timestamp_reconstructed": reconstructed,
                          "classes": sorted(frame["_label"].unique().tolist())}
     if errors:
@@ -359,13 +445,16 @@ def _prepare(path, supplied, for_inference=False):
     delta = frame.groupby(["_animal", "_session"], sort=False)["_time_ns"].diff() / 1e9
     expected = 1.0 / float(config["sampling_hz"])
     positive = delta[delta > 0]
+    uniform_time = config.get("timestamp_policy") == "uniform_within_second"
     if len(positive):
         observed = float(positive.median())
-        result["summary"]["observed_median_hz"] = 1.0 / observed
-        if abs(observed - expected) > expected * .1:
+        result["summary"]["reconstructed_median_interval_seconds" if uniform_time else "observed_median_hz"] = observed if uniform_time else 1.0 / observed
+        if not uniform_time and abs(observed - expected) > expected * .1:
             errors.append({"code": "sampling_rate", "message": f"Median timestamp spacing implies {1/observed:.6g} Hz, inconsistent with the specified {config['sampling_hz']} Hz."})
-    gaps = delta > expected * 1.5
-    irregular = delta.notna() & ~gaps & ((delta - expected).abs() > expected * .2)
+    gaps = (frame.groupby(["_animal", "_session"], sort=False)["_source_second_ns"].diff() > 1_000_000_000
+            if uniform_time else delta > expected * 1.5)
+    irregular = (pd.Series(False, index=frame.index) if uniform_time else
+                 delta.notna() & ~gaps & ((delta - expected).abs() > expected * .2))
     if irregular.any():
         errors.append({"code": "irregular_sampling", "message": f"{int(irregular.sum())} within-recording intervals differ by over 20% from the specified sampling period. Resolve timing before fixed-rate feature extraction."})
     if gaps.any():
@@ -373,24 +462,29 @@ def _prepare(path, supplied, for_inference=False):
     boundary = delta.isna() | gaps
     frame["_segment"] = boundary.cumsum().astype(int)
     frame["_ordinal"] = frame.groupby("_segment", sort=False).cumcount()
+    frame["_segment_start_ns"] = frame.groupby("_segment", sort=False)["_time_ns"].transform("min")
     bout_start = boundary | frame["_label"].ne(frame["_label"].shift())
     frame["_bout"] = "bout-" + bout_start.cumsum().astype(str)
     # Block IDs use observed recording segments, avoiding falsely continuous
     # intervals through gaps or across explicit deployments.
     elapsed = (frame["_time_ns"] - frame.groupby("_segment")["_time_ns"].transform("min")) / 1e9
     frame["_block"] = frame["_segment"].astype(str) + ":" + np.floor(elapsed / float(config["validation"]["block_seconds"])).astype(int).astype(str)
-    coverage = frame.groupby(["_animal", "_label"], sort=True).agg(samples=("_row_id", "size"), bouts=("_bout", "nunique")).reset_index()
-    coverage["seconds"] = coverage["samples"] / float(config["sampling_hz"])
+    frame["_sample_duration_seconds"] = 1.0 / frame["_bucket_count"] if uniform_time else expected
+    coverage = frame.groupby(["_animal", "_label"], sort=True).agg(samples=("_row_id", "size"), bouts=("_bout", "nunique"),
+                                                                 seconds=("_sample_duration_seconds", "sum")).reset_index()
     result["coverage"] = coverage.rename(columns={"_animal": "animal_id", "_label": "label"}).to_dict("records")
     for animal, group in frame.groupby("_animal", sort=True):
         result["animals"].append({"animal_id": animal, "rows": len(group), "sessions": int(group["_segment"].nunique()),
-            "seconds": len(group) / float(config["sampling_hz"]), "classes": sorted(group["_label"].unique().tolist())})
+            "seconds": float(group["_sample_duration_seconds"].sum()), "classes": sorted(group["_label"].unique().tolist())})
     for label, group in frame.groupby("_label", sort=True):
-        result["classes"].append({"label": label, "samples": len(group), "seconds": len(group)/float(config["sampling_hz"]),
+        result["classes"].append({"label": label, "samples": len(group), "seconds": float(group["_sample_duration_seconds"].sum()),
             "bouts": int(group["_bout"].nunique()), "animals": int(group["_animal"].nunique())})
     excluded = frame["_label"].str.casefold().eq("other") if config["other_policy"] == "exclude" else np.zeros(len(frame), dtype=bool)
-    result["summary"].update(session_count=int(frame["_segment"].nunique()), labelled_hours=len(frame)/float(config["sampling_hz"])/3600,
-        modelling_hours=int((~excluded).sum())/float(config["sampling_hz"])/3600, excluded_other_rows=int(excluded.sum()),
+    result["summary"].update(session_count=int(frame["_segment"].nunique()), labelled_hours=float(frame["_sample_duration_seconds"].sum())/3600,
+        modelling_hours=float(frame.loc[~excluded, "_sample_duration_seconds"].sum())/3600, excluded_other_rows=int(excluded.sum()),
+        nominal_sample_hours=len(frame)/float(config["sampling_hz"])/3600,
+        duration_basis="reconstructed 1/n share of each observed source second" if uniform_time else "row count divided by configured sampling_hz",
+        timestamp_policy=config.get("timestamp_policy", "exact"),
         gaps=int(gaps.sum()), modelled_classes=sorted(frame.loc[~excluded, "_label"].unique().tolist()))
     result["bout_definition"] = "A bout count is a contiguous run of one annotation label within an animal/recording segment, separated by label changes or recording gaps. These are annotation runs, not verified independent biological replicates."
     result["temporal_block_definition"] = {
@@ -400,6 +494,9 @@ def _prepare(path, supplied, for_inference=False):
         "definition": "Fixed elapsed-time intervals anchored at each continuous animal/recording segment's first native sample, independent of behavior annotations. Final intervals can be shorter. They are not verified biological bouts.",
         "use": "Only blocked_time uses these intervals as split groups. Animal holdouts retain whole animals; adjacent intervals within the same partition can share signal processing.",
         "limitation": "Neither a chosen interval length nor the separate boundary embargo proves biological or temporal independence."}
+    if uniform_time:
+        result["temporal_block_definition"]["source_seconds_atomic"] = True
+        result["temporal_block_definition"]["definition"] += " Whole source-second buckets remain atomic, including repeated export records; embargoes expand to entire touched source seconds."
     if not for_inference and frame.loc[~excluded, "_label"].nunique() < 2:
         errors.append({"code": "classes", "message": "At least two modelled behaviour classes are required."})
     if config["input_stage"] == "preprocessed":
@@ -443,8 +540,13 @@ def _purge(train, test, gap_seconds):
         pos = positions.loc[candidate.index].to_numpy()
         times = candidate["_time_ns"].to_numpy()
         for _, block in test_group.groupby("_block", sort=False):
-            low, high = block["_time_ns"].min() - gap, block["_time_ns"].max() + gap
-            excluded[pos] |= (times >= low) & (times <= high)
+            if "_source_bucket" in candidate:
+                low, high = block["_source_second_ns"].min() - gap, block["_source_second_ns"].max() + 1_000_000_000 + gap
+                seconds = candidate["_source_second_ns"].to_numpy()
+                excluded[pos] |= (seconds + 1_000_000_000 > low) & (seconds < high)
+            else:
+                low, high = block["_time_ns"].min() - gap, block["_time_ns"].max() + gap
+                excluded[pos] |= (times >= low) & (times <= high)
     return train.iloc[np.flatnonzero(~excluded)], train.iloc[np.flatnonzero(excluded)]
 
 
@@ -483,6 +585,12 @@ def _split_isolation(item, config, inner=False):
     train_groups, test_groups = set(train[column]), set(test[column])
     if train_groups & test_groups:
         raise DatasetValidationError(f"Fold {fold} shares a declared validation group between training and testing.")
+    source_seconds_atomic = config.get("timestamp_policy") == "uniform_within_second"
+    if source_seconds_atomic:
+        buckets = {"train": set(train["_source_bucket"]), "test": set(test["_source_bucket"]), "embargo": set(gap["_source_bucket"])}
+        for a, b in [("train", "test"), ("train", "embargo"), ("test", "embargo")]:
+            if buckets[a] & buckets[b]:
+                raise DatasetValidationError(f"Fold {fold} splits a repeated source-second bucket across {a}/{b}; validation stopped.")
     if strategy == "leave_one_animal_out" and not inner and len(test_groups) != 1:
         raise DatasetValidationError("Leave-one-animal-out must hold out exactly one complete animal in every outer fold.")
     distance = _minimum_partition_separation(train, test) if strategy == "blocked_time" else None
@@ -491,6 +599,7 @@ def _split_isolation(item, config, inner=False):
         raise DatasetValidationError(f"Fold {fold} violates the requested temporal embargo.")
     return {"passed": True, "level": "inner" if inner else "outer", "group_unit": "fixed time interval" if strategy == "blocked_time" else "whole animal",
         "row_partitions_disjoint": True, "validation_groups_disjoint": True,
+        "source_seconds_atomic": source_seconds_atomic,
         "training_group_count": len(train_groups), "heldout_group_count": len(test_groups),
         "training_group_sha256": hashlib.sha256(json.dumps(sorted(train_groups), ensure_ascii=False).encode("utf-8")).hexdigest(),
         "heldout_group_sha256": hashlib.sha256(json.dumps(sorted(test_groups), ensure_ascii=False).encode("utf-8")).hexdigest(),
@@ -526,7 +635,13 @@ def _verify_feature_isolation(rows, batch, config):
             raise DatasetValidationError("A feature/filter support endpoint is outside its assigned raw partition.")
         contiguous = (right >= left) & (segments[left] == segments[right]) & (ordinals[right]-ordinals[left] == right-left)
         if exact_window:
-            contiguous &= right-left+1 == expected
+            if config.get("timestamp_policy") == "uniform_within_second":
+                contiguous &= right-left+1 == batch.meta["raw_samples_per_window"].to_numpy()
+                times = ordered["_time_ns"].to_numpy()
+                contiguous &= times[left] >= batch.meta["window_start_ns"].to_numpy()
+                contiguous &= times[right] < batch.meta["window_end_ns"].to_numpy()
+            else:
+                contiguous &= right-left+1 == expected
         if not contiguous.all():
             raise DatasetValidationError("A feature/filter interval crosses a recording gap or an excluded/held-out row.")
     return {"passed": True, "partition_rows": len(rows), "partition_row_sha256": _row_digest(rows),
@@ -726,6 +841,14 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     _write_json(out / "audit.json", audit)
     if not audit["ok"]:
         raise DatasetValidationError("Dataset/configuration audit failed: " + "; ".join(e["message"] for e in audit["errors"]), audit)
+    _write_json(out / "identity_crosswalk.json", audit["identity"])
+    if config.get("timestamp_policy") == "uniform_within_second":
+        from .study_data import write_timestamp_reconstruction_audit
+        emit("audit", "Recording assumed timestamps, all source lines and retained repetitions")
+        reconstruction = write_timestamp_reconstruction_audit(frame, out, config, source_path=path)
+        audit["timestamp_reconstruction_artifacts"] = reconstruction["files"]
+        audit["timestamp_reconstruction_disclosure"] = reconstruction["summary"]
+        _write_json(out / "audit.json", audit)
     _write_sensor_excerpt(frame, config, out)
     try:
         import optuna
@@ -742,7 +865,11 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     outer = _folds(rows, config)
     split_summaries = [_fold_summary(fold, config) for fold in outer]
     # Validate all inner split plans before spending time on any fitting.
-    inner_plans = {fold: _folds(train, config, inner=True) for fold, train, _, _ in outer}
+    # Validate every inner design without retaining outer × inner copies of a
+    # large canonical input table. The same deterministic plans are recreated
+    # only for the current outer fold below.
+    for _, training, _, _ in outer:
+        _folds(training, config, inner=True)
     (out / "models").mkdir(exist_ok=True)
     pd.DataFrame(feature_spec(config)).to_csv(out / "feature_definitions.csv", index=False)
     environment = {"python": sys.version, "platform": platform.platform(), "processor": platform.processor(),
@@ -782,8 +909,13 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     for fold, train_rows, test_rows, embargo in outer:
         check()
         emit("features", f"Fold {fold}/{len(outer)}: constructing partition-local outer and inner features", fold-1, len(outer))
-        manifest = frame[["_row_id", "_animal", "_session", "_timestamp", "_segment", "_ordinal", "_block", "_bout"]].copy()
-        manifest.columns = ["row_id", "animal_id", "session_id", "timestamp", "segment_id", "native_ordinal", "time_block_id", "annotation_run_id"]
+        manifest_columns = {"_row_id": "row_id", "_animal": "animal_id", "_session": "session_id", "_timestamp": "timestamp",
+            "_segment": "segment_id", "_ordinal": "native_ordinal", "_block": "time_block_id", "_bout": "annotation_run_id"}
+        if config.get("timestamp_policy") == "uniform_within_second":
+            manifest_columns.update({"_source_line": "source_record_line_assuming_single_line", "_source_animal": "source_animal_id",
+                "_source_timestamp": "source_timestamp", "_source_bucket": "source_second_bucket", "_bucket_rank": "source_bucket_rank",
+                "_bucket_count": "source_bucket_count", "_sample_duration_seconds": "reconstructed_sample_duration_seconds"})
+        manifest = frame[list(manifest_columns)].rename(columns=manifest_columns).copy()
         manifest["fold"] = fold
         manifest["partition"] = "excluded_other"
         for label, part in [("train", train_rows), ("test", test_rows), ("embargo", embargo)]:
@@ -798,8 +930,9 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
             "training_features": _verify_feature_isolation(train_rows, train, config),
             "test_features": _verify_feature_isolation(test_rows, test, config), "inner": []}
         inner_batches = []
+        inner_plan = _folds(train_rows, config, inner=True)
         parent_ids = set(train_rows["_row_id"])
-        for inner_fold, inner_train, inner_test, inner_gap in inner_plans[fold]:
+        for inner_fold, inner_train, inner_test, inner_gap in inner_plan:
             if not (set(inner_train["_row_id"]) | set(inner_test["_row_id"]) | set(inner_gap["_row_id"])) <= parent_ids:
                 raise DatasetValidationError("An inner partition contains raw rows outside its outer-training partition.")
             a, b = extract_features(inner_train, config, check), extract_features(inner_test, config, check)
@@ -821,7 +954,7 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
             test_class_windows={str(k): int(v) for k, v in pd.Series(test.y).value_counts().items()},
             retained_train_seconds=len(train.X) * float(config["features"]["window_seconds"]),
             retained_test_seconds=len(test.X) * float(config["features"]["window_seconds"]),
-            inner_folds=[_fold_summary(item, config, inner=True) for item in inner_plans[fold]])
+            inner_folds=[_fold_summary(item, config, inner=True) for item in inner_plan])
         for model_index, name in enumerate(config["models"]):
             tune_start = time.perf_counter()
             seed = int(config["validation"]["seed"]) + 100 * fold + model_index
@@ -999,6 +1132,11 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
          if deployment_fits else "Saved models are outer-fold evaluation models. No all-data deployment model was fitted; fitting and independently validating a deployment package is a separate step.")]
     if config["validation"]["strategy"] == "blocked_time":
         limitations.append("Blocked-time folds can contain the same animals in training and testing. They do not measure generalization to unseen deer; the chosen temporal gap does not prove absence of all autocorrelation.")
+    if config.get("timestamp_policy") == "uniform_within_second":
+        limitations.extend([
+            "Subsecond times are assumed t+rank/n within each animal/session/source second, using all exported rows in original within-bucket order. Source backsteps are stably sorted afterwards. All repetitions and their labels remain; exact source lines and overlap flags are disclosed in timestamp_reconstruction_audit.json and its CSVs. No automatic deduplication occurs.",
+            "Reported reconstructed durations sum 1/n seconds per source row. The nominal sampling_hz and target_hz settings do not verify physical sample rate; the latter specifies an optional row-thinning ratio. Sample-index SG has variable physical duration; static estimation and feature windows use the assumed reconstructed clock.",
+            "Entire source-second buckets are atomic across raw train/test/validation/embargo assignments. Feature eligibility may still exclude incomplete or mixed-label windows, and configured temporal embargoes may exclude boundary buckets; these are reported separately from repetition retention."])
     if importance_rows:
         limitations.append("Importance permutes sensor families jointly across held-out feature rows. Correlated inputs and out-of-distribution combinations limit interpretation. Raw signed recall changes are retained; plotted shares clip negatives to zero and are undefined if no positive total. These are model reliance diagnostics, not causal contributions or independent uncertainty estimates.")
     _write_json(out / "pipeline_manifest.json", {"input_sha256": audit["file_info"]["sha256"],
@@ -1008,7 +1146,11 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
         "inference_entry_point": "predict_csv(path, trusted_final_joblib, output_path=None, columns=None) uses the separately fitted final bundle on unlabelled new recordings. If no final bundle was requested, only evaluation models are available.",
         "feature_order": [s["feature"] for s in feature_spec(config)], "class_order": classes,
         "effective_sensor_flags": effective_sensor_flags(config),
+        "animal_identity_policy": config.get("animal_id_policy", "literal"),
+        "identity_crosswalk_file": "identity_crosswalk.json", "identity_crosswalk_sha256": _sha(out / "identity_crosswalk.json"),
         "partition_isolation_file": "partition_isolation.json", "temporal_block_definition": audit["temporal_block_definition"],
+        "timestamp_policy": config.get("timestamp_policy", "exact"),
+        "timestamp_reconstruction_file": "timestamp_reconstruction_audit.json" if config.get("timestamp_policy") == "uniform_within_second" else None,
         "deployment_fits": deployment_fits,
         "scope": "One fixed temporal configuration, nested grouped model tuning and pooled outer predictions.", "limitations": limitations})
     artifacts = [{"filename": str(p.relative_to(out)), "label": p.name, "size_bytes": p.stat().st_size,

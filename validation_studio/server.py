@@ -18,7 +18,7 @@ import uuid
 import zipfile
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -142,7 +142,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     def bootstrap():
         from .experiments import default_plan
         return {"config": default_config(), "capabilities": capabilities(), "session_token": token,
-                "workflow_version": 2, "campaign_plan": default_plan(), "storage": "Local project folder", "study": "Seven-animal red deer validation"}
+                "workflow_version": 3, "campaign_plan": default_plan(), "storage": "Local project folder", "study": "Seven-animal red deer validation"}
 
     def inspect(path: Path):
         try:
@@ -150,37 +150,100 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         except (ValueError, KeyError, UnicodeError, OSError) as exc:
             raise HTTPException(422, f"Could not read this CSV: {exc}") from exc
 
-    def register(directory: Path, filename: str, demo: bool):
+    def register(directory: Path, filename: str, demo: bool, provenance=None):
+        from .study_data import profile_csv, write_source_audit
         path = directory / "input.csv"
         result = {"id": directory.name, "filename": filename, "demo": demo,
             "created_at": now(), "sha256": digest(path), "bytes": path.stat().st_size,
             "inspection": inspect(path)}
+        result["profile"] = profile_csv(path) if not demo else {"recognized": False, "config": None}
+        if provenance:
+            result["source_provenance"] = provenance
+        if result["profile"].get("recognized"):
+            if result["profile"].get("readiness", {}).get("can_run"):
+                source_audit = write_source_audit(path, directory / "source_audit", result["profile"])
+                result["profile"]["audit_files"] = [{**item,
+                    "url": f"/api/datasets/{directory.name}/source-audit/{item['filename']}"}
+                    for item in source_audit["files"]]
+                result["profile"]["source_audit_summary"] = source_audit["summary"]
+            else:
+                result["profile"]["audit_files"] = []
+                result["profile"]["source_audit_summary"] = {"status": "pending",
+                    "note": "Correct the reported source errors before generating a derived timestamp audit. The uploaded CSV remains unchanged."}
+            write_json(directory / "study_profile.json", result["profile"])
         write_json(directory / "dataset.json", result)
         return result
 
     @app.post("/api/datasets")
     async def upload(file: UploadFile = File(...)):
         name = Path((file.filename or "data.csv").replace("\\", "/")).name
-        if not name.lower().endswith(".csv"):
-            raise HTTPException(422, "Choose a CSV file with a header row.")
+        archive_upload = name.lower().endswith(".zip")
+        if not archive_upload and not name.lower().endswith(".csv"):
+            raise HTTPException(422, "Choose a CSV with a header row, or a ZIP containing the study's XGB_all_logger.csv.")
         directory = datasets / uuid.uuid4().hex
         directory.mkdir()
         size = 0
         try:
-            with (directory / "input.csv").open("wb") as stream:
+            uploaded = directory / ("source.zip" if archive_upload else "input.csv")
+            with uploaded.open("wb") as stream:
                 while chunk := await file.read(1024 * 1024):
                     size += len(chunk)
                     if size > MAX_UPLOAD:
-                        raise HTTPException(413, "This browser workflow supports CSV files up to 512 MB. Split recordings into a study input of appropriate size.")
+                        raise HTTPException(413, "The browser supports CSV or ZIP uploads up to 512 MB; the selected decompressed CSV must also fit this limit.")
                     stream.write(chunk)
             if not size:
-                raise HTTPException(422, "The selected CSV file is empty.")
-            return await run_in_threadpool(register, directory, name, False)
+                raise HTTPException(422, "The selected input file is empty.")
+            provenance = None
+            if archive_upload:
+                from .study_data import extract_archive_csv
+                try:
+                    imported = await run_in_threadpool(extract_archive_csv, uploaded, directory / "input.csv")
+                except (ValueError, OSError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                provenance = imported["provenance"]
+                provenance["archive_name"] = name
+                name = Path(imported["selected_member"]).name
+                uploaded.unlink()
+            return await run_in_threadpool(register, directory, name, False, provenance)
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             raise
         finally:
             await file.close()
+
+    @app.get("/api/study-data")
+    def repository_study_data():
+        from .study_data import inspect_archive
+        source = Path(__file__).resolve().parent.parent / "example_data" / "merge_train_data_ID.zip"
+        if not source.is_file():
+            return {"available": False, "path": "example_data/merge_train_data_ID.zip",
+                    "message": "The study archive is absent in this checkout. Download the branch's example data or upload the ZIP/CSV."}
+        try:
+            inventory = inspect_archive(source)
+        except (ValueError, OSError) as exc:
+            return {"available": False, "path": "example_data/merge_train_data_ID.zip", "message": str(exc)}
+        return {"available": True, "path": "example_data/merge_train_data_ID.zip", "inventory": inventory,
+                "suggested_csv_member": inventory.get("suggested_csv_member"),
+                "message": "Import only the combined CSV. Individual DT suffixes define validation groups; logger prefixes identify reused hardware. Timing is audited without changing the source rows."}
+
+    @app.post("/api/study-data/import")
+    def import_repository_study_data(payload: dict = Body(default=None)):
+        from .study_data import extract_archive_csv
+        source = Path(__file__).resolve().parent.parent / "example_data" / "merge_train_data_ID.zip"
+        if not source.is_file():
+            raise HTTPException(404, "The repository study archive is absent. Upload the provided ZIP or CSV instead.")
+        directory = datasets / uuid.uuid4().hex
+        directory.mkdir()
+        try:
+            imported = extract_archive_csv(source, directory / "input.csv", (payload or {}).get("member"))
+            provenance = imported["provenance"] | {"repository_path": "example_data/merge_train_data_ID.zip"}
+            return register(directory, Path(imported["selected_member"]).name, False, provenance)
+        except (ValueError, OSError) as exc:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise HTTPException(422, str(exc)) from exc
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
 
     @app.post("/api/demo")
     def demo():
@@ -192,6 +255,17 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.get("/api/datasets/{identifier}")
     def dataset(identifier: str):
         return read_json(entity(datasets, identifier) / "dataset.json")
+
+    @app.get("/api/datasets/{identifier}/source-audit/{filename}")
+    def source_audit_file(identifier: str, filename: str):
+        directory = entity(datasets, identifier)
+        record = read_json(directory / "dataset.json", {})
+        known = {item["filename"] for item in record.get("profile", {}).get("audit_files", [])}
+        source_audit = directory / "source_audit"
+        path = (source_audit / filename).resolve()
+        if filename not in known or not path.is_relative_to(source_audit.resolve()) or not path.is_file():
+            raise HTTPException(404, "Unknown source audit file")
+        return FileResponse(path, filename=filename)
 
     @app.get("/api/templates/{filename}")
     def metadata_template(filename: str):
@@ -376,6 +450,50 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.get("/api/runs/{identifier}")
     def get_run(identifier: str):
         return run_state(identifier)
+
+    def manuscript_selection(primary_scenario_id=None, scenario_ids=None):
+        return {"primary_scenario_id": primary_scenario_id,
+                "scenario_ids": [part for part in scenario_ids.split(",") if part] if scenario_ids is not None else None}
+
+    @app.get("/api/runs/{identifier}/manuscript")
+    def get_manuscript_review(identifier: str, primary_scenario_id: str | None = None, scenario_ids: str | None = None):
+        from .manuscript_store import get_manuscript
+        try:
+            return get_manuscript(entity(runs, identifier), manuscript_selection(primary_scenario_id, scenario_ids))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/runs/{identifier}/manuscript")
+    def save_manuscript_review(identifier: str, payload: dict = Body(...)):
+        from .manuscript_store import ReviewConflict, save_manuscript
+        try:
+            return save_manuscript(entity(runs, identifier), payload)
+        except ReviewConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/runs/{identifier}/manuscript/decisions/{fingerprint}")
+    def previous_manuscript_decisions(identifier: str, fingerprint: str):
+        from .manuscript_store import historical_decisions
+        try:
+            state = historical_decisions(entity(runs, identifier), fingerprint)
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return JSONResponse(state, headers={"Content-Disposition": f'attachment; filename="manuscript-decisions-{fingerprint[:12]}.json"'})
+
+    @app.get("/api/runs/{identifier}/manuscript/export")
+    def download_manuscript(identifier: str, format: str = "html", primary_scenario_id: str | None = None, scenario_ids: str | None = None):
+        from .manuscript_store import export_manuscript
+        if format not in {"json", "md", "html"}:
+            raise HTTPException(422, "Choose JSON, Markdown or HTML for the manuscript export.")
+        try:
+            content, wrapper = export_manuscript(entity(runs, identifier), format, manuscript_selection(primary_scenario_id, scenario_ids))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        name = f"manuscript-{identifier[:8]}-{wrapper['source_fingerprint'][:8]}.{format}"
+        media = {"json": "application/json", "md": "text/markdown", "html": "text/html"}[format]
+        return Response(content, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.post("/api/runs/{identifier}/cancel")
     def cancel(identifier: str):

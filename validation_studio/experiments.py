@@ -116,17 +116,24 @@ def _rate_filter(config, baseline, policy):
         config["features"]["smoothing_samples"] = samples
         config["features"]["smoothing_polyorder"] = (0 if samples == 1 else
             min(int(base_features["smoothing_polyorder"]), samples - 2))
+    reconstructed = config.get("timestamp_policy") == "uniform_within_second"
     return {"policy": policy, "baseline_filter_seconds": native_duration,
-        "actual_filter_seconds": config["features"]["smoothing_samples"] / target,
+        "actual_filter_seconds": None if reconstructed else config["features"]["smoothing_samples"] / target,
+        "nominal_filter_seconds": config["features"]["smoothing_samples"] / target,
+        "duration_basis": "nominal rate only; reconstructed spacing varies" if reconstructed else "configured uniform rate",
         "actual_filter_samples": config["features"]["smoothing_samples"],
         "actual_polyorder": config["features"]["smoothing_polyorder"],
         "filter_enabled": config["features"]["smoothing_samples"] > 1,
-        "qualification": ("Odd sample counts approximate the baseline physical span. At low rates the filter can be disabled, and polynomial order can change. An identical filter response is not claimed."
-            if policy == "preserve_duration" else "The sample count stays fixed, so the filter's temporal span changes with sampling rate. Rate and temporal smoothing effects are confounded.")}
+        "qualification": (("Odd sample counts approximate the baseline physical span. At low rates the filter can be disabled, and polynomial order can change. An identical filter response is not claimed."
+            if policy == "preserve_duration" else "The sample count stays fixed, so the filter's temporal span changes with sampling rate. Rate and temporal smoothing effects are confounded.")
+            + (" With uniform-within-second reconstruction, these seconds are nominal conversions only: actual sample-index filter spans vary with the observed rows per second. Rate changes are nominal row-thinning diagnostics, not measured acquisition-frequency experiments." if reconstructed else ""))}
 
 
 def _count_windows(rows, config):
     """Exact eligibility count without computing or fitting signal statistics."""
+    if config.get("timestamp_policy") == "uniform_within_second":
+        from .features import count_reconstructed_windows
+        return count_reconstructed_windows(rows, config)
     f = config["features"]
     hz, target = float(config["sampling_hz"]), float(f["target_hz"])
     factor = round(hz / target)
@@ -163,15 +170,20 @@ def _test_group_signature(folds, strategy):
 
 def _dimensions(scenario):
     c, f = scenario["config"], scenario["config"]["features"]
+    reconstructed = c.get("timestamp_policy") == "uniform_within_second"
     return {"scenario_id": scenario["id"], "scenario_label": scenario["label"],
         "groups": ";".join(scenario["groups"]), "status": scenario["status"],
         "sampling_hz": c["sampling_hz"], "target_hz": f["target_hz"],
         "window_seconds": f["window_seconds"], "stride_seconds": f["stride_seconds"],
-        "samples_per_window": round(f["window_seconds"] * float(f["target_hz"])),
+        "samples_per_window": None if reconstructed else round(f["window_seconds"] * float(f["target_hz"])),
+        "nominal_samples_per_window": round(f["window_seconds"] * float(f["target_hz"])),
+        "timestamp_policy": c.get("timestamp_policy", "exact"),
+        "timing_basis": "reconstructed elapsed time; variable sample counts" if reconstructed else "configured uniform sample time",
         "feature_count": scenario.get("feature_count"),
         "smoothing_samples": f["smoothing_samples"], "smoothing_polyorder": f["smoothing_polyorder"],
         "smoothing_enabled": f["smoothing_samples"] > 1,
-        "smoothing_seconds": f["smoothing_samples"] / float(f["target_hz"]),
+        "smoothing_seconds": None if reconstructed else f["smoothing_samples"] / float(f["target_hz"]),
+        "nominal_smoothing_seconds": f["smoothing_samples"] / float(f["target_hz"]),
         "static_window_seconds": f["static_window_seconds"], "feature_set": f["feature_set"],
         **effective_sensor_flags(c),
         "include_pose": f["include_pose"], "transition_policy": f["transition_policy"],
@@ -210,8 +222,9 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
         c = deepcopy(base)
         c["features"]["target_hz"] = float(rate)
         filter_note = _rate_filter(c, base, settings["rate_filter_policy"])
-        group = "raw_acquisition" if base["input_stage"] == "raw" else "processed_rate"
-        label = f"{rate:g} Hz acquisition sensitivity" if group == "raw_acquisition" else f"{rate:g} Hz processed-input diagnostic"
+        group = "reconstructed_rate" if base.get("timestamp_policy") == "uniform_within_second" else ("raw_acquisition" if base["input_stage"] == "raw" else "processed_rate")
+        label = (f"{rate:g} nominal Hz row-thinning diagnostic" if group == "reconstructed_rate" else
+                 f"{rate:g} Hz acquisition sensitivity" if group == "raw_acquisition" else f"{rate:g} Hz processed-input diagnostic")
         requests.append(("rate-" + _number_label(rate) + "hz", label, group, c, filter_note))
     for feature_set in settings["feature_sets"]:
         c = deepcopy(base); c["features"]["feature_set"] = feature_set
@@ -256,9 +269,11 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
                 notes.append("Diagnostic of processed inputs only: upstream high-rate processing cannot be undone. This experiment does not resolve the raw-acquisition or battery-life claim (reviewer point R07).")
         if group == "windows":
             notes.append("Window and prediction stride change together. Native metrics cover different retained windows; compare common annotated sample times separately.")
-        if group in {"raw_acquisition", "processed_rate"}:
+        if group in {"raw_acquisition", "processed_rate", "reconstructed_rate"}:
             notes.append(filter_note["qualification"])
             notes.append("Point subsampling occurs before new processing. Sensor firmware response, physical low-rate acquisition and battery savings are not measured.")
+        if c.get("timestamp_policy") == "uniform_within_second":
+            notes.append("Reconstructed within-second offsets retain repeated records. Feature windows use elapsed reconstructed time and variable row counts. Source seconds remain atomic in temporal splitting; the nominal rate does not establish measured sample spacing.")
         scenario = {"id": requested_id, "label": label, "groups": [group], "aliases": [],
             "status": "invalid" if issues else "ready", "config": c, "errors": issues, "warnings": notes,
             "filter_policy": filter_note, "workload": {}, "changes": {}}
@@ -378,6 +393,17 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
         "Conditional bootstrap intervals keep the fitted models fixed, omit retraining uncertainty, and are unstable with few animals. They are not population-level or multiple-comparison-adjusted claims.",
         "Raw acquisition provenance is required for the acquisition-rate family. An explicitly permitted processed-input rate diagnostic cannot resolve the raw-acquisition or battery-life claims.",
         "A point-decimation experiment does not recreate sensor firmware filtering, aliasing or device power consumption. Actual filtering durations are recorded for each rate."]
+    if base.get("timestamp_policy") == "uniform_within_second":
+        result["limitations"] = [
+            "Common support uses original source rows at author-reconstructed time coordinates. Per-row duration weights are recorded; resampling units are whole animals."
+            if value.startswith("Common-support estimates weight observed time") else
+            "Nominal point thinning cannot recreate device filtering, aliasing or physical power consumption. Physical filter spans vary with reconstructed sample counts."
+            if value.startswith("A point-decimation experiment") else value
+            for value in result["limitations"]]
+        result["limitations"].extend([
+            "The author-authorized timeline distributes each source second's n rows at offsets k/n in original source order. Repetitions and conflicting labels are retained and flagged by original CSV line; physical subsecond ordering and synchronization are not recovered.",
+            "Common-time metrics weight each retained original row by 1/n second under this reconstruction, so overlapping or denser exported seconds do not receive extra duration solely because they contain more rows. This remains an assumed within-second allocation, not measured observation duration.",
+            "Nominal acquisition-rate settings define row-thinning ratios. They do not establish physical Hz or constant smoothing duration for a reconstructed irregular stream."])
     return _jsonable(result)
 
 
@@ -435,10 +461,22 @@ def _project_predictions(raw, table, scenario):
     first, last = position_for_id[starts], position_for_id[ends]
     row_to_window = np.full(count, -1, dtype=np.int64)
     segment = raw["_segment"].to_numpy()
-    expected = np.rint(pd.to_numeric(table["window_seconds"], errors="raise").to_numpy() * float(scenario["config"]["sampling_hz"])).astype(int)
+    reconstructed = scenario["config"].get("timestamp_policy") == "uniform_within_second"
+    if reconstructed:
+        required = {"raw_samples_per_window", "window_start_ns", "window_end_ns"}
+        if not required.issubset(table.columns):
+            raise ValueError("Reconstructed-time predictions need actual raw sample counts and elapsed-time window bounds.")
+        expected = pd.to_numeric(table["raw_samples_per_window"], errors="raise").to_numpy(dtype=np.int64)
+        window_starts = pd.to_numeric(table["window_start_ns"], errors="raise").to_numpy(dtype=np.int64)
+        window_ends = pd.to_numeric(table["window_end_ns"], errors="raise").to_numpy(dtype=np.int64)
+        time_ns = raw["_time_ns"].to_numpy(dtype=np.int64)
+    else:
+        expected = np.rint(pd.to_numeric(table["window_seconds"], errors="raise").to_numpy() * float(scenario["config"]["sampling_hz"])).astype(int)
     for i, (a, b) in enumerate(zip(first, last)):
         if b < a or b-a+1 != expected[i] or segment[a] != segment[b]:
             raise ValueError("A prediction window is inconsistent with the original contiguous sample support.")
+        if reconstructed and (window_ends[i] <= window_starts[i] or time_ns[a] < window_starts[i] or time_ns[b] >= window_ends[i]):
+            raise ValueError("A prediction's reconstructed rows fall outside its recorded elapsed-time window.")
         if np.any(row_to_window[a:b+1] != -1):
             raise ValueError("Overlapping held-out windows would duplicate common-time support; refusing the comparison.")
         row_to_window[a:b+1] = i
@@ -448,14 +486,26 @@ def _project_predictions(raw, table, scenario):
             "window_group": window_groups, "table": table}
 
 
-def _cluster_matrices(raw, positions, predicted, classes, animals):
+def _cluster_matrices(raw, positions, predicted, classes, animals, weights=None):
     truth = pd.Categorical(raw.iloc[positions]["_label"], categories=classes).codes.astype(np.int64)
     guess = pd.Categorical(predicted, categories=classes).codes.astype(np.int64)
     animal = pd.Categorical(raw.iloc[positions]["_animal"], categories=animals).codes.astype(np.int64)
     if np.any(truth < 0) or np.any(guess < 0) or np.any(animal < 0):
         raise ValueError("Unknown class/animal while constructing common-support confusion tensors.")
     k = len(classes)
-    return np.bincount(animal*k*k + truth*k + guess, minlength=len(animals)*k*k).reshape(len(animals), k, k)
+    return np.bincount(animal*k*k + truth*k + guess, weights=weights,
+                       minlength=len(animals)*k*k).reshape(len(animals), k, k)
+
+
+def _sample_seconds(raw, config):
+    if config.get("timestamp_policy") == "uniform_within_second":
+        if "_sample_duration_seconds" not in raw:
+            raise ValueError("The reconstructed source is missing per-row duration weights.")
+        values = raw["_sample_duration_seconds"].to_numpy(dtype=float)
+        if not np.isfinite(values).all() or np.any(values <= 0):
+            raise ValueError("Reconstructed row durations must be finite and positive.")
+        return values
+    return np.full(len(raw), 1.0 / float(config["sampling_hz"]))
 
 
 def _common_comparison(raw, baseline, candidate, baseline_projection, candidate_projection, comparison, model, repeats, seed):
@@ -465,13 +515,18 @@ def _common_comparison(raw, baseline, candidate, baseline_projection, candidate_
     common = covered_a & covered_b
     positions = np.flatnonzero(common)
     hz = float(baseline["config"]["sampling_hz"])
+    durations = _sample_seconds(raw, baseline["config"])
+    reconstructed = baseline["config"].get("timestamp_policy") == "uniform_within_second"
+    duration_basis = "author-authorized within-second weights of 1/n second per source row" if reconstructed else "sample count divided by configured uniform rate"
+    common_seconds = float(durations[positions].sum())
     common_ids = np.sort(raw.iloc[positions]["_row_id"].to_numpy(dtype=np.int64))
     fields = {"comparison_id": comparison["id"], "baseline_id": baseline["id"], "scenario_id": candidate["id"],
               "family": comparison["family"], "model": model}
     support = {**fields, "source_samples": len(raw), "baseline_samples": int(covered_a.sum()),
         "scenario_samples": int(covered_b.sum()), "common_samples": len(positions),
         "baseline_only_samples": int((covered_a & ~covered_b).sum()), "scenario_only_samples": int((covered_b & ~covered_a).sum()),
-        "common_seconds": len(positions)/hz, "native_sampling_hz": hz,
+        "common_seconds": common_seconds, "native_sampling_hz": None if reconstructed else hz,
+        "configured_nominal_hz": hz, "duration_basis": duration_basis,
         "common_fraction_of_baseline": len(positions)/covered_a.sum() if covered_a.any() else None,
         "common_fraction_of_scenario": len(positions)/covered_b.sum() if covered_b.any() else None,
         "common_raw_row_sha256": hashlib.sha256(common_ids.tobytes()).hexdigest(),
@@ -484,7 +539,8 @@ def _common_comparison(raw, baseline, candidate, baseline_projection, candidate_
         mask = raw["_label"].to_numpy() == label
         output["class_support"].append({**fields, "class": label,
             "baseline_samples": int((covered_a & mask).sum()), "scenario_samples": int((covered_b & mask).sum()),
-            "common_samples": int((common & mask).sum()), "common_seconds": float((common & mask).sum())/hz})
+            "common_samples": int((common & mask).sum()), "common_seconds": float(durations[common & mask].sum()),
+            "duration_basis": duration_basis})
     if not len(positions):
         output["status"] = "no_common_support"
         support["comparison_scope"] += " No common retained prediction times are available."
@@ -496,25 +552,29 @@ def _common_comparison(raw, baseline, candidate, baseline_projection, candidate_
     pred_a, pred_b = left["prediction"][a[positions]], right["prediction"][b[positions]]
     classes = sorted(set(raw.iloc[positions]["_label"]) | set(pred_a) | set(pred_b))
     animals = sorted(raw.iloc[positions]["_animal"].unique().tolist())
-    tensor_a = _cluster_matrices(raw, positions, pred_a, classes, animals)
-    tensor_b = _cluster_matrices(raw, positions, pred_b, classes, animals)
+    weights = durations[positions] if reconstructed else None
+    tensor_a = _cluster_matrices(raw, positions, pred_a, classes, animals, weights=weights)
+    tensor_b = _cluster_matrices(raw, positions, pred_b, classes, animals, weights=weights)
     stats_a, stats_b = _scores_from_matrices(tensor_a.sum(axis=0)), _scores_from_matrices(tensor_b.sum(axis=0))
     truth_part = raw.iloc[positions]
     for side, scenario, tensor, stats in [("baseline", baseline, tensor_a, stats_a), ("scenario", candidate, tensor_b, stats_b)]:
         output["metrics"].append({**fields, "side": side, "evaluated_scenario_id": scenario["id"],
-            "scenario_label": scenario["label"], "n_samples": len(positions), "seconds": len(positions)/hz,
+            "scenario_label": scenario["label"], "n_samples": len(positions), "seconds": common_seconds,
             "n_animals": len(animals), **{key: _finite(stats[key]) for key in ["accuracy", "macro_f1", "mcc", "kappa"]},
-            "metric_scope": "Original annotated sample times on the pairwise common support; probability-based AUC/AP remain in native-window tables."})
+            "duration_basis": duration_basis,
+            "metric_scope": (("Reconstructed time-weighted original annotations (1/n second per source row)" if reconstructed else "Original annotated sample times")
+                + " on the pairwise common support; probability-based AUC/AP remain in native-window tables.")})
         for i, label in enumerate(classes):
             mask = truth_part["_label"] == label
             output["class_metrics"].append({**fields, "side": side, "evaluated_scenario_id": scenario["id"],
-                "class": label, "support_samples": int(stats["support"][i]), "support_seconds": float(stats["support"][i])/hz,
+                "class": label, "support_samples": int(mask.sum()), "support_seconds": float(durations[positions][mask.to_numpy()].sum()),
                 "animals": int(truth_part.loc[mask, "_animal"].nunique()), "annotation_runs": int(truth_part.loc[mask, "_bout"].nunique()),
                 **{key: _finite(stats[key][i]) for key in ["precision", "recall", "f1"]}})
         individual_stats = _scores_from_matrices(tensor)
         for i, animal in enumerate(animals):
             output["animal_metrics"].append({**fields, "side": side, "evaluated_scenario_id": scenario["id"],
-                "animal_id": animal, "n_samples": int(tensor[i].sum()),
+                "animal_id": animal, "n_samples": int((truth_part["_animal"] == animal).sum()),
+                "seconds": float(durations[positions][(truth_part["_animal"] == animal).to_numpy()].sum()),
                 **{key: _finite(individual_stats[key][i]) for key in ["accuracy", "macro_f1", "mcc", "kappa"]}})
     if not comparison["paired_eligible"]:
         return output
@@ -525,6 +585,8 @@ def _common_comparison(raw, baseline, candidate, baseline_projection, candidate_
         draw_a = _scores_from_matrices(np.einsum("ba,aij->bij", weights, tensor_a))
         draw_b = _scores_from_matrices(np.einsum("ba,aij->bij", weights, tensor_b))
     scope = "Scenario minus baseline on matched original sample times; whole-animal percentile bootstrap conditional on fixed OOF predictions, without retraining or multiple-comparison adjustment."
+    if reconstructed:
+        scope += " Metrics use reconstructed 1/n-second duration weights, not uniform per-row weights or measured sample times."
     for metric in ["accuracy", "macro_f1", "mcc", "kappa"]:
         delta = _finite(stats_b[metric]-stats_a[metric])
         interval = _interval(draw_b[metric]-draw_a[metric]) if draw_a is not None else {"lower": None, "upper": None, "valid_bootstrap_draws": 0}
@@ -537,7 +599,7 @@ def _common_comparison(raw, baseline, candidate, baseline_projection, candidate_
             delta = _finite(stats_b[metric][i]-stats_a[metric][i])
             interval = _interval(draw_b[metric][:, i]-draw_a[metric][:, i]) if draw_a is not None else {"lower": None, "upper": None, "valid_bootstrap_draws": 0}
             output["paired_class_effects"].append({**fields, "class": label, "metric": metric,
-                "estimate": delta, **interval, "support_samples": int(stats_a["support"][i]),
+                "estimate": delta, **interval, "support_samples": int((truth_part["_label"] == label).sum()),
                 "bootstrap_repeats": repeats, "scope": scope + " Draws where either class metric is undefined are excluded and counted explicitly."})
     return output
 
@@ -670,7 +732,8 @@ def run_campaign(path, config, plan, outdir, progress: Callable | None = None,
                 projection = baseline_projections[name] if item["id"] == baseline["id"] else _project_predictions(raw, predictions[name], item)
                 retained = int((projection["row_to_window"] >= 0).sum())
                 coverage_rows.append({**dimensions, "model": name, "source_samples": len(raw), "eligible_samples": eligible_count,
-                    "covered_samples": retained, "covered_seconds": retained/float(item["config"]["sampling_hz"]),
+                    "covered_samples": retained, "covered_seconds": float(_sample_seconds(raw, item["config"])[projection["row_to_window"] >= 0].sum()),
+                    "duration_basis": "reconstructed 1/n-second source-row weights" if item["config"].get("timestamp_policy") == "uniform_within_second" else "sample count / configured rate",
                     "fraction_of_eligible": retained/eligible_count if eligible_count else None,
                     "fraction_of_source": retained/len(raw), "heldout_windows": len(predictions[name])})
                 if item["id"] in planned_comparisons:
@@ -704,8 +767,9 @@ def run_campaign(path, config, plan, outdir, progress: Callable | None = None,
             "input_sha256": experiment_plan["source"]["sha256"], "baseline_id": result["baseline_id"],
             "comparisons": result["comparisons"], "prediction_projection": {
                 "rule": "Each non-overlapping held-out prediction is assigned to its original raw rows from raw_start_row through raw_end_row in canonical animal/session/time order, never numeric CSV-row order. Only rows covered by both predictions enter a paired comparison.",
-                "ground_truth": "The original native-rate annotation at each common row, not the window-majority annotation.",
-                "weight": "One native sample per time point at the fixed acquisition frequency; animal clusters for uncertainty.",
+                "ground_truth": "The original source-row annotation at each common row, not the window-majority annotation.",
+                "weight": ("Each original source row receives 1/n second where n is its animal/session/source-second count under the authorized reconstruction; whole animals are uncertainty clusters. Repeated rows remain represented and their source lines are audited."
+                    if config.get("timestamp_policy") == "uniform_within_second" else "One native sample per time point at the fixed acquisition frequency; animal clusters for uncertainty."),
                 "probabilities": "Common-support tables use confusion-based metrics. ROC AUC and average precision remain in the native-window tables, where the model probabilities were evaluated.",
                 "inference": "Scenario minus baseline; no winner selection, p value or multiple-comparison-adjusted significance claim."},
             "limitations": result["limitations"]})

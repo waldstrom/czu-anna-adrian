@@ -1,8 +1,32 @@
 # Verification record
 
-Checked on December 10, 2026. All fitted examples in this verification used synthetic data. Their scores are not estimates of performance on the red-deer study.
+Checked on December 10, 2026. All fitted examples in this verification used synthetic data. Their scores are not estimates of performance on the red-deer study. The complete identified study CSV was separately audited, partitioned and used for full-size feature-construction checks without fitting a study model.
 
 ## Current integrated verification
+
+The integrated suite passed **116 tests and 10 subtests in 148.33 seconds**. This includes actual fitting under both the existing exact-time path and the new variable-count reconstructed-time path. The four sensor-removal arms were fitted on a synthetic reconstructed-time fixture and produced matched comparisons, actual per-window counts, unchanged source bytes and all five source-audit files. A separate numeric test verifies that a second containing twice as many exported rows does not acquire twice the duration weight in common-time metrics. Non-failing dependency deprecation warnings were recorded.
+
+A final focused gate passed **three additional reporting tests**, bringing the verified total to **119 tests and 10 subtests**. These inspect actual Matplotlib axis labels/captions and exported Methods/readiness text for the reconstructed-clock assumption, the `1/n` duration basis, and correctly disabled smoothing/static/VeDBA operations. The original figure/table exports and run-derived manuscript text now use consistent timing qualifications.
+
+The final manuscript service check executes a real worker, verifies the automatic before/after files exist before the job reports completion, saves custom accepted wording and retrieves it through JSON, Markdown, HTML and the evidence ZIP. It rejects stale revisions and mismatched fingerprints. A metadata-only publication refresh changes the editorial source fingerprint, keeps the previous decisions available in history, and preserves prediction, tuning-trial and model-configuration bytes. The manuscript generator also checks frozen analysis and publication artifacts, explicit scenario scope, missing facts, incompatible accepted replacements and escaped HTML.
+
+### Complete identified-source audit
+
+The repository ZIP and uploaded ZIP were verified identical. The selected aggregate CSV contains **1,111,106 rows, seven DT individuals and four hardware logger IDs**. The author-authorized `uniform_within_second` policy retained every row and label, assigned offsets by original order divided by actual source-second count, and stably sorted all 38 original clock backsteps. The complete engine audit and seven animal-holdout checks passed. No bookmark was used as a physical session, and source seconds remain atomic in temporal splits and embargoes.
+
+The full import-time and engine-time audit files matched byte for byte. Every row in the 167,450,090-byte timestamp mapping was checked against its physical source line and exact assigned offset. The four CSV disclosures retain **5,517 repeated raw-key groups, 1,492 cross-label groups, 476 overlapping source-second buckets and 2,497 source blocks**. The original CSV hash remains `22a4f12db4b27f8383a2f99de2b27de982b9906d91c4c2444147903dc7ff86f7`. The compact [source audit](training-data-ID-audit.json) records hashes, counts, the exact repeated-block example and policy history.
+
+For the full-size outer fold holding out DT1, 935,744 training rows produced 89,234 eligible one-second windows and 175,362 test rows produced 17,780 windows, each with 49 candidate features. Lightweight planner counts matched actual extraction. Both feature/filter-support isolation checks passed. These are feature-feasibility checks, not fitted performance estimates. The 152 mixed-label seconds were excluded from feature windows by the explicit default transition rule; source rows remained in their assigned raw partitions. Repetition flags themselves removed nothing.
+
+### Final-step and source-import browser verification
+
+Actual Chromium checks passed **12 manuscript interactions, six complete-source import/audit interactions and two final screenshot checks**, with zero JavaScript errors. The manuscript flow used a previously completed synthetic four-arm campaign; it did not launch a new fit. It checked all 54 comments and 68 editable paragraphs, real server saves, reload, all export formats, matching and mismatched imports, a genuine second-client revision conflict and local recovery, alternate-primary wording, explicitly labeled baseline figures, and all five review views at 390 px.
+
+The full-source browser flow imported only the aggregate, downloaded all five line-audit files, retained all 1,111,106 rows, preserved the original hash, and previewed seven disjoint DT holdouts. Each source row appeared in held-out evaluation exactly once across those folds. The strict native-rate reconstruction option still rejected incompatible buckets; the separately authorized observed-count policy passed. Dataset, policy and identity settings survived reload. Source retention, mixed-label window eligibility, nominal frequency assumptions and temporal exclusions are visible separately before launch.
+
+The source-import and final review screenshots in `docs/images/studio-study-timing-audit.png` and `docs/images/studio-manuscript-review.png` are from these actual browser checks. The manuscript screenshot's model scores are explicitly synthetic. Node syntax, Python parsing, shell-launcher syntax and whitespace checks passed.
+
+## Previous integrated extension
 
 All **70 test cases and 10 subtests** were verified for this extension. The integrated run passed 69 test cases and all 10 subtests; its optional offline Chromium case initially received a package-directory path where Node's ES-module importer requires the concrete entry file. Repeating that case with `STUDIO_CHROMIUM_MODULE` pointing to `@sparticuz/chromium/build/index.js` passed. No application-code change was needed for that harness configuration error. Existing dependency deprecation warnings remain non-failing.
 
@@ -119,6 +143,6 @@ These scripts accept the same browser/runtime variables as the earlier tests. `S
 
 ## Scope still requiring study evidence
 
-The newly identified seven-animal study CSV was not available for this implementation check. The original manuscript's performance, duration comparisons, sensor-feature comparisons and figures therefore still require the final study-data analysis. Annotation selection, observer agreement, synchronization error, calibration/recollaring details and data-release permissions require author records. A DOI and public/reviewer access require a deliberate external release.
+The identified study CSV passed the complete input/split audit and full-size feature checks described above. No full study-model campaign was fitted during this verification. The original manuscript's performance, duration comparisons, sensor-feature effects and figures therefore still require the completed prespecified study runs. The user-authorized reconstruction and retained label conflicts must remain disclosed with those estimates. Annotation selection, observer agreement, synchronization error, calibration/recollaring details and data-release permissions require author records. A DOI and public/reviewer access require a deliberate external release.
 
 Browser execution was tested on Linux with Chromium. The Windows launcher and Firefox workflow have not been executed on the user's computer. The included launcher and browser code use portable interfaces, but this record does not claim tests on platforms that were not used.

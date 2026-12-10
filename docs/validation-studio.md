@@ -4,7 +4,7 @@
 
 The Studio runs locally and helps prepare the red-deer manuscript's revision analyses. It separates animal identity and recording metadata from predictors, constructs explicit validation groups, tunes both classifiers within outer training data, and writes a reproducible record of each run.
 
-The seven-animal dataset with verified identifiers is still required. Existing manuscript performance values remain historical, exploratory results until the new analyses are run and checked. A completed software feature is not evidence that a reviewer concern has been scientifically resolved. Missing observer information, raw measurements or independent deployments cannot be recovered by changing the evaluation code.
+The identified seven-animal source is supplied in `example_data/merge_train_data_ID.zip`. The author has explicitly chosen evenly distributed offsets within each displayed second, retention of repeated records and disclosure of their original CSV lines. The Studio records that `uniform_within_second` assumption and its limitations in the [source audit](training-data-ID.md). Existing manuscript performance values remain historical, exploratory results until the new analyses are run and checked. Missing observer information, acquisition provenance or independent deployments cannot be recovered by changing evaluation code.
 
 ## Start and keep a run
 
@@ -23,6 +23,10 @@ The interface is served on localhost. Inputs and outputs are stored under `.vali
 
 Add a first column named `animal_id` and give each of the seven deer its own stable string ID. The column's position is a convenience; explicit mapping determines its meaning. Do not use a different ID for each behavior, day or window. If an animal was collared again, retain its animal ID and record a new session or deployment ID.
 
+For the supplied export, keep its existing `Animal_ID` column and choose `animal_id_policy="logger_individual_suffix"`. The biological DT suffix defines the holdout; the numeric prefix is a logger ID that may be reused on another animal. The profile selects this policy explicitly. The original string and leading zeros remain in the audit crosswalk. If one DT individual has more than one logger, all its deployments remain in the same outer animal holdout, while new signal processing is separated at logger/session boundaries. Author animal metadata should use DT1–DT7 under this policy. Generic files use `animal_id_policy="literal"` by default.
+
+The **Use repository training data** action and direct ZIP upload select the aggregate `XGB_all_logger.csv` only. An ambiguous archive requires selecting/extracting the intended CSV; components are never silently merged. The original CSV bytes remain unchanged. The recognized profile proposes the explicitly authorized reconstruction policy described below. Repeated values and conflicting labels are retained and flagged; bookmark labels are not treated as verified independent bouts.
+
 | Field | Meaning | Predictor? |
 |---|---|---|
 | Animal ID | Biological individual across all its observations | No |
@@ -40,6 +44,10 @@ Identifiers remain strings even when they look numeric. Do not convert them into
 The interface accepts a combined timestamp or separate date/time columns, including `Date` and `Time hh:mm:ss`. Verify day/month order. Preserve fractional seconds where the source provides them. A nominal 10-Hz stream cannot be reconstructed unambiguously from timestamps rounded to whole seconds unless sample order and acquisition timing are known. Review duplicate timestamps and timing diagnostics rather than silently dropping rows.
 
 Exact timestamps are the default. The explicit `ordered_samples_within_second` policy is for confirmed native exports containing complete, correctly ordered samples within each second. It requires an integer native rate, whole-second timestamps, chronological source order and exactly the declared sample count in every present animal/session/second. It rejects partial buckets instead of guessing their timing. This reconstructs offsets under a declared acquisition assumption; it does not independently measure logger/video synchronization error.
+
+For the supplied study export, the separately authorized `uniform_within_second` policy uses the actual number of records in each animal/session/whole-second bucket. The row with zero-based source rank `k` among `n` records receives offset `k / n` seconds. For example, eleven records receive offsets `0/11` through `10/11`; they are not forced onto a ten-sample clock. Original source order is preserved within each second, and the derived timeline is then ordered chronologically. The audit preserves original CSV line numbers and flags repeated raw-sensor combinations, overlapping bookmarks and label conflicts. No record is removed or relabeled merely because it is flagged.
+
+This policy creates approximate analysis coordinates. It does not recover measured subsecond times, undo overlapping annotation exports or verify a physical acquisition rate. Temporal partitioning keeps ambiguous source seconds intact, and every report must retain the assumption. Ordinary feature-support rules, boundary exclusion gaps and explicit class policies still apply; retaining repeated source records does not guarantee that every row contributes to a valid feature window.
 
 Map three acceleration axes for all feature sets. The combined and invariant sets require three magnetometer axes only while **Include magnetometer** is enabled. Disabling that family removes its input requirements and predictors. Historical names include `Acc_x sm`, `Acc_y sm`, `Acc_z sm`, `Mag_x`, `Mag_y`, `Mag_z` and `VeDBA`; the interface maps differently named columns too. The historical supplied VeDBA column is never used as a predictor: the new derived value is calculated only when its switch is enabled.
 
@@ -90,6 +98,7 @@ If a rare class is absent from an outer training fold, the model cannot learn it
 | Setting | Meaning | Example |
 |---|---|---|
 | Raw acquisition frequency | Measurements actually recorded by the tag each second | 10 Hz, if established |
+| Nominal source rate under reconstruction | Reference setting used to define optional row-thinning ratios; actual counts vary | 10 nominal Hz; keep all rows when target equals source |
 | Target acquisition rate | Rate simulated by retaining raw samples before new filtering | 1 Hz sensitivity run |
 | Smoothing support | Samples and duration used by a filter | Five samples at the rate at that stage |
 | Feature window width | Interval summarized by one predictor vector | 1 s |
@@ -99,6 +108,8 @@ If a rare class is absent from an outer training fold, the model cannot learn it
 | Prediction/export interval | Interval at which labels are written or repeated | Repeated 1-s labels at 10 Hz |
 
 A one-second feature window containing ten raw observations is not a sensor acquiring at 1 Hz. Repeating a label ten times does not provide subsecond classification accuracy.
+
+With `uniform_within_second`, elapsed-time windows contain their actual retained samples rather than a forced count of ten. Static acceleration uses the reconstructed elapsed-time neighborhood. Savitzky–Golay filtering still operates over a declared number of sample indices, so its physical span varies with the source-second counts. Feature definitions and per-window metadata retain actual counts and the nominal settings separately. Whole-second block lengths keep source-second repetitions together in temporal folds and exclusion gaps.
 
 The current engine requires nonoverlapping feature windows: stride must be at least the window width. A larger stride deliberately leaves intervals without a prediction.
 
@@ -111,6 +122,8 @@ At simulated 1-Hz acquisition, a one-second window has the same problem. If a lo
 ### Reduced-acquisition experiments
 
 The sensitivity route selects raw observations before new filtering and feature construction. This avoids borrowing high-rate samples that would not exist at the lower rate. Point decimation is still a hardware approximation: aliasing, sampling phase, logger filtering, calibration and power use may differ from an actual low-rate device. Classification results alone do not measure battery-life improvement.
+
+For the reconstructed study timeline, the same control is explicitly labeled a **nominal row-thinning diagnostic**. A setting of 5 nominal Hz against 10 nominal Hz retains every second source ordinal; it does not establish a physically measured 5-Hz signal. Figures S15/S16, configuration tables and manuscript wording retain that qualification. Common-time comparisons use `1/n` second per source row within each original bucket, preserving all repeated rows while avoiding a duration weight proportional to duplicate density. Window-level scores remain separately reported.
 
 Do not use a high-rate derived VeDBA column to claim a genuinely low-rate experiment. Its derivation may contain high-frequency information even after its rows are subsampled.
 
@@ -218,6 +231,12 @@ Passing metadata files with `--render-existing` explicitly replaces those author
 |---|---|
 | `config.json` | Exact settings and mappings |
 | `audit.json` | Input coverage, checks and provenance issues |
+| `identity_crosswalk.json` | Original IDs, DT individuals and reused logger numbers; metadata only |
+| `timestamp_reconstruction_audit.json` | Reconstruction algorithm, retained-row counts, repetition/overlap summaries and timing limitations |
+| `timestamp_row_audit.csv` | Every source row, physical CSV line range, original time and assigned within-second position |
+| `repeated_sensor_rows.csv` | Repeated original six-axis values, exact source lines and label conflicts; no automatic removal |
+| `source_blocks.csv` | Contiguous original annotation blocks and their source line ranges |
+| `overlapping_source_blocks.csv` | Overlapping source-second blocks with exact lines and labels |
 | `split_manifest.csv` | Evaluation partition assignments |
 | `predictions_oof.csv` | Out-of-fold truth, predictions and identifiers |
 | `metrics_summary.json` | Pooled performance and reported uncertainty |
@@ -234,6 +253,8 @@ Passing metadata files with `--render-existing` explicitly replaces those author
 | `feature_diagnostics.json` | Retained windows, transition exclusions, short runs and undefined features |
 | `reviewer_readiness.json` | All 32 reviewer items with evidence links and pending editorial decisions |
 | `methods_results_draft.md` | Run-specific text draft, with synthetic results identified when applicable |
+| `manuscript/review.json`, `draft.md`, `review.html` | Final-step source evidence, before/after drafts and last saved decisions |
+| `manuscript/decisions/` | Editorial history keyed by the run's evidence fingerprint |
 
 Optional diagnostic files appear only when enabled. Consult the run report for actual paths and completion state.
 
@@ -268,6 +289,20 @@ Use one animal-metadata row per deployment/session, retaining the same animal ID
 Record video-selection denominators, exclusions, day/night coverage, observers, agreement assessments, synchronization and residual error. Distinguish camera-hours from focal-animal hours, especially where several animals were visible together.
 
 Complete [the release checklist](../templates/release_checklist.json) only after reviewing evidence. A reproducibility release needs the exact code revision, environment, redistributable inputs, labels, mappings, trained models, split records and reproduction instructions. Add verified archive links and DOIs only after an author-approved release exists. Neither the Studio nor checklist publishes automatically.
+
+## 8. Review run-derived manuscript text
+
+The final **Manuscript** screen follows Results in the browser. Select a completed run, choose which completed campaign scenarios to discuss, and explicitly choose the primary scenario. The saved prespecified baseline is the default. Selecting a different primary changes the editorial view; it does not choose or refit a winner, change the original campaign baseline, or create independent confirmation of a favorable setting.
+
+The workspace combines all 32 original editor comments and 22 additional Reviewer 1 comments with their original passages, source drafts and shared paragraph decisions. Four author replies remain source context rather than additional reviewer requests. Separate run-derived narrative provides coherent Methods/Results material using the actual saved configuration, eligible observations, held-out animals/folds, model/class metrics, uncertainty, timings and completed comparisons. The observed label set is distinguished from the configured `Other` policy. Historical manuscript scores never substitute for missing new results.
+
+Every proposed paragraph retains evidence links and remaining author facts. Native-window estimates and effects on common original annotated times are labeled separately. Figures from the prespecified baseline remain labeled as baseline figures when another manuscript primary is selected. Missing analyses, unrecorded annotation facts and unverified upstream processing stay explicit. Synthetic runs carry their demonstration status through the review and exports.
+
+Edit the proposed text, add notes, then choose **Accept**, **Reject** or **Pending**. Editing accepted wording returns it to pending in the interface. Comments sharing a paragraph share its decision. Incompatible replacements of the same original passage cannot both be accepted; merge the desired wording into one replacement. Acceptance approves wording, not scientific completeness or the journal's acceptance of a response.
+
+The server persists decisions by run and source fingerprint, including the selected scenarios. Revision checks prevent a second tab from silently overwriting newer decisions. A changed source requires a fresh review; prior decisions remain available in history. Export JSON for a recoverable snapshot, Markdown for accepted/custom text and review notes, or HTML for the before/after overview. Downloads use the saved server state; the browser waits for pending saves before exporting. The source Word files are not modified automatically.
+
+Completed runs also generate `manuscript/review.json`, `manuscript/draft.md` and `manuscript/review.html` inside the evidence package. This editorial material is separate from the immutable models, predictions and comparison tables. Existing completed runs can populate the new final step without repeating training. A failed or incomplete evaluation cannot supply a completed-run manuscript draft.
 
 ## What the source-code audit established
 

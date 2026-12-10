@@ -41,8 +41,9 @@ def feature_spec(config: dict) -> list[dict]:
     flags = effective_sensor_flags(config)
     hz = float(f["target_hz"])
     n = round(float(f["window_seconds"]) * hz)
-    stats = ["mean"] if n == 1 else (["mean", "std", "min", "max"] if n < 4 else
-              ["mean", "median", "std", "min", "max", "skewness", "kurtosis"])
+    variable = config.get("timestamp_policy") == "uniform_within_second"
+    stats = ["mean", "median", "std", "min", "max", "skewness", "kurtosis"] if variable else (["mean"] if n == 1 else (["mean", "std", "min", "max"] if n < 4 else
+              ["mean", "median", "std", "min", "max", "skewness", "kurtosis"]))
     if f["feature_set"] == "invariant":
         channels = ["acc_magnitude", "acc_change"]
         if flags["include_magnetometer"]:
@@ -70,12 +71,17 @@ def feature_spec(config: dict) -> list[dict]:
             result.append({"feature": channel + "__" + stat, "source": channel, "family": family,
                 "units": "dimensionless" if stat in {"skewness", "kurtosis"} else unit,
                 "formula": formulas[stat], "window_seconds": f["window_seconds"],
-                "samples_per_window": n, "stride_seconds": f["stride_seconds"],
+                "samples_per_window": "variable; actual retained count recorded per window" if variable else n,
+                "nominal_samples_per_window": n, "minimum_samples_for_statistic": 1 if stat == "mean" else 4 if stat in {"median", "skewness", "kurtosis"} else 2,
+                "stride_seconds": f["stride_seconds"],
                 "acquisition_hz": config["sampling_hz"], "processed_hz": hz,
+                "frequency_basis": "Nominal settings only; actual source-second counts vary. target_hz sets a row-thinning ratio, not verified retained Hz." if variable else "configured native and retained sample rates",
                 "smoothing_samples": f["smoothing_samples"], "smoothing_polyorder": f["smoothing_polyorder"],
-                "static_samples": max(1, round(float(f["static_window_seconds"]) * hz)) if family in {"VeDBA", "posture"} else 0,
+                "smoothing_time_basis": "sample-index SG with variable physical duration on the reconstructed clock" if variable else "fixed retained-sample SG",
+                "static_samples": ("variable" if variable else max(1, round(float(f["static_window_seconds"]) * hz))) if family in {"VeDBA", "posture"} else 0,
+                "static_window_seconds": f["static_window_seconds"] if family in {"VeDBA", "posture"} else 0,
                 **flags,
-                "missing_rule": "Undefined higher moments become NaN; retain columns finite in training, then training-only median imputation.",
+                "missing_rule": ("Actual singleton windows contain means only; 2–3 samples use mean/std/min/max, and median/skewness/kurtosis require at least 4. Unavailable statistics are NaN, never fabricated. " if variable else "") + "Undefined higher moments become NaN; retain columns finite in training, then training-only median imputation.",
                 "derivation": ("sqrt(sum((a - centered local mean(a))^2)); recomputed after decimation and SG filtering"
                     if channel == "vedba" else "pitch=atan2(-ax,sqrt(ay^2+az^2)); roll=atan2(ay,az), in degrees, using centered local mean acceleration; sensor-frame convention, not automatically anatomical"
                     if family == "posture" else "Euclidean vector norm; change is adjacent retained-vector difference norm"
@@ -90,6 +96,8 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     rows skipped by decimation. They are used only for targets and coverage.
     The point-decimation phase is fixed by the original recording ordinal.
     """
+    if config.get("timestamp_policy") == "uniform_within_second":
+        return _extract_reconstructed_features(rows, config, check_cancel)
     f = config["features"]
     flags = effective_sensor_flags(config)
     static_used = flags["include_vedba"] or bool(f.get("include_pose"))
@@ -230,5 +238,183 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     X = X.replace([np.inf, -np.inf], np.nan)
     diagnostic["windows"] = len(X)
     diagnostic["nan_features"] = int(X.isna().sum().sum())
+    return FeatureBatch(X, y, meta, diagnostic)
+
+
+def _reconstructed_geometry(rows, config, check_cancel=None):
+    """Shared, statistics-free eligibility for assumed elapsed-time windows.
+
+    All grids originate at the original segment's whole-second start. Removed
+    rows create processing holes; neither a held-out boundary nor a retained
+    decimation sample changes the grid phase. Every source row remains in the
+    canonical dataset; this iterator only identifies eligible feature windows.
+    """
+    f = config["features"]
+    factor = round(float(config["sampling_hz"]) / float(f["target_hz"]))
+    width_ns = max(1, round(float(f["window_seconds"]) * 1e9))
+    stride_ns = max(1, round(float(f["stride_seconds"]) * 1e9))
+    ordered = rows.sort_values(["_segment", "_ordinal"], kind="stable")
+    for _, group in ordered.groupby("_segment", sort=False):
+        cuts = np.r_[0, np.flatnonzero(np.diff(group["_ordinal"].to_numpy()) != 1) + 1, len(group)]
+        for left, right in zip(cuts[:-1], cuts[1:]):
+            if check_cancel:
+                check_cancel()
+            run = group.iloc[left:right].reset_index(drop=True)
+            retained = np.flatnonzero(run["_ordinal"].to_numpy() % factor == 0)
+            detail = {"runs": 1, "short_runs": 0, "transition_windows_dropped": 0,
+                      "tie_windows_dropped": 0, "empty_time_windows_dropped": 0}
+            result = {"run": run, "retained": retained, "diagnostics": detail, "labels": np.array([], dtype=str)}
+            if len(retained) < int(f["smoothing_samples"]):
+                detail["short_runs"] = 1
+                yield result
+                continue
+            times = run["_time_ns"].to_numpy(dtype=np.int64)
+            anchor = int(run["_segment_start_ns"].iloc[0])
+            first = max(0, (int(times[0]) - anchor + stride_ns - 1) // stride_ns)
+            final_start = int(run["_sample_end_ns"].iloc[-1]) - width_ns
+            if anchor + first * stride_ns > final_start:
+                detail["short_runs"] = 1
+                yield result
+                continue
+            window_starts = np.arange(anchor + first * stride_ns, final_start + 1, stride_ns, dtype=np.int64)
+            window_ends = window_starts + width_ns
+            raw_starts = np.searchsorted(times, window_starts, side="left")
+            raw_ends = np.searchsorted(times, window_ends, side="left")
+            starts = np.searchsorted(retained, raw_starts, side="left")
+            ends = np.searchsorted(retained, raw_ends, side="left")
+            valid = (raw_ends > raw_starts) & (ends > starts)
+            detail["empty_time_windows_dropped"] = int((~valid).sum())
+            raw_starts, raw_ends, starts, ends, window_starts, window_ends = [
+                value[valid] for value in [raw_starts, raw_ends, starts, ends, window_starts, window_ends]]
+            if not len(raw_starts):
+                yield result
+                continue
+            all_labels = run["_label"].to_numpy(dtype=str)
+            transitions = np.r_[0, np.cumsum(all_labels[1:] != all_labels[:-1])]
+            pure = transitions[raw_ends-1] == transitions[raw_starts]
+            labels = all_labels[raw_starts].copy()
+            valid = np.ones(len(labels), dtype=bool)
+            if f["transition_policy"] == "drop":
+                valid = pure
+                detail["transition_windows_dropped"] = int((~pure).sum())
+            else:
+                for i in np.flatnonzero(~pure):
+                    unique, counts = np.unique(all_labels[raw_starts[i]:raw_ends[i]], return_counts=True)
+                    winners = unique[counts == counts.max()]
+                    if len(winners) != 1:
+                        valid[i] = False
+                        detail["tie_windows_dropped"] += 1
+                    else:
+                        labels[i] = winners[0]
+            result.update(dict(zip(["raw_starts", "raw_ends", "starts", "ends", "window_starts", "window_ends", "labels"],
+                [value[valid] for value in [raw_starts, raw_ends, starts, ends, window_starts, window_ends, labels]])))
+            yield result
+
+
+def count_reconstructed_windows(rows, config):
+    """Exact elapsed-time and label eligibility count without sensor features."""
+    return sum(len(item["labels"]) for item in _reconstructed_geometry(rows, config))
+
+
+def _extract_reconstructed_features(rows, config, check_cancel=None):
+    f = config["features"]
+    flags = effective_sensor_flags(config)
+    static_used = flags["include_vedba"] or bool(f.get("include_pose"))
+    spec = feature_spec(config)
+    channels = list(dict.fromkeys(item["source"] for item in spec))
+    names = [item["feature"] for item in spec]
+    diagnostic = {"raw_rows": len(rows), "windows": 0, "transition_windows_dropped": 0,
+        "tie_windows_dropped": 0, "short_runs": 0, "runs": 0, "empty_time_windows_dropped": 0,
+        "supplied_vedba_used": False, "effective_sensor_flags": flags,
+        "static_acceleration_computed": static_used, "vedba_computed": flags["include_vedba"],
+        "timestamp_policy": "uniform_within_second", "sample_count_histogram": {},
+        "decimation": "optional original-ordinal row thinning by nominal sampling_hz/target_hz; no resampling, interpolation or verified physical target rate",
+        "processing_scope": "New processing remains within each assigned continuous run. Windows and static means use assumed reconstructed elapsed time; sample-index SG has variable physical support. Source repeats are retained and flagged, never removed solely for repetition."}
+    Xs, ys, metas = [], [], []
+    for geometry in _reconstructed_geometry(rows, config, check_cancel):
+        for key, value in geometry["diagnostics"].items():
+            diagnostic[key] += value
+        if not len(geometry["labels"]):
+            continue
+        run, retained = geometry["run"], geometry["retained"]
+        vals = run.iloc[retained]
+        base_names = ["acc_x", "acc_y", "acc_z"] + (["mag_x", "mag_y", "mag_z"] if flags["include_magnetometer"] else [])
+        base = vals[base_names].to_numpy(dtype=float)
+        sg = int(f["smoothing_samples"])
+        if sg > 1:
+            base = savgol_filter(base, sg, int(f["smoothing_polyorder"]), axis=0, mode="interp")
+        signal = dict(zip(base_names, base.T))
+        acc = base[:, :3]
+        retained_times = vals["_time_ns"].to_numpy(dtype=np.int64)
+        static_left = static_right = None
+        if static_used:
+            half = round(float(f["static_window_seconds"]) * 1e9 / 2)
+            static_left = np.searchsorted(retained_times, retained_times-half, side="left")
+            static_right = np.searchsorted(retained_times, retained_times+half, side="right")
+            prefix = np.vstack([np.zeros((1,3)), np.cumsum(acc, axis=0)])
+            static = (prefix[static_right]-prefix[static_left]) / (static_right-static_left)[:, None]
+        if flags["include_vedba"]:
+            signal["vedba"] = np.linalg.norm(acc-static, axis=1)
+        if f["feature_set"] == "invariant":
+            signal.update(acc_magnitude=np.linalg.norm(acc, axis=1),
+                          acc_change=np.r_[0.0, np.linalg.norm(np.diff(acc, axis=0), axis=1)])
+            if flags["include_magnetometer"]:
+                mag = base[:, 3:6]
+                signal.update(mag_magnitude=np.linalg.norm(mag, axis=1),
+                              mag_change=np.r_[0.0, np.linalg.norm(np.diff(mag, axis=0), axis=1)])
+        if f.get("include_pose"):
+            signal["pitch"] = np.degrees(np.arctan2(-static[:,0], np.hypot(static[:,1], static[:,2])))
+            signal["roll"] = np.degrees(np.arctan2(static[:,1], static[:,2]))
+            no_gravity = np.linalg.norm(static, axis=1) < np.finfo(float).eps
+            signal["pitch"][no_gravity] = np.nan
+            signal["roll"][no_gravity] = np.nan
+        matrix = np.column_stack([signal[channel] for channel in channels])
+        starts, ends = geometry["starts"], geometry["ends"]
+        sizes = ends-starts
+        features = {name: np.full(len(starts), np.nan) for name in names}
+        for size in np.unique(sizes):
+            index = np.flatnonzero(sizes == size)
+            windows = np.lib.stride_tricks.sliding_window_view(matrix, int(size), axis=0)[starts[index]]
+            values = {"mean": windows.mean(axis=-1)}
+            if size >= 2:
+                values.update(std=windows.std(axis=-1, ddof=1), min=windows.min(axis=-1), max=windows.max(axis=-1))
+            if size >= 4:
+                values["median"] = np.median(windows, axis=-1)
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    values["skewness"] = skew(windows, axis=-1, bias=False)
+                    values["kurtosis"] = kurtosis(windows, axis=-1, bias=False, fisher=True)
+            for statistic, value in values.items():
+                for j, channel in enumerate(channels):
+                    features[channel+"__"+statistic][index] = value[:,j]
+            diagnostic["sample_count_histogram"][str(size)] = diagnostic["sample_count_histogram"].get(str(size), 0) + len(index)
+        left = np.maximum(0, starts-int(f["feature_set"] == "invariant"))
+        right = ends-1
+        if static_used:
+            left = np.minimum(left, static_left[starts])
+            right = np.maximum(right, static_right[ends-1]-1)
+        left = retained[np.maximum(0, left-(sg-1))]
+        right = retained[np.minimum(len(retained)-1, right+(sg-1))]
+        raw_starts, raw_ends, labels = geometry["raw_starts"], geometry["raw_ends"], geometry["labels"]
+        start_rows, end_rows = run.iloc[raw_starts], run.iloc[raw_ends-1]
+        bouts, raw_labels = run["_bout"].to_numpy(dtype=str), run["_label"].to_numpy(dtype=str)
+        bout_ids = [json.dumps(np.unique(bouts[a:b][raw_labels[a:b] == label]).tolist(), separators=(",", ":"))
+                    for a,b,label in zip(raw_starts, raw_ends, labels)]
+        meta = pd.DataFrame({"animal_id": start_rows["_animal"].to_numpy(), "session_id": start_rows["_session"].to_numpy(),
+            "segment_id": start_rows["_segment"].to_numpy(), "timestamp": pd.to_datetime(geometry["window_starts"], utc=True).astype(str),
+            "raw_start_row": start_rows["_row_id"].to_numpy(), "raw_end_row": end_rows["_row_id"].to_numpy(),
+            "support_start_row": run.iloc[left]["_row_id"].to_numpy(), "support_end_row": run.iloc[right]["_row_id"].to_numpy(),
+            "processing_run_start_row": int(run["_row_id"].iloc[0]), "processing_run_end_row": int(run["_row_id"].iloc[-1]),
+            "bout_ids": bout_ids, "label": labels, "window_seconds": f["window_seconds"],
+            "samples_per_window": sizes, "raw_samples_per_window": raw_ends-raw_starts,
+            "window_start_ns": geometry["window_starts"], "window_end_ns": geometry["window_ends"],
+            "timestamp_policy": "uniform_within_second"})
+        Xs.append(pd.DataFrame(features)); ys.append(labels); metas.append(meta)
+    X = pd.concat(Xs, ignore_index=True)[names] if Xs else pd.DataFrame(columns=names, dtype=float)
+    X = X.replace([np.inf, -np.inf], np.nan)
+    meta = pd.concat(metas, ignore_index=True) if metas else pd.DataFrame()
+    y = np.concatenate(ys).astype(str) if ys else np.array([], dtype=str)
+    diagnostic.update(windows=len(X), nan_features=int(X.isna().sum().sum()))
     return FeatureBatch(X, y, meta, diagnostic)
 

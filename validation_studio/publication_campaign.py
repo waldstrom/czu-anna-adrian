@@ -25,8 +25,8 @@ COMMON = ("Each scenario is compared with the prespecified baseline on that pair
           "covered original annotated sensor samples. The paired_eligible and same_test_groups fields identify "
           "comparisons with matched held-out groups; a changed holdout strategy is a descriptive comparison of "
           "different prediction targets and has no paired interval. Predictions are projected "
-          "from their non-overlapping windows onto those observed sample times; the original sample annotation "
-          "is the ground truth. Effects are scenario minus baseline. Different pairs have different intersections "
+          "from their non-overlapping windows onto those original source rows; the original sample annotation "
+          "is the ground truth. Timing and duration follow the recorded timestamp policy. Under authorized uniform-within-second reconstruction, each original row has weight 1/n second within its source bucket, and physical subsecond timing remains unverified. Effects are scenario minus baseline. Different pairs have different intersections "
           "and baseline estimates; they must not be collapsed into one common-support baseline. No p-values, "
           "winner selection or multiplicity-adjusted inference are produced.")
 RATE = ("Subsampling is performed before new feature processing when raw input is available. This is a "
@@ -176,12 +176,12 @@ def _coverage(bundle, coverage, labels):
     fig,axes=plt.subplots(1,2,figsize=(13,max(5,len(coverage)*.38)),sharey=True)
     ticks=[labels.get(row["scenario_id"],row["scenario_id"])+" / "+row["model"] for row in coverage.to_dict("records")]
     axes[0].barh(range(len(coverage)),numeric(coverage,"fraction_of_source")*100,color=COLORS[0]);axes[0].set_xlabel("Covered original sensor samples (%)");axes[0].set_xlim(0,105)
-    axes[1].barh(range(len(coverage)),numeric(coverage,"covered_seconds")/3600,color=COLORS[1]);axes[1].set_xlabel("Covered annotated sensor time (h)")
+    axes[1].barh(range(len(coverage)),numeric(coverage,"covered_seconds")/3600,color=COLORS[1]);axes[1].set_xlabel("Covered sensor time under recorded timing policy (h)")
     axes[0].set_yticks(range(len(coverage)),ticks,fontsize=8);axes[0].invert_yaxis()
     for ax in axes:ax.grid(axis="x",alpha=.15)
     fig.suptitle("Coverage retained for evaluation",weight="bold");fig.tight_layout(rect=(0,.06,1,.95))
     bundle.figure("S20", "Observed evaluation coverage across configurations", fig,
-                   "Coverage is the union of original annotated sensor samples covered by actual held-out windows, divided by all imported samples. Each scenario/model row is descriptive; rows must not be added together. Other/transition exclusions and changed duration/stride can change this denominator's retained fraction. Camera and focal-video hours are different quantities. Paired intersections and class losses are available in the exact tables.",
+                   "Coverage is the union of original annotated sensor samples covered by actual held-out windows, divided by all imported samples. Time follows the recorded duration_basis: sample counts at a configured uniform rate, or 1/n-second weights under disclosed within-second reconstruction. Reconstructed times are not measured acquisition timing. Each scenario/model row is descriptive; rows must not be added together. Other/transition exclusions and changed duration/stride can change this denominator's retained fraction. Camera and focal-video hours are different quantities. Paired intersections and class losses are available in the exact tables.",
                    reviewers=[6,7,12,13,18], sources=["scenario_coverage.csv","support_comparisons.csv"],tables=["CT05","CT06","CT12"])
 
 
@@ -219,6 +219,8 @@ def _configuration_rows(scenarios):
         rows.append({"scenario_id":scenario.get("id"),"scenario_label":scenario.get("label"),"status":scenario.get("status"),
             "groups":";".join(scenario.get("groups",[])),"errors":scenario.get("errors",[]),"warnings":scenario.get("warnings",[]),
             "input_stage":config.get("input_stage"),"sampling_hz":config.get("sampling_hz"),
+            "timestamp_policy":config.get("timestamp_policy","exact"),
+            "timing_basis":"reconstructed within-second offsets; rate is nominal" if config.get("timestamp_policy")=="uniform_within_second" else "configured native-rate timeline",
             **{key:features.get(key) for key in ["target_hz","window_seconds","stride_seconds","smoothing_samples","smoothing_polyorder","static_window_seconds","feature_set","include_pose","transition_policy"]},
             **(effective_sensor_flags(config) if "feature_set" in features else {"include_magnetometer": None, "include_vedba": None}),
             "other_policy":config.get("other_policy"),"validation_strategy":config.get("validation",{}).get("strategy"),
@@ -314,7 +316,7 @@ def build_campaign_publication(campaign_result, artifacts_dir):
                 ("CT02","Native-window model metrics and conditional intervals","scenario_metrics.csv",[6,7,8,9,10,11,17,18,21,22,25],NATIVE+" "+UNCERTAINTY),
                 ("CT03","Native-window behavior metrics and support","scenario_class_metrics.csv",[6,7,10,13,17,18,22],NATIVE+" Undefined precision, recall or F1 remains blank; class support counts retained windows."),
                 ("CT04","Native-window performance by animal and configuration","scenario_animal_metrics.csv",[2,6,10,13,15],NATIVE+" Animal IDs retain their exact string representation."),
-                ("CT05","Projected original-time coverage by configuration","scenario_coverage.csv",[6,7,12,13,18],"Counts are the observed native sensor samples covered by OOF windows. Percentages use the recorded eligible or full-source sample denominator; video time is not substituted."),
+                ("CT05","Projected original-time coverage by configuration","scenario_coverage.csv",[6,7,12,13,18],"Counts are original source rows covered by OOF windows. Duration follows the recorded timing policy, including 1/n-second weights under explicit within-second reconstruction. Percentages use the recorded eligible or full-source sample denominator; video time is not substituted."),
                 ("CT06","Pairwise common support and excluded time","support_comparisons.csv",[4,6,7,9,10,11,13,18],COMMON),
                 ("CT07","Performance on each pair's common annotated times","common_support_metrics.csv",[6,7,9,10,11,17,18],COMMON),
                 ("CT08","Behavior metrics on each pair's common annotated times","common_support_class_metrics.csv",[6,7,10,13,17,18],COMMON+" These counts concern original samples and annotation label runs, not native feature-window counts or verified independent biological bouts."),
@@ -340,13 +342,15 @@ def build_campaign_publication(campaign_result, artifacts_dir):
             windows=_family(native,"windows",baseline_id);window_classes=_family(classes,"windows",baseline_id)
             _overall_curve(bundle,windows,"S13","Temporal-window sensitivity: overall performance","window_seconds","Feature window (s)",[4,5,6,10,14,27,28],"Variant window configurations set stride equal to window duration; the prespecified baseline retains its recorded stride, which can differ. Inspect CT01. Vertical intervals, when available, are conditional animal resamples.")
             _class_curves(bundle,window_classes,"S14","Temporal-window sensitivity: behavior F1","window_seconds","Feature window (s)",[5,6,10,13,18,27,28],"Behavior-level sensitivity at the actual completed feature durations. Variant windows set stride equal to window duration; the prespecified baseline retains its recorded stride. Inspect CT01.")
-            rates=_family(native,{"raw_acquisition","acquisition","processed_rate"},baseline_id)
-            rate_classes=_family(classes,{"raw_acquisition","acquisition","processed_rate"},baseline_id)
+            rates=_family(native,{"raw_acquisition","acquisition","processed_rate","reconstructed_rate"},baseline_id)
+            rate_classes=_family(classes,{"raw_acquisition","acquisition","processed_rate","reconstructed_rate"},baseline_id)
             processed=any("processed_rate" in str(v).split(";") for v in rates.get("groups",[]))
-            rate_title="Processed-input sampling diagnostic" if processed else "Raw-input rate sensitivity"
-            qualifier=("This is explicitly a processed-input diagnostic and does not resolve the raw-acquisition reviewer requirement (R07). Upstream high-rate processing cannot be undone. " if processed else "")+RATE
-            _overall_curve(bundle,rates,"S15",rate_title+": overall performance","target_hz","Retained input sampling rate (Hz)",[5,7,10,25],qualifier)
-            _class_curves(bundle,rate_classes,"S16",rate_title+": behavior F1","target_hz","Retained input sampling rate (Hz)",[5,7,10,13,18],qualifier)
+            reconstructed=any(s.get("config",{}).get("timestamp_policy")=="uniform_within_second" for s in scenarios)
+            rate_title="Reconstructed-time row-thinning diagnostic" if reconstructed else "Processed-input sampling diagnostic" if processed else "Raw-input rate sensitivity"
+            qualifier=("The source seconds were divided evenly by their observed row counts. Rate settings define nominal row-thinning ratios, not measured acquisition Hz; physical sample-index smoothing spans vary. Repetitions and label conflicts remain in the source audit. " if reconstructed else "")+("This is explicitly a processed-input diagnostic and does not resolve the raw-acquisition reviewer requirement (R07). Upstream high-rate processing cannot be undone. " if processed else "")+RATE
+            rate_axis="Nominal rate setting (Hz); row-thinning ratio" if reconstructed else "Retained input sampling rate (Hz)"
+            _overall_curve(bundle,rates,"S15",rate_title+": overall performance","target_hz",rate_axis,[5,7,10,25],qualifier)
+            _class_curves(bundle,rate_classes,"S16",rate_title+": behavior F1","target_hz",rate_axis,[5,7,10,13,18],qualifier)
             _ablation(bundle,_family(native,"sensors",baseline_id),"S17","Sensor-feature ablation",[9,15,16,17],"The actual feature families and definitions are recorded. Rotation-invariant summaries and acceleration-only features are separate tested configurations, not inferred from permutation importance.",labels)
             _ablation(bundle,_family(native,"pose",baseline_id),"S18","Sensor-frame pitch/roll ablation",[16,17],"Pitch and roll are gravity-derived sensor-frame features. They do not establish anatomical head or neck orientation without collar-axis calibration. The configuration comparison measures the actual added features only.",labels)
             _effect_plot(bundle,frames["paired_effects.csv"],labels)
