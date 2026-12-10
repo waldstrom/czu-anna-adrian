@@ -60,6 +60,10 @@ def test_local_session_and_artifact_boundaries(client):
     review = browser.get("/revision-review.html")
     assert review.status_code == 200
     assert "sha256-" in review.headers["content-security-policy"]
+    additional = browser.get("/additional-review.html")
+    assert additional.status_code == 200
+    assert "sha256-" in additional.headers["content-security-policy"]
+    assert "unsafe-inline" not in additional.headers["content-security-policy"].split("style-src")[0]
     assert browser.post("/api/demo", headers={"X-Studio-Token": "wrong"}).status_code == 403
     assert browser.post("/api/demo", headers={"Origin": "https://unrelated.example"}).status_code == 403
     assert browser.get("/api/bootstrap", headers={"Host": "unrelated.example"}).status_code == 403
@@ -112,9 +116,13 @@ def test_real_worker_export_and_cancel(client):
     assert state["result"]["models"]["random_forest"]["pooled"]["n_windows"] > 0
     assert len(state["result"]["reviewer_readiness"]) == 32
     assert all(item["decision"] == "pending" for item in state["result"]["reviewer_readiness"])
+    assert len(state["result"]["additional_reviewer_readiness"]) == 22
+    assert all(item["decision"] == "pending" for item in state["result"]["additional_reviewer_readiness"])
     publication = state["result"]["publication"]
     assert publication["demo"] is True
     assert len(publication["figures"]) >= 18
+    tables = {item["id"]: item for item in publication["tables"]}
+    assert all(tables[key]["status"] == "generated" for key in ["ST22", "ST23", "ST24"])
     confusion = next(f for f in publication["figures"] if f["id"] == "F04")
     assert set(confusion["files"]) == {"png", "svg", "pdf"}
     inline = browser.get(f"/api/runs/{run['id']}/view/{publication['report_html']}")

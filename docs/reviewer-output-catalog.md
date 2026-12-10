@@ -1,12 +1,14 @@
 # Reviewer figure and table catalog
 
-The validation studio generates a publication pack from a completed analysis and its frozen artifacts. A campaign adds the prespecified duration, sampling-rate, sensor and pose comparisons. The pack contains figures, exact numerical tables, captions, a self-contained HTML report, a PDF figure atlas and an index linking evidence to **all 32 reviewer comments**.
+The validation studio generates a publication pack from a completed analysis and its frozen artifacts. A campaign adds the prespecified duration, sampling-rate, sensor and pose comparisons. The pack contains figures, exact numerical tables, captions, a self-contained HTML report, a PDF figure atlas and an index linking evidence to **32 original editor comments**, plus source-aware tables for **22 additional Reviewer 1 comments** and supplement reconciliation. Four author replies are tracked separately and do not increase the reviewer-comment count.
 
 The figures are evidence for author review. They do not automatically accept a manuscript decision, establish that an unavailable observation was made, or turn a synthetic demonstration into study results. An output with missing prerequisites remains **pending**, with its reason visible in the gallery and manifest. There is no imputed zero result for an invalid, skipped or failed configuration.
 
 ## Open and download the outputs
 
 After a run, use the **Figures and tables** gallery. Open the complete report for the captions, support information and reviewer index. The existing **Manuscript decisions** page retains the before/after paragraph editor and its independent accept/reject/custom-text decisions.
+
+The companion **Additional reviewer comments** page provides the new comment-by-comment review, shared paragraph drafts, notes and accept/reject/export controls. Its independent decision store preserves the original review. The [document audit](additional-review-audit.md) and `additional_review_findings.json` retain file hashes, comment IDs, native Word paragraph IDs, tables and tracked-change provenance.
 
 | Deliverable | Single analysis | Campaign |
 |---|---|---|
@@ -26,7 +28,7 @@ LaTeX tables require `longtable` and `booktabs`. Wide tables and tables containi
 
 The original manuscript contains Figures **1, 2, 3, 4 and 6**, and a duration-comparison Table 1. Its supplied captions are anchored below by the paragraph IDs used in the review. The new pack preserves those figure roles and proposes a validation workflow as **F05**. All `S`, `ST` and `CT` identifiers are proposed revision/supplement numbering, subject to the journal's final requirements.
 
-The original Figure 3 is not silently relabeled as a verified new importance experiment. The new F03 uses the documented held-out sensor-family permutation procedure. The original DDMT screenshot is not regenerated from feature values: F02 is a real excerpt of the imported signals and annotation labels. The historical screenshot's VeDBA trace is not invented when no recorded trace is available. The cited historical **Table S2 was not supplied**; ST02 reports the revised workflow's actual features and supports, and does not claim to recover S2's intended 20-sample statement.
+The original Figure 3 is not silently relabeled as a verified new importance experiment. The new F03 uses the documented held-out sensor-family permutation procedure. The original DDMT screenshot is not regenerated from feature values: F02 is a real excerpt of the imported signals and annotation labels. The historical screenshot's VeDBA trace is not invented when no recorded trace is available. **Table S2 is now supplied** in `additional_file_1_XGB.docx`; it says “20 data points (1 sec),” conflicting with the manuscripts' five-sample filter at 10 Hz. ST02 reports the revised workflow's actual features and supports. ST24 documents the historical contradiction without guessing which native processing stage was used.
 
 | Proposed output | Original manuscript anchor / purpose | Actual source and condition |
 |---|---|---|
@@ -60,7 +62,7 @@ The historical scores are not chart inputs. The pack does not recompute a confid
 
 ## Campaign supplementary figures
 
-Campaign comparisons are one-factor-at-a-time configurations declared in the plan. Equivalent configurations are deduplicated. Completed points are shown; skipped or invalid requests remain in CT01 without invented values. A missing experiment family produces a pending card, except optional Other-policy and validation-target figures, which are added only when requested.
+Campaign comparisons include one-factor configurations and the explicit four-arm magnetometer/VeDBA design declared in the plan. Equivalent configurations are deduplicated. Completed points are shown; skipped or invalid requests remain in CT01 without invented values. A missing experiment family produces a pending card, except optional Other-policy, validation-target and explicit removal figures, which are added only when requested.
 
 | ID | Figure | What it establishes / does not establish |
 |---|---|---|
@@ -76,6 +78,8 @@ Campaign comparisons are one-factor-at-a-time configurations declared in the pla
 | **S22** | Rare-class effects on common annotated times | Running/trotting/sleeping paired F1 effects where defined, with class coverage and eligible bootstrap draws. The shared observation support is checked separately for each comparison. |
 | **S23** | Other-label policy sensitivity, if requested | Shows the completed policy comparison and its changed label set/denominator. Excluding Other is not evidence of performance on all deployment behavior. |
 | **S24** | Validation-target comparison, if requested | Descriptive comparison of new-animal and blocked-time targets. Different heldout groupings are not given a paired interval merely because some original times overlap. |
+| **S25** | Magnetometer and VeDBA removal: overall performance | Full reference, no magnetometer, no VeDBA and neither, using the completed configurations' native accuracy/macro F1 and conditional intervals. Equivalent acceleration/no-magnetometer runs are reused and recorded. CT17 retains actual effective flags and feature counts. |
+| **S26** | Magnetometer and VeDBA removal: class-specific paired F1 effects | Scenario-minus-reference F1 on each pair's common annotated times, with a zero-centered signed scale. CT18 supplies intervals, support and pairing provenance. Undefined results remain missing; color does not encode statistical significance. |
 
 ### Common time is not a universal common dataset
 
@@ -116,6 +120,9 @@ An optional change to blocked-time validation changes the prediction target. CT0
 | **ST20** | Retained test-window coverage by animal | Audit and OOF windows |
 | **ST20b** | Feature-building, boundary and exclusion diagnostics | `feature_diagnostics.json` |
 | **ST21** | Model/release/manuscript provenance checklist | Saved model manifest and supplied metadata; no DOI is invented |
+| **ST22** | Executed outer/inner partition, window/filter-support and gap checks | `partition_isolation.json`; pending for older runs lacking that record. New processing isolation does not establish upstream provenance or biological independence |
+| **ST23** | All 22 additional Reviewer 1 requests, original source anchors, shared paragraph edit IDs and pending decisions | Frozen `additional_review_readiness.json` and `additional_review_findings.json` |
+| **ST24** | Seven supplement/version findings, exact source references and remaining author checks | Frozen document audit; these are documentary findings, not newly fitted results |
 | **ST99** | All 32 reviewer comments, generated/pending evidence and remaining author work | Actual manifest items; every reviewer decision starts as pending author review |
 
 ### Importance interpretation
@@ -148,6 +155,8 @@ The UI fields `video_hours`, `video_duration_unit`, `labelled_hours` and `labell
 | **CT14** | Frozen plan, input fingerprint, projection rule and comparison scope | `experiment_plan.json`, `comparison_manifest.json` |
 | **CT15** | Model-specific time totals by scenario and phase | Actual CT13 rows, excluding shared preprocessing |
 | **CT16** | Shared preprocessing counted once per scenario/fold/phase | CT13 rows; conflicting duplicate values stay pending |
+| **CT17** | Four-arm magnetometer/VeDBA design, effective flags, generated candidate-feature counts and native performance; fold-specific all-missing removals remain in feature diagnostics | Frozen scenario configurations and `scenario_metrics.csv` |
+| **CT18** | Behavior-specific removal effects, conditional intervals and common-time pairing provenance | `paired_class_effects.csv` and `support_comparisons.csv` |
 
 T01_full accompanies these tables. Baseline ST tables are included in the combined report without changing their original data files. The campaign generates a fresh ST99 so the evidence index includes both baseline and comparison outputs.
 
@@ -175,7 +184,7 @@ T01_full accompanies these tables. Baseline ST tables are included in the combin
 | **R16 / M16 — Magnetometer shortcuts** | F03, S17, ST02/ST10/ST10b/ST10c, CT01/CT02 | Treat sensor ablation as evidence to inspect, not automatic proof of a heading shortcut or guaranteed invariance. |
 | **R17 / M17 — Pitch and roll** | F01/F02, S17/S18/S19, ST02/ST03/ST18, CT01–CT03/CT10 | Verify mounting, calibration and physical axis interpretation before anatomical conclusions. |
 | **R18 / M18 — Other policy** | F04/F06, S01/S03/S06/S11/S14/S16/S19/S20/S22, ST01b/ST04/ST06/ST20, CT01–CT12, optional S23 | Verify historical labels and the intended deployment label set; closed-set accuracy is conditional on retained behavior. |
-| **R19 / m01 — S2 smoothing conflict** | ST02/ST12, CT01 | Recover the missing supplement and its intended processing stage. No historical 20-sample claim is guessed. |
+| **R19 / m01 — S2 smoothing conflict** | ST02/ST12/ST22/ST24, CT01 | S2 is supplied and the contradiction is confirmed. Verify the native rate and intended processing stage before changing the historical 20-sample statement. |
 | **R20 / m02 — Annotators and synchronization** | F02/S01, ST01/ST01b/ST18/ST19 | Supply measured agreement, training, night-observation method, clock alignment/drift and residual uncertainty, or state that these were not measured. |
 | **R21 / m03 — Accuracy equation** | F04, T01/T01_full, ST15, CT02 | Correct the printed equation in the manuscript. Accuracy uses all correct predictions, not TP alone. |
 | **R22 / m04 — Complete metrics and uncertainty** | F04/F06, S05–S08, T01/T01_full, ST06–ST08b/ST15–ST17, CT02/CT03 | Report averaging conventions, eligible class/draw counts and conditional uncertainty honestly. |

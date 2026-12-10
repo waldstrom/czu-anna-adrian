@@ -41,7 +41,7 @@ The interface accepts a combined timestamp or separate date/time columns, includ
 
 Exact timestamps are the default. The explicit `ordered_samples_within_second` policy is for confirmed native exports containing complete, correctly ordered samples within each second. It requires an integer native rate, whole-second timestamps, chronological source order and exactly the declared sample count in every present animal/session/second. It rejects partial buckets instead of guessing their timing. This reconstructs offsets under a declared acquisition assumption; it does not independently measure logger/video synchronization error.
 
-Map three acceleration axes for all feature sets. The combined and invariant sets also require three magnetometer axes. Historical names include `Acc_x sm`, `Acc_y sm`, `Acc_z sm`, `Mag_x`, `Mag_y`, `Mag_z` and `VeDBA`; the interface maps differently named columns too.
+Map three acceleration axes for all feature sets. The combined and invariant sets require three magnetometer axes only while **Include magnetometer** is enabled. Disabling that family removes its input requirements and predictors. Historical names include `Acc_x sm`, `Acc_y sm`, `Acc_z sm`, `Mag_x`, `Mag_y`, `Mag_z` and `VeDBA`; the interface maps differently named columns too. The historical supplied VeDBA column is never used as a predictor: the new derived value is calculated only when its switch is enabled.
 
 Check the audit for missing or unparseable timestamps, missing identities or labels, discontinuities, duplicate records, missing sensor values and sparse classes. Correct identifiers and acquisition metadata before using the output to answer the reviewer.
 
@@ -69,7 +69,11 @@ By default, mixed-label transition windows are dropped. A majority-label alterna
 
 There is no recommended arbitrary random-window split for the revised primary analysis. Class stratification alone does not make neighboring samples independent.
 
-For blocked-time validation, choose block duration and boundary separation from behavioral bouts, recording design and full preprocessing support. A filter radius alone is not an adequate independence gap for long bouts. Inspect exactly which animals and time ranges are held out. Neighboring or overlapping windows must not carry the same raw observations across a train/test boundary.
+For blocked-time validation, the starting fixed block length is **15 seconds** and the separate exclusion gap is **3 seconds**. Both controls are editable in **Validation**. Blocks are constructed within continuous animal/session recordings without using behavior labels. This is the user's prospective grouping rule, not a claim that 15 seconds defines independent biological bouts. Choose both values using recording design, behavior persistence and full preprocessing support; a filter radius alone is not an adequate independence gap for long bouts. Inspect exactly which animals and time ranges are held out. Neighboring or overlapping windows must not carry the same raw observations across a train/test boundary.
+
+Leave-one-animal-out is **LOOCV over animals**, giving seven outer folds for seven identifiers. It is not leave-one-row or leave-one-window-out validation. The 15-second setting affects only the blocked-time design; it does not divide an animal across the outer folds of the primary analysis. A campaign may explicitly add the blocked-time comparison, which is shown as a different validation target.
+
+The split preview reports outer and inner raw-row/group separation and temporal gaps. During fitting, `partition_isolation.json` records actual feature-window and filter-support membership checks as well. The engine splits original sensor rows before subsampling, Savitzky–Golay filtering, static/dynamic acceleration calculation and feature summaries; inner tuning rebuilds those features inside each inner partition. Processing also stops at session/continuity gaps and excluded rows. Tests perturb held-out sensor values and verify that training features remain unchanged. These checks establish isolation of new processing, while the provenance of previously smoothed imports remains an author responsibility.
 
 Leave-one-animal-out validation improves on random windows, but does not make contemporaneous herd recordings, site conditions or environmental exposure independent. One animal is from one site and six from the other, so individual, site, season, year and observation method cannot be cleanly separated. Report per-animal results and these design limits.
 
@@ -90,6 +94,8 @@ If a rare class is absent from an outer training fold, the model cannot learn it
 | Smoothing support | Samples and duration used by a filter | Five samples at the rate at that stage |
 | Feature window width | Interval summarized by one predictor vector | 1 s |
 | Feature stride | Time between starts of windows | 1 s for nonoverlapping windows |
+| Validation block length | Fixed time interval assigned intact to a temporal fold | 15 s starting value |
+| Validation exclusion gap | Training time removed around held-out temporal blocks | 3 s starting value, separate from block length |
 | Prediction/export interval | Interval at which labels are written or repeated | Repeated 1-s labels at 10 Hz |
 
 A one-second feature window containing ten raw observations is not a sensor acquiring at 1 Hz. Repeating a label ten times does not provide subsecond classification accuracy.
@@ -121,6 +127,23 @@ Predefine compared configurations. Use the same outer groups where possible and 
 
 Use the emitted feature definitions to describe the new model; do not copy the historical “49 features” statement unchanged. Ablation becomes evidence only after matched independent evaluation. Optional importance is a diagnostic, not a causal decomposition or proof of generalization.
 
+### Magnetometer and VeDBA removal experiment
+
+The independent `features.include_magnetometer` and `features.include_vedba` switches default to `true`. The `acceleration` representation always disables magnetometer inputs, even when an imported old configuration still has its switch enabled. This effective state is visible in the interface and recorded in the manifest.
+
+| Arm | Magnetometer | Derived VeDBA | Question |
+|---|---|---|---|
+| Reference | Included | Included | Prespecified full baseline |
+| Without magnetometer | Removed | Included | Does the magnetic feature family improve held-out performance? |
+| Without VeDBA | Included | Removed | Does this derived acceleration representation add predictive information? |
+| Without both | Removed | Removed | How does the remaining acceleration representation perform? |
+
+All arms keep the same selected representation, timing, label policy, outer holdouts and inner tuning budget. Each model is refitted; this is not an inference-time deletion or a permutation-importance score. The full-reference requirement is enforced when requesting these three removals. The interface can explicitly repair a baseline with one family already disabled, or the removal comparison can be deselected. No family is silently added under a “removal” label. Pitch/roll remains whatever the prespecified baseline chose, and is a separate experiment.
+
+VeDBA is not an independent sensor measurement. Here it is recomputed as the norm of the gravity-subtracted acceleration vector. Removing VeDBA removes all of its statistics, but leaves the selected acceleration features intact; static acceleration is still needed if pose is enabled. When both VeDBA and pose are disabled, no static estimate is computed. The manifest and feature-definition table report the actual effective families and support. Main effects need not be additive, so the combined removal must be evaluated directly.
+
+Figures S25/S26 and CT17/CT18 expose the native-window estimates and class-specific paired effects on common original annotated times. Read these together with coverage, per-animal results and conditional intervals. They estimate this configured predictive comparison, not the causal contribution of each sensor or evidence of battery savings.
+
 The optional importance analysis jointly permutes a sensor family's columns across held-out feature rows, then records the decrease in recall by class. `importance_raw.csv` preserves signed results. `importance_normalised.csv` clips negative mean decreases to zero for relative shares and leaves shares undefined when no positive total exists. Correlated predictors, unequal feature-family sizes, perturbations outside the data distribution and small sampled class support limit interpretation. This explicitly documented new statistic is not automatically the method behind the manuscript's historical Figure 3.
 
 ## 5. Generate the full reviewer package
@@ -136,11 +159,12 @@ The **Models** step offers a single analysis or **Full reviewer analysis**. Both
 | Temporal feature support | 0.1, 1, 2 and 3 s | Native acquisition, feature family, model budget and animal holdouts; stride equals each requested width |
 | Acquisition sensitivity | 10, 5, 2 and 1 Hz | Feature duration, sensor family, model budget and animal holdouts; requires appropriate raw samples |
 | Sensor alternatives | Combined, acceleration-only and invariant | Timing, tuning budget and animal holdouts |
+| Explicit sensor/derived-feature removals | No magnetometer, no VeDBA, neither, against the full reference | Same representation, timing, labels, tuning budget and animal holdouts |
 | Pose addition | Baseline with gravity-derived pitch/roll added | Baseline inputs and validation design |
 | Optional `Other` sensitivity | Explicit keep/exclude requests | Interpretation includes the change in modeled label support |
 | Optional temporal holdout | Contiguous-time evaluation | A different prediction target, shown descriptively rather than as an equivalent new-animal test |
 
-The plan varies one factor at a time. It does not execute a Cartesian product. With default raw 10-Hz inputs, equivalent baseline requests collapse to ten unique configurations. The preview shows reuse, requested/actual filter support, invalid or skipped configurations, retained-window counts, exact holdout groups, optimization trials and estimated model fits. At seven outer folds, three inner folds, two algorithms and 20 trials, that default plan entails 2,800 optimization trials and 8,540 total model fits. Importance permutations and report rendering add computation beyond those fits. The interface displays the workload before starting.
+The plan combines one-factor temporal/representation changes with the explicit four-arm removal design. It does not execute a Cartesian product of every setting. With default raw 10-Hz inputs, equivalent requests collapse to **12 unique configurations**: the no-magnetometer arm reuses the equivalent acceleration representation, while the no-VeDBA and neither arms add two fits. The preview shows reuse, requested/actual filter support, invalid or skipped configurations, retained-window counts, exact holdout groups, optimization trials and estimated model fits. At seven outer folds, three inner folds, two algorithms and 20 trials, that default plan entails **3,360 optimization trials, 10,080 inner fits and 10,248 total model fits**. Importance permutations and report rendering add computation beyond those fits. The interface displays the workload before starting. Old saved plans that omit `sensor_ablations` retain an empty list, so importing a frozen plan does not silently expand its workload.
 
 The primary baseline is retained regardless of the sensitivity results. Optional final deployment fitting happens only for that baseline. Sensitivity results do not silently choose or refit a winning configuration.
 

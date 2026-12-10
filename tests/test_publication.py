@@ -14,6 +14,7 @@ from PIL import Image
 import pytest
 
 from validation_studio.engine import default_config
+from validation_studio.features import effective_sensor_flags
 from validation_studio.metrics import evaluate, cluster_bootstrap, paired_comparison
 from validation_studio.publication import (generate_publication_bundle, generate_campaign_publication,
                                          _class_bootstrap, _source_figures, _verified_search_spaces)
@@ -254,11 +255,12 @@ def campaign_run(publication_run):
     for ident,label,group,window,feature,status in [("window-2s","2 s window","windows",2.,"combined","completed"),("sensors-acceleration","Acceleration only","sensors",1.,"acceleration","completed"),("rate-1hz","1 Hz raw sensitivity","raw_acquisition",1.,"combined","invalid")]:
         c=deepcopy(config);c["features"].update(window_seconds=window,stride_seconds=window,feature_set=feature)
         if group=="raw_acquisition":c["features"]["target_hz"]=1.
-        scenarios.append({"id":ident,"label":label,"groups":[group],"status":status,"config":c,"errors":["Insufficient feature support"] if status=="invalid" else [],"artifacts_path":"scenarios/"+ident})
+        groups = [group, "sensor_ablation"] if ident == "sensors-acceleration" else [group]
+        scenarios.append({"id":ident,"label":label,"groups":groups,"status":status,"config":c,"errors":["Insufficient feature support"] if status=="invalid" else [],"artifacts_path":"scenarios/"+ident})
     native=[];class_rows=[];coverage=[];timings=[];common=[];effects=[];support=[];class_effects=[]
     for scenario in scenarios:
         if scenario["status"]!="completed":continue
-        sid=scenario["id"];fields={"scenario_id":sid,"scenario_label":scenario["label"],"groups":";".join(scenario["groups"]),"status":"completed","window_seconds":scenario["config"]["features"]["window_seconds"],"target_hz":10.,"input_stage":"raw","feature_set":scenario["config"]["features"]["feature_set"]}
+        sid=scenario["id"];fields={"scenario_id":sid,"scenario_label":scenario["label"],"groups":";".join(scenario["groups"]),"status":"completed","window_seconds":scenario["config"]["features"]["window_seconds"],"target_hz":10.,"input_stage":"raw","feature_set":scenario["config"]["features"]["feature_set"],**effective_sensor_flags(scenario["config"])}
         for model in config["models"]:
             value=.75 if sid=="baseline" else .875 if sid=="window-2s" else .625
             native.append({**fields,"model":model,"n_windows":28,"n_animals":7,"accuracy":value,"macro_f1":value,"mcc":.3,"kappa":.3,"auc_ovr_macro":.8,"average_precision_macro":.8,"accuracy_ci_lower":value-.1,"accuracy_ci_upper":value+.05,"macro_f1_ci_lower":value-.1,"macro_f1_ci_upper":value+.05})
@@ -318,6 +320,27 @@ def test_campaign_merges_baseline_paths_and_preserves_watermarks(campaign_run):
     assert len(pdf.pages)>len(PdfReader(folder/"scenarios/baseline/publication/figure_atlas.pdf").pages)
     content="\n".join(page.extract_text() or "" for page in pdf.pages)
     assert "Temporal-window sensitivity" in content and DEMO in content
+
+
+def test_sensor_removal_tables_keep_exact_flags_effects_and_pairing(campaign_run):
+    folder = campaign_run["folder"]
+    native = read_csv(folder / "campaign_publication/tables/CT17.csv")
+    assert set(native["scenario_id"]) == {"baseline", "sensors-acceleration"}
+    reference = native.loc[native["scenario_id"] == "baseline"].iloc[0]
+    removal = native.loc[native["scenario_id"] == "sensors-acceleration"].iloc[0]
+    assert str(reference["include_magnetometer"]).lower() == "true"
+    assert str(removal["include_magnetometer"]).lower() == "false"
+    assert str(removal["include_vedba"]).lower() == "true"
+    assert float(removal["accuracy"]) == .625
+    effects = read_csv(folder / "campaign_publication/tables/CT18.csv")
+    assert set(effects["scenario_id"]) == {"sensors-acceleration"}
+    assert set(effects["estimate"].astype(float)) == {-.2}
+    assert set(effects["common_raw_row_sha256"]) == {"fixture"}
+    assert set(effects["common_samples"].astype(int)) == {200}
+    assert all(str(value).lower() == "true" for value in effects["paired_eligible"])
+    figures = {item["id"]: item for item in campaign_run["manifest"]["figures"]}
+    assert all(figures[key]["status"] == "generated" for key in ["S25", "S26"])
+    assert "CT18" in figures["S26"]["data_tables"]
 
 
 def test_campaign_timing_totals_do_not_double_count_shared_work(campaign_run):

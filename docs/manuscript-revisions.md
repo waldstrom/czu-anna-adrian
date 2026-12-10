@@ -279,7 +279,7 @@ The aim is a precise conclusion about what was tested, not a positive conclusion
 
 Until that archive exists, use an honest current-access statement rather than filling in a fictitious DOI. Fold models are evaluation artifacts. A separate all-data model is available only when the optional final-fit step is completed, and its inner selection score must not be reported as independent test performance.
 
-Before resubmission, standardize the citation style, resolve `[26]`, replace figure/supplement placeholders, reconcile the duplicate Reimoser entries and check references missing from the main list, including the cited English 2024, Sur 2021 and Wijeyakulasuriya 2020 entries. Table S2 was unavailable for this review, so the intended Wilson 2008 and Bidder 2012 citations still need author verification.
+Before resubmission, standardize the citation style, resolve `[26]`, replace figure/supplement placeholders, reconcile the duplicate Reimoser entries and check references missing from the main list, including the cited English 2024, Sur 2021 and Wijeyakulasuriya 2020 entries. Table S2 has now been supplied. Its Wilson/Shepard/Liebsch 2008, Bidder/Qasem/Wilson 2012, Qasem et al. 2012 and Williams et al. 2017 author/year references still need verified full entries; see the [additional-document audit](additional-review-audit.md). The newer shared drafts and source-version decisions are in [additional-review.html](../validation_studio/static/additional-review.html).
 
 ## Final integration checks
 

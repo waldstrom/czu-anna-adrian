@@ -46,6 +46,7 @@ def verify_analysis_inputs(result: dict, out: Path) -> dict:
     """
     mutable_names = {"report.json", "studio_result.json", "campaign_report.json",
                      "reviewer_readiness.json", "methods_results_draft.md",
+                     "additional_review_readiness.json", "additional_review_findings.json",
                      "publication_software_manifest.json", "report_regeneration.json"}
     mutable_dirs = {"author_metadata", "publication", "campaign_publication"}
     expected = {}
@@ -99,6 +100,16 @@ def _link_review_evidence(result: dict, out: Path) -> None:
         write_json(out / "reviewer_readiness.json", {"demo": result.get("demo", False),
             "note": "Publication files are evidence, not automatic acceptance of reviewer comments.",
             "items": result["reviewer_readiness"]})
+    for item in result.get("additional_reviewer_readiness", []):
+        related = set(item.get("related_review_ids", []))
+        found = [entry for entry in entries if related.intersection(entry.get("reviewer_ids", []))]
+        item["publication_outputs"] = [{"id": entry["id"], "title": entry.get("title"),
+            "status": entry.get("status"), "files": entry.get("files", {})} for entry in found]
+    if result.get("additional_reviewer_readiness"):
+        write_json(out / "additional_review_readiness.json", {"demo": result.get("demo", False),
+            "source_catalog_sha256": result.get("additional_review_source_sha256"),
+            "note": "Additional Reviewer 1 comments retain pending author decisions. Generated outputs support the related review topic; they do not certify resolution of the whole comment.",
+            "items": result["additional_reviewer_readiness"]})
 
 
 def publish_single(result, config, out, request, metadata):
@@ -143,6 +154,8 @@ def publish_campaign(result, out, request, metadata, progress, cancelled):
     baseline_scenario["publication"] = baseline["publication"]
     result["baseline_result"] = baseline
     result["reviewer_readiness"] = deepcopy(baseline.get("reviewer_readiness", []))
+    result["additional_reviewer_readiness"] = deepcopy(baseline.get("additional_reviewer_readiness", []))
+    result["additional_review_source_sha256"] = baseline.get("additional_review_source_sha256")
     progress({"stage": "publication", "message": "Generating comparison figures, tables and the combined report", "completed": 1, "total": 2})
     result["publication"] = generate_campaign_publication(result, out)
     _link_review_evidence(result, out)

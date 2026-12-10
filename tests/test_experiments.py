@@ -45,21 +45,67 @@ class CampaignTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def test_review_preset_has_ten_unique_runs_not_cartesian_grid(self):
+    def test_review_preset_has_twelve_unique_runs_with_explicit_sensor_removals(self):
         config = deepcopy(self.config)
         config["models"] = ["xgboost", "random_forest"]
         config["tuning"]["trials"] = 20
         config["validation"]["inner_splits"] = 3
         plan = plan_experiments(self.path, config, default_plan())
         self.assertTrue(plan["can_run"], plan)
-        self.assertEqual(plan["workload"]["runs"], 10)
-        self.assertEqual(plan["workload"]["optimisation_trials"], 2800)
-        self.assertEqual(plan["workload"]["inner_fits_estimate"], 8400)
-        self.assertEqual(plan["workload"]["model_fits"], 8540)
+        self.assertEqual(plan["workload"]["runs"], 12)
+        self.assertEqual(plan["workload"]["optimisation_trials"], 3360)
+        self.assertEqual(plan["workload"]["inner_fits_estimate"], 10080)
+        self.assertEqual(plan["workload"]["model_fits"], 10248)
         baseline = next(s for s in plan["scenarios"] if s["id"] == "baseline")
         self.assertEqual({a["requested_id"] for a in baseline["aliases"]}, {"window-1s", "rate-10hz", "sensors-combined"})
         for comparison in plan["comparisons"]:
             self.assertTrue(comparison["same_test_groups"])
+
+    def test_four_sensor_combinations_reuse_acceleration_variant(self):
+        from validation_studio.features import effective_sensor_flags
+        plan = plan_experiments(self.path, self.config, {**self.minimal,
+            "feature_sets": ["acceleration"], "sensor_ablations": ["without_magnetometer", "without_vedba", "without_both"]})
+        self.assertTrue(plan["can_run"], plan)
+        self.assertEqual(plan["workload"]["runs"], 4)
+        counts = {tuple(effective_sensor_flags(s["config"]).values()): s["feature_count"] for s in plan["scenarios"]}
+        self.assertEqual(counts, {(True, True): 49, (False, True): 28, (True, False): 42, (False, False): 21})
+        acceleration = next(s for s in plan["scenarios"] if s["id"] == "sensors-acceleration")
+        self.assertIn("sensor_ablation", acceleration["groups"])
+        self.assertEqual(acceleration["aliases"][0]["requested_id"], "ablation-without-magnetometer")
+
+    def test_removals_need_full_baseline_and_old_plans_stay_frozen(self):
+        old = plan_experiments(self.path, self.config, self.minimal)
+        self.assertEqual(old["plan"]["sensor_ablations"], [])
+        self.assertEqual(old["workload"]["runs"], 1)
+        config = deepcopy(self.config)
+        config["features"]["include_vedba"] = False
+        plan = plan_experiments(self.path, config, {**self.minimal, "sensor_ablations": ["without_vedba"]})
+        self.assertFalse(plan["can_run"])
+        self.assertIn("baseline containing both", " ".join(plan["scenarios"][1]["errors"]))
+
+    def test_actual_four_arm_campaign_has_matched_support_and_true_feature_removal(self):
+        config = deepcopy(self.config)
+        config["validation"].update(strategy="stratified_group", n_splits=2)
+        output = self.root / "sensor-campaign"
+        result = run_campaign(self.path, config, {**self.minimal,
+            "sensor_ablations": ["without_magnetometer", "without_vedba", "without_both"]}, output)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(result["scenarios"]), 4)
+        metrics = pd.read_csv(output / "scenario_metrics.csv")
+        self.assertEqual(set(zip(metrics["include_magnetometer"], metrics["include_vedba"])),
+                         {(True, True), (False, True), (True, False), (False, False)})
+        coverage = pd.read_csv(output / "support_comparisons.csv")
+        self.assertEqual(len(coverage), 3)
+        self.assertTrue(coverage["same_test_groups"].all())
+        self.assertTrue((coverage["common_samples"] == coverage["baseline_samples"]).all())
+        self.assertTrue((coverage["common_samples"] == coverage["scenario_samples"]).all())
+        for scenario in result["scenarios"]:
+            definitions = pd.read_csv(output / scenario["artifacts_path"] / "feature_definitions.csv")
+            cfg = scenario["config"]["features"]
+            if not cfg["include_magnetometer"]:
+                self.assertNotIn("magnetometry", definitions["family"].tolist())
+            if not cfg["include_vedba"]:
+                self.assertNotIn("VeDBA", definitions["family"].tolist())
 
     def test_preprocessed_rates_need_explicit_diagnostic_opt_in(self):
         config = deepcopy(self.config); config["input_stage"] = "preprocessed"

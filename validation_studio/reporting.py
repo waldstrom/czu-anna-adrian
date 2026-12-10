@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from .runtime import digest, write_json
+from .features import effective_sensor_flags
 
 
 # A software implementation is not a journal-review decision. Each item keeps
@@ -13,7 +14,7 @@ FOLLOW_UP = {
  1: ("Release action", "Confirm reviewer access; archive the exact code, data, labels, environment and chosen deployment package. Add the DOI only after it exists.", ["environment.json", "pipeline_manifest.json"]),
  2: ("Analysis available", "Review unseen-animal results and class support. Blocked-time validation answers a different question and does not replace animal holdouts.", ["split_summary.json", "predictions_oof.csv"]),
  3: ("Analysis available", "Check the inner-fold trial log and report the prespecified search spaces and trial budget.", ["tuning_trials.csv", "split_summary.json"]),
- 4: ("Provenance check", "Confirm that the input was not smoothed across partitions before import. Earlier preprocessing cannot be undone.", ["audit.json", "feature_definitions.csv", "split_manifest.csv"]),
+ 4: ("Provenance check", "Inspect outer/inner raw-row and filter-support isolation. Confirm that the input was not smoothed across partitions before import. Earlier preprocessing cannot be undone.", ["audit.json", "feature_definitions.csv", "split_manifest.csv", "partition_isolation.json"]),
  5: ("Analysis available", "Describe the actual available statistics at each sampling rate. One-sample windows contain means only.", ["feature_definitions.csv", "feature_diagnostics.json"]),
  6: ("Additional comparison", "Run the prespecified temporal configurations on the same animals and split policy; do not select a winning configuration on outer scores and report those same scores as unbiased.", ["config.json", "split_summary.json"]),
  7: ("Provenance check", "Only raw-input subsampling precedes all new filtering. Real hardware, anti-alias behavior and battery savings remain untested.", ["config.json", "feature_definitions.csv"]),
@@ -25,7 +26,7 @@ FOLLOW_UP = {
  13: ("Analysis available", "Report animal, bout, duration and held-out window support for running and trotting, including missing classes.", ["audit.json", "metrics_per_class.csv", "metrics_folds.json"]),
  14: ("Text decision", "State seven captive females and verify whether the reported 30.4 h includes Other; replace the abstract scores with this final study-data evaluation.", ["audit.json", "metrics_summary.json"]),
  15: ("Text decision", "Limit generalization to the sampled animals and settings; do not infer validation on wild animals, males, other sensors or species.", ["report.json"]),
- 16: ("Additional comparison", "Run matched combined, acceleration-only and magnitude-feature analyses. Heading confounding remains a hypothesis, not a demonstrated cause.", ["config.json", "metrics_per_class.csv"]),
+ 16: ("Additional comparison", "Run the full reference and separate removals of magnetometer, derived VeDBA, and both; inspect magnitude-feature sensitivity separately. Heading confounding remains a hypothesis, not a demonstrated cause.", ["config.json", "metrics_per_class.csv"]),
  17: ("Author input", "State whether pitch/roll were included and describe the calibration, axis convention and collar orientation.", ["feature_definitions.csv", "config.json"]),
  18: ("Analysis available", "State keep/exclude policy for Other. Exclusion makes scores conditional on modeled behaviors and does not validate rejection of unknown behavior.", ["audit.json", "config.json"]),
  19: ("Analysis available", "Report source Hz, retained Hz, filter samples and support seconds, static acceleration window, feature duration and stride separately.", ["feature_definitions.csv"]),
@@ -45,6 +46,34 @@ FOLLOW_UP = {
 }
 
 
+def _additional_review_outputs(result: dict, out: Path, *, demo: bool) -> list[str]:
+    """Freeze the source audit without treating generated evidence as acceptance."""
+    source = Path(__file__).parent / "additional_review_items.json"
+    if not source.is_file():
+        return []
+    findings = json.loads(source.read_text(encoding="utf-8"))
+    original = {item["id"]: item for item in result.get("reviewer_readiness", [])}
+    checklist = []
+    for item in findings.get("items", []):
+        related = item.get("related_review_ids", [])
+        evidence = sorted({name for key in related for name in original.get(key, {}).get("evidence", [])})
+        checklist.append({"id": item["id"], "number": item["number"], "title": item["title"],
+            "classification": item.get("classification"), "easy_summary": item.get("easy_summary"),
+            "source": item.get("source", {}), "related_review_ids": related,
+            "editIds": item.get("editIds", []), "pending_author_facts": item.get("pending_author_facts", []),
+            "state": "Synthetic demonstration and pending author review" if demo else "Pending author review",
+            "decision": "pending", "evidence": evidence,
+            "remaining": item.get("implementation_note", "Review the proposed wording and actual evidence before accepting this request.")})
+    write_json(out / "additional_review_findings.json", findings)
+    write_json(out / "additional_review_readiness.json", {"demo": demo,
+        "source_catalog_sha256": digest(source),
+        "note": "22 additional Reviewer 1 comments are distinct from 32 editor comments and four author replies. Every editorial decision remains pending. The companion HTML preserves shared paragraph decisions separately.",
+        "items": checklist})
+    result["additional_reviewer_readiness"] = checklist
+    result["additional_review_source_sha256"] = digest(source)
+    return ["additional_review_findings.json", "additional_review_readiness.json"]
+
+
 def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> None:
     items = json.loads((Path(__file__).parent / "review_items.json").read_text(encoding="utf-8"))
     checklist = []
@@ -60,7 +89,17 @@ def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> 
         checklist.append({**item, "state": state, "decision": "pending", "evidence": evidence, "remaining": remaining})
     write_json(out / "reviewer_readiness.json", {"demo": demo, "note": "No reviewer item is automatically accepted or closed. Review the evidence and decide in the manuscript decision interface.", "items": checklist})
     result["reviewer_readiness"] = checklist
+    extra_outputs = _additional_review_outputs(result, out, demo=demo)
     f, v, t = config["features"], config["validation"], config["tuning"]
+    flags = effective_sensor_flags(config)
+    sensor_text = ("Magnetometer-derived features were included." if flags["include_magnetometer"] else "All magnetometer-derived predictors were excluded.")
+    vedba_text = ("VeDBA was recomputed from dynamic acceleration after subsampling and filtering." if flags["include_vedba"] else "VeDBA was neither computed nor included as a predictor.")
+    static_text = (f"The separate centered static-acceleration estimate used {f['static_window_seconds']} s." if flags["include_vedba"] or f["include_pose"] else "No static-acceleration estimate was needed because both VeDBA and pose features were disabled.")
+    temporal_text = (f"Temporal validation used label-independent fixed intervals of {v['block_seconds']} s within each continuous animal/session recording, with a separate {v['gap_seconds']} s training exclusion around held-out blocks. These intervals were not asserted to be observed independent behavioral bouts." if v["strategy"] == "blocked_time" else
+        "LOOCV over individual animals held every eligible record from one animal outside both training and tuning in each outer fold. The configured temporal-block length was not applied to the animal holdout assignment." if v["strategy"] == "leave_one_animal_out" else
+        "Complete animals were assigned to distinct training and test folds; the configured temporal-block length was not applied to this grouped animal assignment.")
+    isolation_text = ("The saved partition-isolation record documents the checks performed by this run; it cannot certify processing that happened before import." if (out / "partition_isolation.json").exists() else
+        "This run has no saved record of the newer partition-isolation checks. Report regeneration cannot retrospectively establish those checks or certify processing that happened before import.")
     summary = result["summary"]
     study = "SYNTHETIC DEMONSTRATION. These numbers are not manuscript results.\n\n" if demo else "DRAFT FOR AUTHOR REVIEW. Verify acquisition and annotation provenance before use.\n\n"
     raw = config["input_stage"] == "raw"
@@ -75,9 +114,11 @@ def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> 
 
 Performance was evaluated using {strategy}, with {summary.get('outer_folds')} outer folds. Original sensor rows were partitioned before new signal filtering and feature calculation. New processing was confined to continuous segments within each animal, recording session and validation partition. Hyperparameters were selected exclusively inside the outer training partitions using grouped inner validation and {t['trials']} trials per selected algorithm, optimizing {t['metric']}. Outer-test outcomes were not used by this algorithm to choose hyperparameters.
 
+{temporal_text} {isolation_text}
+
 ## Feature construction
 
-The configured acquisition frequency was {config['sampling_hz']} Hz; retained samples were processed at {f['target_hz']} Hz. Feature windows spanned {f['window_seconds']} s with a stride of {f['stride_seconds']} s. Savitzky–Golay filtering used {f['smoothing_samples']} retained samples and polynomial order {f['smoothing_polyorder']} (a length of one disables filtering). The separate centered static-acceleration estimate used {f['static_window_seconds']} s. VeDBA was recomputed after subsampling and filtering; the supplied VeDBA column was not used. Feature set: {f['feature_set']}; sensor-frame pitch/roll enabled: {f['include_pose']}. All formulas and the statistics actually available at this window size are in `feature_definitions.csv`.
+The configured acquisition frequency was {config['sampling_hz']} Hz; retained samples were processed at {f['target_hz']} Hz. Feature windows spanned {f['window_seconds']} s with a stride of {f['stride_seconds']} s. Savitzky–Golay filtering used {f['smoothing_samples']} retained samples and polynomial order {f['smoothing_polyorder']} (a length of one disables filtering). {static_text} {vedba_text} The supplied VeDBA column was not used. {sensor_text} Feature set: {f['feature_set']}; sensor-frame pitch/roll enabled: {f['include_pose']}. All formulas and the statistics actually available at this window size are in `feature_definitions.csv`.
 
 Other-label policy was `{config['other_policy']}` and transition-window policy was `{f['transition_policy']}`. Undefined higher moments were missing; columns entirely undefined in training were removed and remaining missing features used training-only median imputation. Report these rules and all exclusions together with the final animal/class/bout support.
 
@@ -97,6 +138,6 @@ Supply the video/annotation selection denominators, inclusion/exclusion flow, an
 The interactive manuscript review contains exact original passages and proposed revisions. Its accept/reject decisions are human editorial decisions and do not certify that missing analyses or author confirmations have been completed.
 """
     (out / "methods_results_draft.md").write_text(text, encoding="utf-8")
-    for name in ("reviewer_readiness.json", "methods_results_draft.md"):
+    for name in ("reviewer_readiness.json", "methods_results_draft.md", *extra_outputs):
         path = out / name
         result["artifacts"].append({"filename": name, "label": name, "size_bytes": path.stat().st_size, "sha256": digest(path)})

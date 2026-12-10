@@ -38,11 +38,21 @@ The existing columns `Acc_x sm`, `Acc_y sm`, `Acc_z sm` and `VeDBA` may already 
 2. Check recording continuity, sensor provenance and the treatment of `Other`. The default retains `Other`; exclusions must be explicit and reported.
 3. Select leave-one-animal-out validation. With seven animals, this produces seven outer test folds. The default tuning uses three inner grouped folds and 20 Optuna trials for each algorithm in each outer fold.
 4. Review the split manifest, class support and warnings before starting. A class absent from a training fold cannot be learned in that fold.
-5. In **Models**, choose **Full reviewer analysis**, review the proposed comparisons and estimated workload, then start the campaign. The default one-factor-at-a-time plan covers 0.1/1/2/3-second feature windows, 10/5/2/1-Hz acquisition sensitivities, sensor ablations and pitch/roll. Equivalent settings reuse the baseline. Invalid or unavailable experiments must be corrected or explicitly skipped.
+5. In **Models**, choose **Full reviewer analysis**, review the proposed comparisons and estimated workload, then start the campaign. The plan covers 0.1/1/2/3-second feature windows, 10/5/2/1-Hz acquisition sensitivities, feature representations, pitch/roll and all four magnetometer/VeDBA combinations. Equivalent settings reuse the baseline. Invalid or unavailable experiments must be corrected or explicitly skipped.
 6. Open **Results** to inspect the main figures, supplementary figures and table gallery. Download individual PNG/SVG/PDF figures, CSV/Markdown/LaTeX/HTML tables, the self-contained report, the figure atlas or the complete evidence ZIP.
 7. Add verified annotation/deployment records using the blank templates in the audit step. **Regenerate figures and tables** can refresh a completed report with explicitly selected metadata without repeating model fitting. Use the reviewer evidence index to track the remaining author facts and external release work.
 
 The full preset enables held-out sensor-family importance visibly in the interface. If it is disabled, the corresponding figure stays pending. Acquisition experiments require raw inputs; an explicitly selected processed-input diagnostic remains labeled as such. Predefine the comparisons before running them. Choosing a favorable configuration from the outer results does not create a new untouched confirmatory test.
+
+### Temporal blocking and sensor removals
+
+In **Validation**, the optional blocked-time design starts with **15-second fixed intervals** and a separate **3-second exclusion gap**, both editable. These are label-independent time blocks within an animal/session, not verified biological bouts. Leave-one-animal-out remains the primary seven-fold test of transfer to another individual; blocked-time validation addresses new periods within represented animals. Filtering, static-acceleration calculation and feature extraction are isolated in every outer and inner partition, with checks exported in `partition_isolation.json`.
+
+In **Features**, independent switches control magnetometer predictors and derived VeDBA. The full campaign compares the reference with both enabled against **no magnetometer**, **no VeDBA**, and **neither**. It refits each configuration on the same animal holdouts and tuning budget. Figures **S25/S26** and tables **CT17/CT18** report overall performance and class-specific changes; feature importance alone cannot answer the removal question. VeDBA is derived from acceleration, so its removal tests a representation choice rather than removal of a separate sensor.
+
+### Additional document review
+
+Open **Additional reviewer comments** in the sidebar, or [additional-review.html](validation_studio/static/additional-review.html) locally, for the **22 additional Reviewer 1 comments**, shared before/after paragraph edits, accept/reject decisions, notes and offline exports. The original 32 editor-comment decisions remain separate. The [document audit](docs/additional-review-audit.md) also distinguishes four author replies, conflicting tracked changes and the now-supplied supplement. Table S2's “20 data points (1 sec)” still conflicts with five samples at 10 Hz in Methods; the actual processing stage needs confirmation. Reports include source-aware review tables **ST23/ST24** without automatically accepting any request.
 
 ## Figures and tables produced automatically
 

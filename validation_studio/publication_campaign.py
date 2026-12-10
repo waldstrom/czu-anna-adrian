@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from .features import effective_sensor_flags
 from .publication_support import (COLORS, STYLE, UNCERTAINTY, PublicationBundle,
                                   number, numeric, read_csv, read_json)
 
@@ -219,10 +220,72 @@ def _configuration_rows(scenarios):
             "groups":";".join(scenario.get("groups",[])),"errors":scenario.get("errors",[]),"warnings":scenario.get("warnings",[]),
             "input_stage":config.get("input_stage"),"sampling_hz":config.get("sampling_hz"),
             **{key:features.get(key) for key in ["target_hz","window_seconds","stride_seconds","smoothing_samples","smoothing_polyorder","static_window_seconds","feature_set","include_pose","transition_policy"]},
+            **(effective_sensor_flags(config) if "feature_set" in features else {"include_magnetometer": None, "include_vedba": None}),
             "other_policy":config.get("other_policy"),"validation_strategy":config.get("validation",{}).get("strategy"),
+            "block_seconds":config.get("validation",{}).get("block_seconds"),"gap_seconds":config.get("validation",{}).get("gap_seconds"),
             "trials_per_model_fold":config.get("tuning",{}).get("trials"),"filter_policy":scenario.get("filter_policy"),
             "artifacts_path":scenario.get("artifacts_path"),"aliases":scenario.get("aliases",[])})
     return rows
+
+
+def _sensor_removal_outputs(bundle, frames, scenarios, baseline_id, labels):
+    requested = [s for s in scenarios if "sensor_ablation" in s.get("groups", [])]
+    if not requested:
+        return
+    ids = {baseline_id, *[s["id"] for s in requested]}
+    native = frames["scenario_metrics.csv"]
+    selected = native.loc[native["scenario_id"].isin(ids)].copy() if "scenario_id" in native else pd.DataFrame()
+    caption = ("Prespecified full baseline and removal of magnetometer, derived VeDBA, or both. "
+        "Effective inclusion flags and generated candidate-feature counts identify each fitted condition; "
+        "per-fold removal of entirely missing columns is recorded in feature diagnostics. Acceleration inputs, "
+        "representation, timing, held-out groups and tuning budgets are held fixed. VeDBA is derived "
+        "from acceleration, so removing it tests a feature representation rather than an independent sensor. "
+        "The combined removal changes two families; no additive or causal effect is assumed. "
+        "Only completed conditions are shown; requested but uncompleted arms remain visible in CT01.")
+    observed_ids = set(selected["scenario_id"]) if "scenario_id" in selected else set()
+    has_comparison = baseline_id in observed_ids and bool(observed_ids - {baseline_id})
+    bundle.table("CT17", "Magnetometer and VeDBA removal: design and native performance", selected,
+        caption + " " + NATIVE, reviewers=[8,9,10,16,23], sources=["scenario_metrics.csv", "configuration_matrix.csv"],
+        status="generated" if has_comparison else "pending", reason=None if has_comparison else "Complete the reference and a requested removal condition before interpreting their effects.")
+    if has_comparison:
+        _ablation(bundle, selected, "S25", "Magnetometer and VeDBA removal", [8,9,10,16,23], caption, labels)
+    else:
+        bundle.pending_figure("S25", "Magnetometer and VeDBA removal", "No completed reference/removal comparison is available.", reviewers=[8,9,10,16,23])
+    for item in bundle.manifest["figures"]:
+        if item["id"] == "S25":
+            item.setdefault("data_tables", []).append("CT17")
+    effects = frames["paired_class_effects.csv"]
+    effects = effects.loc[effects["scenario_id"].isin(ids - {baseline_id}) & effects["metric"].eq("f1")].copy() if {"scenario_id", "metric"}.issubset(effects) else pd.DataFrame()
+    support = frames["support_comparisons.csv"]
+    keys = ["comparison_id", "scenario_id", "model"]
+    if not effects.empty and set(keys).issubset(support) and set(keys).issubset(effects):
+        evidence_columns = keys + [name for name in support.columns if name not in effects.columns]
+        effects = effects.merge(support[evidence_columns], on=keys, how="left", validate="many_to_one")
+    bundle.table("CT18", "Class F1 effects of magnetometer and VeDBA removal", effects,
+        caption + " " + COMMON + " " + UNCERTAINTY, reviewers=[9,10,13,16,23], sources=["paired_class_effects.csv", "support_comparisons.csv"],
+        status="generated" if not effects.empty else "pending", reason="No eligible paired class-F1 effects are available.")
+    if effects.empty:
+        bundle.pending_figure("S26", "Behavior-specific effects of sensor-family removal", "No eligible paired class-F1 effects are available.", reviewers=[9,10,13,16,23]); return
+    effects["_label"] = [labels.get(s, s) + " / " + m for s, m in zip(effects["scenario_id"], effects["model"])]
+    effects["_value"] = numeric(effects, "estimate")
+    matrix = effects.pivot(index="_label", columns="class", values="_value")
+    values = matrix.to_numpy(dtype=float)
+    limit = max(.05, float(np.nanmax(np.abs(values)))) if np.isfinite(values).any() else .05
+    fig, ax = plt.subplots(figsize=(max(10, len(matrix.columns)*1.1), max(4.5, len(matrix)*.7)))
+    plotted = ax.imshow(np.ma.masked_invalid(values), cmap="RdBu", vmin=-limit, vmax=limit, aspect="auto")
+    ax.set_xticks(range(len(matrix.columns)), matrix.columns, rotation=30, ha="right")
+    ax.set_yticks(range(len(matrix)), matrix.index, fontsize=8)
+    for row in range(len(matrix)):
+        for col in range(len(matrix.columns)):
+            value = values[row, col]
+            ax.text(col, row, f"{value:+.3f}" if np.isfinite(value) else "NA", ha="center", va="center", fontsize=8,
+                color="white" if np.isfinite(value) and abs(value) > .65*limit else "#172c36")
+    fig.colorbar(plotted, ax=ax, label="Class F1: removal minus full baseline", fraction=.035)
+    ax.set_title("Class-specific effects on the same annotated times", weight="bold")
+    fig.tight_layout(rect=(0, .06, 1, 1))
+    bundle.figure("S26", "Behavior-specific effects of sensor-family removal", fig,
+        caption + " " + COMMON + " Cells show paired F1 point differences. Exact conditional intervals and eligible resample counts are in CT18; color is not a significance test. Undefined classes are NA.",
+        reviewers=[9,10,13,16,23], sources=["paired_class_effects.csv", "support_comparisons.csv"], tables=["CT18", "CT06", "CT12"])
 
 
 def build_campaign_publication(campaign_result, artifacts_dir):
@@ -290,6 +353,7 @@ def build_campaign_publication(campaign_result, artifacts_dir):
             _coverage(bundle,frames["scenario_coverage.csv"],labels)
             _runtime(bundle,frames["campaign_timings.csv"],labels)
             _rare_effects(bundle,frames["paired_class_effects.csv"],labels)
+            _sensor_removal_outputs(bundle,frames,scenarios,baseline_id,labels)
             # Optional reviewer policies receive their own plots only when requested.
             for family,identifier,title,reviewers,caption in [
                 ("other_policy","S23","Other-label policy sensitivity",[18],"Changing the retained class set changes the problem and denominator. Treat the comparison as a label-policy sensitivity analysis."),

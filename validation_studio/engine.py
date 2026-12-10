@@ -32,7 +32,7 @@ from sklearn.metrics import f1_score
 from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 from sklearn.preprocessing import LabelEncoder
 
-from .features import FeatureBatch, extract_features, feature_spec
+from .features import FeatureBatch, extract_features, feature_spec, effective_sensor_flags
 from .metrics import evaluate, cluster_bootstrap, paired_comparison, finite
 
 
@@ -53,9 +53,10 @@ def default_config() -> dict:
         "timestamp_format": None, "timestamp_policy": "exact",
         "features": {"window_seconds": 1.0, "stride_seconds": 1.0, "target_hz": 10.0,
              "smoothing_samples": 5, "smoothing_polyorder": 2, "static_window_seconds": 2.0,
-             "feature_set": "combined", "include_pose": False, "transition_policy": "drop"},
+             "feature_set": "combined", "include_pose": False, "include_magnetometer": True,
+             "include_vedba": True, "transition_policy": "drop"},
         "validation": {"strategy": "leave_one_animal_out", "n_splits": 7, "inner_splits": 3,
-             "block_seconds": 300.0, "gap_seconds": 3.0, "seed": 42},
+             "block_seconds": 15.0, "gap_seconds": 3.0, "seed": 42},
         "models": ["xgboost", "random_forest"], "tuning": {"trials": 20, "metric": "macro_f1", "threads": 2},
         "importance": {"enabled": False, "repeats": 5, "max_samples": 1000},
         "uncertainty": {"bootstrap_repeats": 1000}, "deployment": {"fit_final": False}, "metadata": {}}
@@ -198,7 +199,8 @@ def _config_errors(config):
             raise ValueError("Column mappings must be header strings or null.")
         if not isinstance(config["models"], list):
             raise ValueError("models must be a list of model names.")
-        for value in [f["include_pose"], config["importance"]["enabled"], config["deployment"]["fit_final"]]:
+        for value in [f["include_pose"], f.get("include_magnetometer", True), f.get("include_vedba", True),
+                      config["importance"]["enabled"], config["deployment"]["fit_final"]]:
             if not isinstance(value, bool):
                 raise ValueError("Feature, importance and deployment switches must be booleans.")
         check(0 <= int(v["seed"]) <= 2**31 - 1, "Random seed must be between 0 and 2147483647.")
@@ -207,8 +209,9 @@ def _config_errors(config):
             check(abs(hz / target - round(hz / target)) < 1e-7, "Acquisition rate must be an integer multiple of target_hz for point subsampling.")
         for key in ["window_seconds", "stride_seconds", "static_window_seconds"]:
             check(float(f[key]) > 0, key + " must be positive.")
-            check(abs(float(f[key]) * target - round(float(f[key]) * target)) < 1e-7 and round(float(f[key]) * target) >= 1,
-                  key + " must contain an integer number of retained samples (at least one).")
+            if key != "static_window_seconds" or f.get("include_vedba", True) or f["include_pose"]:
+                check(abs(float(f[key]) * target - round(float(f[key]) * target)) < 1e-7 and round(float(f[key]) * target) >= 1,
+                      key + " must contain an integer number of retained samples (at least one) when its derivation is enabled.")
         check(float(f["stride_seconds"]) >= float(f["window_seconds"]),
               "This validation engine requires non-overlapping feature windows (stride_seconds >= window_seconds).")
         sg, poly = int(f["smoothing_samples"]), int(f["smoothing_polyorder"])
@@ -223,6 +226,7 @@ def _config_errors(config):
         check(int(config["expected_animals"]) >= 2, "expected_animals must be at least two.")
         check(int(v["n_splits"]) >= 2 and int(v["inner_splits"]) >= 2, "Outer and inner fold counts must be at least two.")
         check(float(v["block_seconds"]) > 0 and float(v["gap_seconds"]) >= 0, "Block duration must be positive; gap cannot be negative.")
+        check(float(v["block_seconds"]) * hz >= 1, "A fixed time block must span at least one native sample period.")
         check(int(t["trials"]) >= 1 and int(t["threads"]) >= 1, "At least one tuning trial and one thread are required.")
         check(t["metric"] in {"macro_f1", "accuracy"}, "Tuning metric must be macro_f1 or accuracy.")
         check(bool(config["models"]) and len(set(config["models"])) == len(config["models"]) and
@@ -252,6 +256,8 @@ def _prepare(path, supplied, for_inference=False):
         errors.append({"code": "csv", "message": "Cannot read the CSV: " + str(exc)})
         return pd.DataFrame(), result
     result["file_info"] = info
+    sensor_flags = effective_sensor_flags(config)
+    result["effective_sensor_flags"] = sensor_flags
     mapping = config["columns"]
     suggested = _suggest(list(raw.columns))
     for key in default_config()["columns"]:
@@ -260,7 +266,7 @@ def _prepare(path, supplied, for_inference=False):
     required = ["animal_id", "acc_x", "acc_y", "acc_z"]
     if not for_inference:
         required += ["label"]
-    if config["features"]["feature_set"] != "acceleration":
+    if sensor_flags["include_magnetometer"]:
         required += ["mag_x", "mag_y", "mag_z"]
     if mapping.get("timestamp"):
         required += ["timestamp"]
@@ -270,7 +276,7 @@ def _prepare(path, supplied, for_inference=False):
         if not mapping.get(key) or mapping[key] not in raw:
             errors.append({"code": "missing_column", "message": f"Map the required {key} column to an existing CSV header."})
     inactive = {"supplied_vedba"}
-    if config["features"]["feature_set"] == "acceleration":
+    if not sensor_flags["include_magnetometer"]:
         inactive.update({"mag_x", "mag_y", "mag_z"})
     for key, name in mapping.items():
         if key in inactive or (for_inference and key == "label"):
@@ -281,7 +287,8 @@ def _prepare(path, supplied, for_inference=False):
     if len(names) != len(set(names)):
         errors.append({"code": "duplicate_mapping", "message": "A CSV column cannot serve as both metadata/label and a sensor, or as two required fields."})
     metadata_columns = {mapping.get(k) for k in ["animal_id", "label", "timestamp", "date", "time", "session"]} - {None, ""}
-    sensor_columns = {mapping.get(k) for k in ["acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z", "supplied_vedba"]} - {None, ""}
+    sensor_columns = {mapping.get(k) for k in ["acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z"]
+                      if k not in inactive} - {None, ""}
     if metadata_columns & sensor_columns:
         errors.append({"code": "metadata_predictor", "message": "Metadata/annotation columns cannot also be mapped to sensor predictors."})
     if not len(raw):
@@ -323,7 +330,7 @@ def _prepare(path, supplied, for_inference=False):
             reconstructed = True
             notices.append({"code": "timestamp_reconstructed", "message": "Subsecond times were explicitly reconstructed from the declared native sample order. Every observed second contained exactly the declared sample count. This assumes complete, correctly ordered native samples; timing accuracy was not independently measured."})
     sensors = ["acc_x", "acc_y", "acc_z"]
-    if config["features"]["feature_set"] != "acceleration":
+    if sensor_flags["include_magnetometer"]:
         sensors += ["mag_x", "mag_y", "mag_z"]
     for key in sensors:
         text = raw[mapping[key]].str.strip()
@@ -386,6 +393,13 @@ def _prepare(path, supplied, for_inference=False):
         modelling_hours=int((~excluded).sum())/float(config["sampling_hz"])/3600, excluded_other_rows=int(excluded.sum()),
         gaps=int(gaps.sum()), modelled_classes=sorted(frame.loc[~excluded, "_label"].unique().tolist()))
     result["bout_definition"] = "A bout count is a contiguous run of one annotation label within an animal/recording segment, separated by label changes or recording gaps. These are annotation runs, not verified independent biological replicates."
+    result["temporal_block_definition"] = {
+        "block_seconds": float(config["validation"]["block_seconds"]),
+        "gap_seconds": float(config["validation"]["gap_seconds"]),
+        "block_count": int(frame["_block"].nunique()),
+        "definition": "Fixed elapsed-time intervals anchored at each continuous animal/recording segment's first native sample, independent of behavior annotations. Final intervals can be shorter. They are not verified biological bouts.",
+        "use": "Only blocked_time uses these intervals as split groups. Animal holdouts retain whole animals; adjacent intervals within the same partition can share signal processing.",
+        "limitation": "Neither a chosen interval length nor the separate boundary embargo proves biological or temporal independence."}
     if not for_inference and frame.loc[~excluded, "_label"].nunique() < 2:
         errors.append({"code": "classes", "message": "At least two modelled behaviour classes are required."})
     if config["input_stage"] == "preprocessed":
@@ -398,6 +412,8 @@ def _prepare(path, supplied, for_inference=False):
         notices.append({"code": "decimation", "message": "Lower-rate inputs use point subsampling before new filtering. No high-rate anti-alias filter is applied; aliasing and real sensor/firmware behaviour remain limitations, and battery life is not measured."})
     if config["features"].get("include_pose"):
         notices.append({"code": "pose_calibration", "message": "Pitch/roll describe the declared sensor axes and assume a usable gravity estimate. They require calibrated axes and collar-placement interpretation; no anatomical orientation is inferred automatically."})
+    if config["validation"]["strategy"] == "blocked_time":
+        notices.append({"code": "fixed_time_blocks", "message": f"The {config['validation']['block_seconds']:g}-second groups are fixed recording intervals, not verified biological bouts. A separate {config['validation']['gap_seconds']:g}-second embargo removes nearby training rows. Temporal dependence beyond these boundaries can remain; this design does not hold out whole animals."})
     notices.append({"code": "small_sample", "message": f"{len(animals)} animals give limited independent replication. Report per-animal and bout support; conditional bootstrap intervals do not include retraining uncertainty."})
     result["ok"] = not errors
     return frame, _jsonable(result)
@@ -432,6 +448,95 @@ def _purge(train, test, gap_seconds):
     return train.iloc[np.flatnonzero(~excluded)], train.iloc[np.flatnonzero(excluded)]
 
 
+def _row_digest(rows):
+    return hashlib.sha256(np.sort(rows["_row_id"].to_numpy(dtype=np.int64)).tobytes()).hexdigest()
+
+
+def _minimum_partition_separation(train, test):
+    """Nearest retained train/test times within the same animal/deployment."""
+    minimum_ns = None
+    for (animal, session), heldout in test.groupby(["_animal", "_session"], sort=False):
+        training = train.loc[(train["_animal"] == animal) & (train["_session"] == session), "_time_ns"].to_numpy(dtype=np.int64)
+        if not len(training):
+            continue
+        training = np.sort(training)
+        times = heldout["_time_ns"].to_numpy(dtype=np.int64)
+        positions = np.searchsorted(training, times)
+        for offsets in [positions-1, positions]:
+            valid = (offsets >= 0) & (offsets < len(training))
+            if valid.any():
+                distance = int(np.abs(training[offsets[valid]]-times[valid]).min())
+                minimum_ns = distance if minimum_ns is None else min(distance, minimum_ns)
+    return None if minimum_ns is None else minimum_ns / 1e9
+
+
+def _split_isolation(item, config, inner=False):
+    """Fail closed if an actual raw-row fold violates its declared grouping."""
+    fold, train, test, gap = item
+    partitions = {"train": train["_row_id"].to_numpy(), "test": test["_row_id"].to_numpy(),
+                  "embargo": gap["_row_id"].to_numpy()}
+    for first, second in [("train", "test"), ("train", "embargo"), ("test", "embargo")]:
+        if np.intersect1d(partitions[first], partitions[second], assume_unique=True).size:
+            raise DatasetValidationError(f"Fold {fold} has overlapping {first}/{second} raw rows; validation stopped.")
+    strategy = config["validation"]["strategy"]
+    column = "_block" if strategy == "blocked_time" else "_animal"
+    train_groups, test_groups = set(train[column]), set(test[column])
+    if train_groups & test_groups:
+        raise DatasetValidationError(f"Fold {fold} shares a declared validation group between training and testing.")
+    if strategy == "leave_one_animal_out" and not inner and len(test_groups) != 1:
+        raise DatasetValidationError("Leave-one-animal-out must hold out exactly one complete animal in every outer fold.")
+    distance = _minimum_partition_separation(train, test) if strategy == "blocked_time" else None
+    requested_gap = float(config["validation"]["gap_seconds"])
+    if distance is not None and distance + 1e-9 < requested_gap:
+        raise DatasetValidationError(f"Fold {fold} violates the requested temporal embargo.")
+    return {"passed": True, "level": "inner" if inner else "outer", "group_unit": "fixed time interval" if strategy == "blocked_time" else "whole animal",
+        "row_partitions_disjoint": True, "validation_groups_disjoint": True,
+        "training_group_count": len(train_groups), "heldout_group_count": len(test_groups),
+        "training_group_sha256": hashlib.sha256(json.dumps(sorted(train_groups), ensure_ascii=False).encode("utf-8")).hexdigest(),
+        "heldout_group_sha256": hashlib.sha256(json.dumps(sorted(test_groups), ensure_ascii=False).encode("utf-8")).hexdigest(),
+        "minimum_train_test_separation_seconds": distance,
+        "configured_block_seconds": float(config["validation"]["block_seconds"]),
+        "configured_gap_seconds": requested_gap, "embargo_applied": strategy == "blocked_time",
+        "train_row_sha256": _row_digest(train), "test_row_sha256": _row_digest(test), "embargo_row_sha256": _row_digest(gap),
+        "scope": "Verified assigned raw rows/groups. This does not verify upstream preprocessing or biological independence."}
+
+
+def _verify_feature_isolation(rows, batch, config):
+    """Check every feature and conservative processing-support interval.
+
+    Raw CSV row IDs need not be chronological. Positions and native ordinals in
+    the supplied partition establish continuity, including holes from held-out
+    intervals, embargoes and removed annotations.
+    """
+    ordered = rows.sort_values(["_segment", "_ordinal"], kind="stable")
+    index = pd.Index(ordered["_row_id"])
+    if not index.is_unique:
+        raise DatasetValidationError("Feature input contains duplicate raw-row IDs.")
+    segments = ordered["_segment"].to_numpy()
+    ordinals = ordered["_ordinal"].to_numpy()
+    expected = round(float(config["features"]["window_seconds"]) * float(config["sampling_hz"]))
+    for first, last, exact_window in [("raw_start_row", "raw_end_row", True),
+                                     ("support_start_row", "support_end_row", False),
+                                     ("processing_run_start_row", "processing_run_end_row", False)]:
+        if batch.meta.empty:
+            continue
+        left = index.get_indexer(batch.meta[first])
+        right = index.get_indexer(batch.meta[last])
+        if (left < 0).any() or (right < 0).any():
+            raise DatasetValidationError("A feature/filter support endpoint is outside its assigned raw partition.")
+        contiguous = (right >= left) & (segments[left] == segments[right]) & (ordinals[right]-ordinals[left] == right-left)
+        if exact_window:
+            contiguous &= right-left+1 == expected
+        if not contiguous.all():
+            raise DatasetValidationError("A feature/filter interval crosses a recording gap or an excluded/held-out row.")
+    return {"passed": True, "partition_rows": len(rows), "partition_row_sha256": _row_digest(rows),
+        "feature_windows_checked": len(batch.X), "feature_windows_within_partition": True,
+        "filter_support_within_partition": True, "processing_runs_within_partition": True,
+        "effective_sensor_flags": effective_sensor_flags(config),
+        "static_acceleration_computed": batch.diagnostics["static_acceleration_computed"],
+        "scope": "Recorded bounds conservatively contain all newly applied SG, static-estimation and vector-change support; all remain inside the supplied raw partition."}
+
+
 def _folds(frame, config, inner=False):
     v = config["validation"]
     strategy = v["strategy"]
@@ -461,39 +566,50 @@ def _folds(frame, config, inner=False):
             train, embargo = _purge(train, test, v["gap_seconds"])
         if train.empty or test.empty:
             raise DatasetValidationError(f"Fold {i} is empty after boundary gaps. Reduce the gap or provide longer recordings.")
-        folds.append((i, train, test, embargo))
+        item = (i, train, test, embargo)
+        _split_isolation(item, config, inner=inner)
+        folds.append(item)
+    heldout_ids = np.concatenate([item[2]["_row_id"].to_numpy() for item in folds])
+    if len(heldout_ids) != len(frame) or len(np.unique(heldout_ids)) != len(frame):
+        raise DatasetValidationError("Every eligible raw row must be assigned to exactly one held-out fold.")
     return folds
 
 
-def _fold_summary(item):
+def _fold_summary(item, config=None, inner=False):
     fold, train, test, gap = item
-    def digest(rows):
-        return hashlib.sha256(np.sort(rows["_row_id"].to_numpy(dtype=np.int64)).tobytes()).hexdigest()
-    return {"fold": fold, "train_animals": sorted(train["_animal"].unique().tolist()),
+    result = {"fold": fold, "train_animals": sorted(train["_animal"].unique().tolist()),
         "test_animals": sorted(test["_animal"].unique().tolist()), "train_rows": len(train), "test_rows": len(test),
         "gap_rows": len(gap), "train_classes": sorted(train["_label"].unique().tolist()),
-        "test_classes": sorted(test["_label"].unique().tolist()), "train_row_hash": digest(train), "test_row_hash": digest(test),
+        "test_classes": sorted(test["_label"].unique().tolist()), "train_row_hash": _row_digest(train), "test_row_hash": _row_digest(test),
+        "train_time_block_count": int(train["_block"].nunique()), "test_time_block_count": int(test["_block"].nunique()),
         "missing_training_classes": sorted(set(test["_label"]) - set(train["_label"])),
         "same_animals_in_train_test": sorted(set(train["_animal"]) & set(test["_animal"]))}
+    if config is not None:
+        result["isolation"] = _split_isolation(item, config, inner=inner)
+    return result
 
 
 def preview_splits(path, config=None) -> dict:
     frame, audit = _prepare(path, config)
     result = {"ok": audit["ok"], "errors": list(audit["errors"]), "warnings": audit["warnings"],
-              "strategy": audit["config"]["validation"]["strategy"], "folds": [], "limitations": []}
+              "strategy": audit["config"]["validation"]["strategy"], "folds": [], "limitations": [],
+              "config": audit["config"], "validation": audit["config"]["validation"],
+              "temporal_block_definition": audit.get("temporal_block_definition"),
+              "processing_isolation": "Raw-row/group assignments are checked here. Actual feature/filter-support bounds are checked again during each outer and inner extraction."}
     if not audit["ok"]:
         return result
     try:
         rows = _eligible(frame, audit["config"])
         outer = _folds(rows, audit["config"])
         for fold in outer:
-            summary = _fold_summary(fold)
-            summary["inner_folds"] = [_fold_summary(f) for f in _folds(fold[1], audit["config"], inner=True)]
+            summary = _fold_summary(fold, audit["config"])
+            summary["inner_folds"] = [_fold_summary(f, audit["config"], inner=True) for f in _folds(fold[1], audit["config"], inner=True)]
             result["folds"].append(summary)
     except DatasetValidationError as exc:
         result["ok"] = False
         result["errors"].append({"code": "split_design", "message": str(exc)})
     result["limitations"] = ["Grouped folds share training observations; their scores are not independent biological replicates.",
+        "Fixed time intervals and boundary embargoes are separate configurable durations. A 15-second interval is not a verified biological bout or a guarantee that temporal correlation has disappeared.",
         "Blocked-time validation tests new recording periods, not necessarily unseen individuals." if result["strategy"] == "blocked_time" else
         "Animal holdouts assess the sampled animals; they do not establish transfer to wild deployments, males, different sensors or species."]
     return _jsonable(result)
@@ -624,7 +740,7 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     rows = _eligible(frame, config)
     classes = sorted(rows["_label"].unique().tolist())
     outer = _folds(rows, config)
-    split_summaries = [_fold_summary(fold) for fold in outer]
+    split_summaries = [_fold_summary(fold, config) for fold in outer]
     # Validate all inner split plans before spending time on any fitting.
     inner_plans = {fold: _folds(train, config, inner=True) for fold, train, _, _ in outer}
     (out / "models").mkdir(exist_ok=True)
@@ -654,6 +770,11 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
             environment["packages"][package] = None
     _write_json(out / "environment.json", environment)
     trial_rows, timing_rows, importance_rows, fold_metrics, feature_diagnostics = [], [], [], [], []
+    isolation_evidence = {"schema_version": 1, "strategy": config["validation"]["strategy"],
+        "validation": config["validation"], "effective_sensor_flags": effective_sensor_flags(config),
+        "temporal_block_definition": audit["temporal_block_definition"], "outer": [], "deployment_inner": [],
+        "upstream_preprocessing_verified": False,
+        "scope": "Executable checks cover newly applied processing and raw-row assignments only. Raw provenance is user-declared; prior smoothed inputs may already mix information and cannot be repaired by these checks."}
     predictions = {name: [] for name in config["models"]}
     total_trials = (len(outer) + int(config["deployment"]["fit_final"])) * len(config["models"]) * int(config["tuning"]["trials"])
     completed_trials = 0
@@ -661,8 +782,8 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     for fold, train_rows, test_rows, embargo in outer:
         check()
         emit("features", f"Fold {fold}/{len(outer)}: constructing partition-local outer and inner features", fold-1, len(outer))
-        manifest = frame[["_row_id", "_animal", "_session", "_timestamp"]].copy()
-        manifest.columns = ["row_id", "animal_id", "session_id", "timestamp"]
+        manifest = frame[["_row_id", "_animal", "_session", "_timestamp", "_segment", "_ordinal", "_block", "_bout"]].copy()
+        manifest.columns = ["row_id", "animal_id", "session_id", "timestamp", "segment_id", "native_ordinal", "time_block_id", "annotation_run_id"]
         manifest["fold"] = fold
         manifest["partition"] = "excluded_other"
         for label, part in [("train", train_rows), ("test", test_rows), ("embargo", embargo)]:
@@ -673,12 +794,24 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
         train, test = extract_features(train_rows, config, check), extract_features(test_rows, config, check)
         if train.X.empty or test.X.empty:
             raise DatasetValidationError(f"Fold {fold} has no usable training/test windows. Inspect gaps, labels, filter length and window duration.")
+        fold_isolation = {"fold": fold, "raw_split": _split_isolation((fold, train_rows, test_rows, embargo), config),
+            "training_features": _verify_feature_isolation(train_rows, train, config),
+            "test_features": _verify_feature_isolation(test_rows, test, config), "inner": []}
         inner_batches = []
+        parent_ids = set(train_rows["_row_id"])
         for inner_fold, inner_train, inner_test, inner_gap in inner_plans[fold]:
+            if not (set(inner_train["_row_id"]) | set(inner_test["_row_id"]) | set(inner_gap["_row_id"])) <= parent_ids:
+                raise DatasetValidationError("An inner partition contains raw rows outside its outer-training partition.")
             a, b = extract_features(inner_train, config, check), extract_features(inner_test, config, check)
             if a.X.empty or b.X.empty:
                 raise DatasetValidationError(f"Outer fold {fold}, inner fold {inner_fold} has no usable windows. Change the prespecified split/window policy or provide longer recordings.")
+            fold_isolation["inner"].append({"fold": inner_fold, "within_outer_training": True,
+                "raw_split": _split_isolation((inner_fold, inner_train, inner_test, inner_gap), config, inner=True),
+                "training_features": _verify_feature_isolation(inner_train, a, config),
+                "validation_features": _verify_feature_isolation(inner_test, b, config)})
             inner_batches.append((inner_fold, a, b))
+        isolation_evidence["outer"].append(fold_isolation)
+        _write_json(out / "partition_isolation.json", isolation_evidence)
         feature_seconds = time.perf_counter() - pre_start
         feature_diagnostics.append({"fold": fold, "train": train.diagnostics, "test": test.diagnostics,
             "inner": [{"fold": i, "train": a.diagnostics, "validation": b.diagnostics} for i, a, b in inner_batches]})
@@ -688,7 +821,7 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
             test_class_windows={str(k): int(v) for k, v in pd.Series(test.y).value_counts().items()},
             retained_train_seconds=len(train.X) * float(config["features"]["window_seconds"]),
             retained_test_seconds=len(test.X) * float(config["features"]["window_seconds"]),
-            inner_folds=[_fold_summary(item) for item in inner_plans[fold]])
+            inner_folds=[_fold_summary(item, config, inner=True) for item in inner_plans[fold]])
         for model_index, name in enumerate(config["models"]):
             tune_start = time.perf_counter()
             seed = int(config["validation"]["seed"]) + 100 * fold + model_index
@@ -787,12 +920,18 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
         emit("deployment", "Tuning a separate all-data deployment fit; outer scores are already fixed", completed_trials, total_trials)
         feature_start = time.perf_counter()
         all_batch = extract_features(rows, config, check)
+        isolation_evidence["deployment_features"] = _verify_feature_isolation(rows, all_batch, config)
         deployment_inner = []
         for inner_fold, a, b, gap in _folds(rows, config, inner=True):
             aa, bb = extract_features(a, config, check), extract_features(b, config, check)
             if aa.X.empty or bb.X.empty:
                 raise DatasetValidationError("The separate all-data fit has an empty inner fold; no final model was created.")
+            isolation_evidence["deployment_inner"].append({"fold": inner_fold,
+                "raw_split": _split_isolation((inner_fold, a, b, gap), config, inner=True),
+                "training_features": _verify_feature_isolation(a, aa, config),
+                "validation_features": _verify_feature_isolation(b, bb, config)})
             deployment_inner.append((inner_fold, aa, bb))
+        _write_json(out / "partition_isolation.json", isolation_evidence)
         shared_seconds = time.perf_counter() - feature_start
         for model_index, name in enumerate(config["models"]):
             check()
@@ -852,7 +991,8 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
         "Window labels use all native annotations in the physical window. Transition windows are dropped or majority-labelled as configured; ties are dropped. Scores apply to retained windows, not all recording time.",
         audit["bout_definition"],
         "Signal filters are centered and operate offline within each partition/run. This is not a validated causal real-time pipeline.",
-        "The supplied VeDBA column is never used: VeDBA is recomputed from retained acceleration after decimation. Previously smoothed acceleration cannot be made raw again.",
+        "The supplied VeDBA column is never used. When enabled, VeDBA is recomputed from retained acceleration after decimation; when disabled it is not computed. Static acceleration is estimated only when VeDBA or pose needs it. Previously smoothed acceleration cannot be made raw again.",
+        "New smoothing/static estimation and all feature-support bounds are verified inside their raw partitions at outer and inner levels. Fixed time blocks are annotation-independent recording intervals, not verified biological bouts; their duration does not prove temporal independence.",
         "Undefined higher moments are missing. Features undefined throughout training are removed; the remaining missing features are imputed from training medians only.",
         "Measured times are a single run on the recorded host. Preprocessing is shared between models and must not be counted twice; no 100-fold timing or battery-life claim is inferred.",
         ("A separate all-data deployment fit was tuned after the outer evaluation. Its inner selection score is not independent test performance; deployment validation remains necessary."
@@ -867,6 +1007,8 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
         "model_assets": "Each joblib contains estimator, train-only imputer, selected feature names, train-only label encoder, configuration and feature definitions. Only load trusted joblib files.",
         "inference_entry_point": "predict_csv(path, trusted_final_joblib, output_path=None, columns=None) uses the separately fitted final bundle on unlabelled new recordings. If no final bundle was requested, only evaluation models are available.",
         "feature_order": [s["feature"] for s in feature_spec(config)], "class_order": classes,
+        "effective_sensor_flags": effective_sensor_flags(config),
+        "partition_isolation_file": "partition_isolation.json", "temporal_block_definition": audit["temporal_block_definition"],
         "deployment_fits": deployment_fits,
         "scope": "One fixed temporal configuration, nested grouped model tuning and pooled outer predictions.", "limitations": limitations})
     artifacts = [{"filename": str(p.relative_to(out)), "label": p.name, "size_bytes": p.stat().st_size,
@@ -877,6 +1019,9 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
         "metrics": model_reports, "models": model_reports, "folds": split_summaries, "deployment_fits": deployment_fits,
         "paired_comparisons": comparisons, "artifacts": artifacts, "limitations": limitations,
         "warnings": audit["warnings"], "runtime": timing_rows,
+        "partition_isolation": {"file": "partition_isolation.json", "outer_folds_checked": len(isolation_evidence["outer"]),
+            "inner_folds_checked": sum(len(item["inner"]) for item in isolation_evidence["outer"]),
+            "new_processing_checks_passed": True, "upstream_preprocessing_verified": False},
         "confusion_matrices": {name: record["pooled"]["confusion_matrix"] for name, record in model_reports.items()}}
     _write_json(out / "report.json", result)
     emit("completed", "Independent evaluation complete; review per-animal support and limitations", 1, 1)

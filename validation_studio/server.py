@@ -128,8 +128,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         script_policy = "'self'"
-        if request.url.path == "/revision-review.html":
-            review_path = Path(__file__).parent / "static" / "revision-review.html"
+        if request.url.path in {"/revision-review.html", "/additional-review.html"}:
+            review_path = Path(__file__).parent / "static" / request.url.path.lstrip("/")
             if review_path.exists():
                 for body in re.findall(r"<script(?:\s[^>]*)?>([\s\S]*?)</script>", review_path.read_text(encoding="utf-8")):
                     script_policy += " 'sha256-" + base64.b64encode(hashlib.sha256(body.encode()).digest()).decode() + "'"

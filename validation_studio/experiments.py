@@ -22,7 +22,7 @@ import pandas as pd
 from .engine import (DatasetValidationError, ValidationCancelled, _config_errors,
     _eligible, _fold_summary, _folds, _jsonable, _merge, _prepare, _sha,
     _write_json, default_config, run_validation)
-from .features import feature_spec
+from .features import feature_spec, effective_sensor_flags
 
 
 def default_plan() -> dict:
@@ -30,6 +30,7 @@ def default_plan() -> dict:
     return {"temporal_windows": [0.1, 1.0, 2.0, 3.0],
             "acquisition_hz": [10.0, 5.0, 2.0, 1.0],
             "feature_sets": ["combined", "acceleration", "invariant"],
+            "sensor_ablations": ["without_magnetometer", "without_vedba", "without_both"],
             "pose_addition": True, "other_policies": [], "temporal_holdout": False,
             "skip_invalid": False, "allow_preprocessed_rate_diagnostic": False,
             "rate_filter_policy": "preserve_duration"}
@@ -56,6 +57,12 @@ def _evaluation_key(config):
 
     copy = deepcopy(config)
     copy["deployment"]["fit_final"] = False
+    # Acceleration-only is the same axis representation as combined with all
+    # magnetic predictors disabled. Retain one evaluation and all request aliases.
+    flags = effective_sensor_flags(copy)
+    copy["features"].update(flags)
+    if copy["features"]["feature_set"] == "acceleration":
+        copy["features"]["feature_set"] = "combined"
     return _fingerprint(canonical_numbers(copy))
 
 
@@ -71,6 +78,9 @@ def _plan_config(plan):
         return defaults, ["The campaign plan must be an object."]
     errors = ["Unknown campaign option: " + str(k) for k in plan if k not in defaults]
     merged = {**defaults, **deepcopy(plan)}
+    # Frozen older plans must not silently gain newly introduced comparisons.
+    if "sensor_ablations" not in plan:
+        merged["sensor_ablations"] = []
     for key in ["temporal_windows", "acquisition_hz"]:
         values = merged[key]
         if not isinstance(values, list) or len(values) > 12:
@@ -78,7 +88,9 @@ def _plan_config(plan):
             continue
         if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v) or v <= 0 for v in values):
             errors.append(key + " must contain finite positive numbers.")
-    for key, permitted in [("feature_sets", {"combined", "acceleration", "invariant"}), ("other_policies", {"keep", "exclude"})]:
+    for key, permitted in [("feature_sets", {"combined", "acceleration", "invariant"}),
+                           ("sensor_ablations", {"without_magnetometer", "without_vedba", "without_both"}),
+                           ("other_policies", {"keep", "exclude"})]:
         if not isinstance(merged[key], list) or any(not isinstance(v, str) or v not in permitted for v in merged[key]):
             errors.append("Unsupported entries in " + key + ".")
     for key in ["pose_addition", "temporal_holdout", "skip_invalid", "allow_preprocessed_rate_diagnostic"]:
@@ -161,9 +173,12 @@ def _dimensions(scenario):
         "smoothing_enabled": f["smoothing_samples"] > 1,
         "smoothing_seconds": f["smoothing_samples"] / float(f["target_hz"]),
         "static_window_seconds": f["static_window_seconds"], "feature_set": f["feature_set"],
+        **effective_sensor_flags(c),
         "include_pose": f["include_pose"], "transition_policy": f["transition_policy"],
         "input_stage": c["input_stage"], "other_policy": c["other_policy"],
-        "validation_strategy": c["validation"]["strategy"], "trials_per_model_fold": c["tuning"]["trials"],
+        "validation_strategy": c["validation"]["strategy"],
+        "block_seconds": c["validation"]["block_seconds"], "gap_seconds": c["validation"]["gap_seconds"],
+        "trials_per_model_fold": c["tuning"]["trials"],
         "model_count": len(c["models"]), "fit_final": c["deployment"]["fit_final"],
         "errors": " | ".join(scenario.get("errors", []))}
 
@@ -201,6 +216,16 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
     for feature_set in settings["feature_sets"]:
         c = deepcopy(base); c["features"]["feature_set"] = feature_set
         requests.append(("sensors-" + feature_set, "Sensor features: " + feature_set, "sensors", c, None))
+    ablations = {
+        "without_magnetometer": (False, True, "Remove magnetometer; retain VeDBA"),
+        "without_vedba": (True, False, "Remove VeDBA; retain magnetometer"),
+        "without_both": (False, False, "Remove magnetometer and VeDBA"),
+    }
+    for name in settings["sensor_ablations"]:
+        c = deepcopy(base)
+        mag, vedba, label = ablations[name]
+        c["features"].update(include_magnetometer=mag, include_vedba=vedba)
+        requests.append(("ablation-" + name.replace("_", "-"), label, "sensor_ablation", c, None))
     if settings["pose_addition"]:
         c = deepcopy(base); c["features"]["include_pose"] = True
         requests.append(("pose-added", "Add sensor-frame pitch and roll", "pose", c, None))
@@ -219,6 +244,11 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
             c["deployment"]["fit_final"] = False
         issues = [e["message"] for e in _config_errors(c)]
         notes = []
+        if group == "sensor_ablation":
+            flags = effective_sensor_flags(base)
+            if not all(flags.values()):
+                issues.append("Magnetometer/VeDBA removal comparisons require a baseline containing both feature families. Enable both in the baseline (use combined or invariant representation), or deselect this comparison. Already absent predictors cannot be removed again to estimate an effect.")
+            notes.append("This is a declared removal from the full baseline: magnetometer, derived VeDBA, or both. Acceleration axes, timing, holdout groups and tuning budgets remain fixed. VeDBA is an acceleration-derived representation, not an additional independent sensor.")
         if group == "processed_rate":
             if not settings["allow_preprocessed_rate_diagnostic"]:
                 issues.append("Raw-acquisition sensitivity requires raw recordings. The input is preprocessed; enable the explicitly labelled processed-input diagnostic or leave this reviewer requirement pending.")
@@ -235,7 +265,7 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
         if not issues:
             # Loading depends on which sensor axes are used, not on the window
             # or rate. Keep raw metadata once per sensor requirement.
-            cache_key = c["features"]["feature_set"] != "acceleration"
+            cache_key = effective_sensor_flags(c)["include_magnetometer"]
             if cache_key not in source_cache:
                 loader_config = deepcopy(c)
                 loader_config["other_policy"] = "keep"
@@ -282,7 +312,7 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
                                     raise DatasetValidationError(f"Outer fold {fold}, inner fold {inner_fold} has no retained windows.")
                             group_column = "_block" if c["validation"]["strategy"] == "blocked_time" else "_animal"
                             test_groups = sorted(test[group_column].unique().tolist())
-                            planned_folds.append({**_fold_summary(item), "train_windows": train_count, "test_windows": test_count,
+                            planned_folds.append({**_fold_summary(item, c), "train_windows": train_count, "test_windows": test_count,
                                 "inner_folds": len(inner), "test_groups": test_groups, "test_group_hash": _fingerprint(test_groups)})
                         signature = _test_group_signature(outer, c["validation"]["strategy"])
                         if requested_id != "baseline" and group != "temporal_holdout" and "baseline" in signatures and signature != signatures["baseline"]:
@@ -338,7 +368,9 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
         result["plan_id"] = _fingerprint({"source_sha256": source_info["sha256"], "config": base, "plan": settings})
     result["limitations"] = [
         "The plan is fixed before model fitting. Scenario results are sensitivity analyses, not an automatic selection or confirmation of the best outer-test configuration.",
-        "Variants are one-factor-at-a-time around the stated baseline, not a Cartesian parameter grid. Equivalent evaluation configurations reuse one run.",
+        "Temporal, rate, representation and pose variants change one declared setting around the baseline. The explicit magnetometer/VeDBA ablations additionally include removal of both families, forming the four prespecified sensor combinations. This is not a Cartesian grid of all settings; equivalent evaluations reuse one run.",
+        "Magnetometer/VeDBA ablations keep the acceleration representation, temporal support, holdout groups and tuning budgets fixed. Removing VeDBA tests a derived feature family, not removal of independent acceleration information.",
+        "The temporal block length is a prespecified interval (15 seconds by default), not an observed biological bout boundary. Separate gaps and partition-local processing prevent shared processing across held-out boundaries, but do not certify independence of neighboring behaviors.",
         "Only the prespecified baseline can receive an optional final all-data deployment fit; variant fits are used for evaluation only.",
         "Window changes also change stride and potentially retained labels and class balance. Native window metrics and common annotated-time metrics answer different questions.",
         "Common support means original annotated sample times with a retained held-out prediction from both configurations; it does not imply equal sensor/filter support.",

@@ -534,6 +534,34 @@ def generate_publication_bundle(result, config, artifacts_dir, *, demo=False, me
             _retained_coverage(bundle,audit,predictions,read_json(root/"feature_diagnostics.json",[]))
             bundle.table("ST02","Feature definitions, filtering and temporal support",read_csv(root/"feature_definitions.csv"),
                 "Actual generated features and available statistics at this sampling/window configuration. Acquisition, retained sampling, smoothing support, feature width and stride are distinct. Sensor-frame pose requires calibration and axis interpretation.",reviewers=[4,5,7,16,17,19,28],sources=["feature_definitions.csv","config.json"])
+            isolation = read_json(root / "partition_isolation.json", {})
+            bundle.table("ST22", "Outer and inner partition-isolation evidence", _flatten(isolation),
+                "Executable checks for raw-row and validation-group separation, feature-window and filter-support membership, and recorded temporal gaps in outer and inner folds. Fixed intervals are not verified biological bouts; 15 seconds is the prospective starting configuration. Passing these checks establishes isolation of this pipeline's new processing only, not the absence of upstream smoothing or residual animal/herd/behavior dependence.",
+                reviewers=[2,3,4,19,28], sources=["partition_isolation.json", "split_manifest.csv"],
+                status="generated" if isolation else "pending", reason=None if isolation else "This older or incomplete run has no recorded partition-isolation evidence; a report refresh cannot recreate unrecorded validation checks.")
+            additional = read_json(root / "additional_review_readiness.json", {}).get("items", [])
+            extra_rows = [{"id": item["id"], "title": item["title"], "summary": item.get("easy_summary"),
+                "classification": item.get("classification"), "document": item.get("source", {}).get("filename"),
+                "comment_id": item.get("source", {}).get("comment_id"),
+                "word_paragraph_ids": ", ".join(str(anchor.get("word_para_id") or anchor.get("paragraph_id")) for anchor in item.get("source", {}).get("anchors", [])),
+                "related_editor_items": ", ".join(item.get("related_review_ids", [])),
+                "paragraph_edit_ids": ", ".join(item.get("editIds", [])),
+                "decision": item.get("decision", "pending"), "state": item.get("state"),
+                "pending_author_facts": "; ".join(item.get("pending_author_facts", []))} for item in additional]
+            bundle.table("ST23", "Additional Reviewer 1 comments and manuscript decisions", extra_rows,
+                "The 22 additional Reviewer 1 comments are distinct from the 32 editor comments and four author replies. Stable Word paragraph IDs connect each request to the frozen source audit and shared before/after edits. Proposed text, generated evidence and acceptance are separate states; no comment is automatically resolved.",
+                sources=["additional_review_readiness.json", "additional_review_findings.json"],
+                status="generated" if additional else "pending", reason=None if additional else "No additional-document audit was frozen with this report.")
+            source_findings = read_json(root / "additional_review_findings.json", {}).get("supplement_findings", [])
+            supplement_rows = [{"id": item["id"], "title": item["title"], "classification": item.get("classification"),
+                "finding": item.get("finding"), "remaining": item.get("remaining"),
+                "sources": "; ".join(dict.fromkeys(f"{anchor.get('filename')} / {anchor.get('cell_id') or anchor.get('word_para_id') or anchor.get('paragraph_id')}" for anchor in item.get("source_locators", []))),
+                "related_editor_items": ", ".join(item.get("related_review_ids", [])),
+                "paragraph_edit_ids": ", ".join(item.get("editIds", [])), "decision": "pending"} for item in source_findings]
+            bundle.table("ST24", "Supplement and manuscript-version reconciliation", supplement_rows,
+                "Documentary findings from the supplied Word files, including contradictory smoothing specifications, the VeDBA definition, tracked revisions and historical score provenance. These source findings are not new fitted-model results. Confirm the processing stage and actual executed configuration before replacing manuscript numbers.",
+                reviewers=[3,4,5,16,19,21,22,31], sources=["additional_review_findings.json"],
+                status="generated" if source_findings else "pending", reason=None if source_findings else "The supplied-document reconciliation is not recorded in this report.")
             env={"environment":read_json(root/"environment.json",{}),"software":read_json(root/"software_manifest.json",{}),"configuration":config}
             bundle.table("ST12","Environment, source provenance and analysis configuration",_flatten(env),"Recorded values only. Missing source fingerprints or hardware fields must be completed for reproducibility; no software version or release DOI is inferred.",reviewers=[1,3,7,8,19,25],sources=["environment.json","software_manifest.json","config.json"])
             spaces, space_status, space_reason, space_source=_verified_search_spaces(root,list(result.get("models",result.get("metrics",{}))))
@@ -543,7 +571,7 @@ def generate_publication_bundle(result, config, artifacts_dir, *, demo=False, me
                 "Reproducibility and editorial facts must be verified. A local model/report is not a public archive or proof of a DOI. Original citation-style and HMM/novelty edits remain editorial decisions.",reviewers=[1,11,15,29,30,31,32],sources=["pipeline_manifest.json"])
             bundle.manifest["limitations"]=list(result.get("limitations",[]))+[UNCERTAINTY,
                 "Figures and tables are generated only from recorded run artifacts or supplied author metadata. Original collar and signal illustrations require actual source assets.",
-                "Tables and figures do not make the 32 reviewer comments automatically resolved. Video selection, observer agreement, synchronization and public archive access still require evidence.",
+                "Tables and figures do not make the 32 editor comments or 22 additional Reviewer 1 comments automatically resolved. Four author replies are not additional review requests. Video selection, observer agreement, synchronization and public archive access still require evidence.",
                 "Performance applies to retained observations under the configured Other and transition-window policies. Annotation label runs are not verified independent biological bouts.",
                 "Single-run Table 1 contains one configuration. Complete duration, raw-rate and sensor/pose comparisons require the planned campaign; picking its best outer score does not produce untouched confirmatory validation."]
             notes={1:"Verify reviewer access, data rights, versioned public archive and actual DOI.",12:"Supply and reconcile camera-hours, focal-animal hours, selection and exclusion records.",20:"Supply actual observer agreement, night visibility and synchronization uncertainty.",29:"Revise the scientific gap and verify the cited primary comparisons.",30:"Correct HMM terminology in the actual manuscript.",31:"Audit the actual Word bibliography and supplements; outputs cannot verify missing references.",32:"Verify animal/cohort identities and recollaring records."}

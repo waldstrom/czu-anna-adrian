@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import math
 from typing import Callable
 
 import numpy as np
@@ -26,17 +25,34 @@ class FeatureBatch:
     diagnostics: dict
 
 
+def effective_sensor_flags(config: dict) -> dict:
+    """Resolve additive sensor controls, including configurations saved earlier.
+
+    Acceleration mode has always excluded magnetometry. The explicit switch can
+    also remove it from combined/invariant features without altering VeDBA.
+    """
+    f = config["features"]
+    return {"include_magnetometer": bool(f.get("include_magnetometer", True)) and f["feature_set"] != "acceleration",
+            "include_vedba": bool(f.get("include_vedba", True))}
+
+
 def feature_spec(config: dict) -> list[dict]:
     f = config["features"]
+    flags = effective_sensor_flags(config)
     hz = float(f["target_hz"])
     n = round(float(f["window_seconds"]) * hz)
     stats = ["mean"] if n == 1 else (["mean", "std", "min", "max"] if n < 4 else
               ["mean", "median", "std", "min", "max", "skewness", "kurtosis"])
-    channels = ["acc_x", "acc_y", "acc_z", "vedba"]
-    if f["feature_set"] == "combined":
-        channels = ["acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z", "vedba"]
-    elif f["feature_set"] == "invariant":
-        channels = ["acc_magnitude", "acc_change", "mag_magnitude", "mag_change", "vedba"]
+    if f["feature_set"] == "invariant":
+        channels = ["acc_magnitude", "acc_change"]
+        if flags["include_magnetometer"]:
+            channels += ["mag_magnitude", "mag_change"]
+    else:
+        channels = ["acc_x", "acc_y", "acc_z"]
+        if flags["include_magnetometer"]:
+            channels += ["mag_x", "mag_y", "mag_z"]
+    if flags["include_vedba"]:
+        channels.append("vedba")
     if f.get("include_pose"):
         channels += ["pitch", "roll"]
     formulas = {
@@ -57,7 +73,8 @@ def feature_spec(config: dict) -> list[dict]:
                 "samples_per_window": n, "stride_seconds": f["stride_seconds"],
                 "acquisition_hz": config["sampling_hz"], "processed_hz": hz,
                 "smoothing_samples": f["smoothing_samples"], "smoothing_polyorder": f["smoothing_polyorder"],
-                "static_samples": max(1, round(float(f["static_window_seconds"]) * hz)),
+                "static_samples": max(1, round(float(f["static_window_seconds"]) * hz)) if family in {"VeDBA", "posture"} else 0,
+                **flags,
                 "missing_rule": "Undefined higher moments become NaN; retain columns finite in training, then training-only median imputation.",
                 "derivation": ("sqrt(sum((a - centered local mean(a))^2)); recomputed after decimation and SG filtering"
                     if channel == "vedba" else "pitch=atan2(-ax,sqrt(ay^2+az^2)); roll=atan2(ay,az), in degrees, using centered local mean acceleration; sensor-frame convention, not automatically anatomical"
@@ -74,6 +91,8 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     The point-decimation phase is fixed by the original recording ordinal.
     """
     f = config["features"]
+    flags = effective_sensor_flags(config)
+    static_used = flags["include_vedba"] or bool(f.get("include_pose"))
     source_hz, hz = float(config["sampling_hz"]), float(f["target_hz"])
     factor = round(source_hz / hz)
     n, stride = round(f["window_seconds"] * hz), round(f["stride_seconds"] * hz)
@@ -85,7 +104,10 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     diagnostic = {"raw_rows": len(rows), "windows": 0, "transition_windows_dropped": 0,
                   "tie_windows_dropped": 0, "short_runs": 0, "runs": 0,
                   "decimation": "point subsampling of original raw rows before new filtering; no anti-alias filter",
-                  "supplied_vedba_used": False}
+                  "supplied_vedba_used": False, "effective_sensor_flags": flags,
+                  "static_acceleration_computed": static_used,
+                  "vedba_computed": flags["include_vedba"],
+                  "processing_scope": "Only the supplied partition's continuous animal/recording runs are processed. Missing ordinals split runs before smoothing, static estimation and feature construction."}
     ordered = rows.sort_values(["_segment", "_ordinal"], kind="stable")
     for _, group in ordered.groupby("_segment", sort=False):
         # Removed Other observations, embargoes and held-out blocks leave holes.
@@ -101,7 +123,7 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
                 continue
             vals = run.iloc[retained]
             base_names = ["acc_x", "acc_y", "acc_z"]
-            if f["feature_set"] != "acceleration":
+            if flags["include_magnetometer"]:
                 base_names += ["mag_x", "mag_y", "mag_z"]
             base = vals[base_names].to_numpy(dtype=float)
             sg = int(f["smoothing_samples"])
@@ -112,15 +134,18 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
                 base = savgol_filter(base, sg, int(f["smoothing_polyorder"]), axis=0, mode="interp")
             signal = dict(zip(base_names, base.T))
             acc = base[:, :3]
-            static_n = max(1, round(float(f["static_window_seconds"]) * hz))
-            static = uniform_filter1d(acc, size=static_n, axis=0, mode="nearest")
-            signal["vedba"] = np.linalg.norm(acc - static, axis=1)
+            static_n = max(1, round(float(f["static_window_seconds"]) * hz)) if static_used else 0
+            if static_used:
+                static = uniform_filter1d(acc, size=static_n, axis=0, mode="nearest")
+            if flags["include_vedba"]:
+                signal["vedba"] = np.linalg.norm(acc - static, axis=1)
             if f["feature_set"] == "invariant":
-                mag = base[:, 3:6]
                 signal.update({"acc_magnitude": np.linalg.norm(acc, axis=1),
-                    "mag_magnitude": np.linalg.norm(mag, axis=1),
-                    "acc_change": np.r_[0.0, np.linalg.norm(np.diff(acc, axis=0), axis=1)],
-                    "mag_change": np.r_[0.0, np.linalg.norm(np.diff(mag, axis=0), axis=1)]})
+                    "acc_change": np.r_[0.0, np.linalg.norm(np.diff(acc, axis=0), axis=1)]})
+                if flags["include_magnetometer"]:
+                    mag = base[:, 3:6]
+                    signal.update({"mag_magnitude": np.linalg.norm(mag, axis=1),
+                        "mag_change": np.r_[0.0, np.linalg.norm(np.diff(mag, axis=0), axis=1)]})
             if f.get("include_pose"):
                 signal["pitch"] = np.degrees(np.arctan2(-static[:, 0], np.hypot(static[:, 1], static[:, 2])))
                 signal["roll"] = np.degrees(np.arctan2(static[:, 1], static[:, 2]))
@@ -172,9 +197,16 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
             # SG mode='interp' fits all sg samples at the edges, so its edge
             # support can exceed the usual half-window radius. Over-report
             # support conservatively rather than omitting influencing samples.
-            radius = int(math.ceil(static_n / 2)) + max(1, sg - 1)
-            support_first = retained[np.maximum(0, starts - radius)]
-            support_last = retained[np.minimum(len(retained) - 1, starts + n - 1 + radius)]
+            # A disabled derivation contributes no filter support. Adjacent
+            # vector-change features need one prior retained sample. The static
+            # filter is centered with the documented even-window asymmetry.
+            static_left = static_n // 2 if static_used else 0
+            static_right = (static_n - 1) // 2 if static_used else 0
+            previous_sample = int(f["feature_set"] == "invariant")
+            left_radius = max(static_left, previous_sample) + sg - 1
+            right_radius = static_right + sg - 1
+            support_first = retained[np.maximum(0, starts - left_radius)]
+            support_last = retained[np.minimum(len(retained) - 1, starts + n - 1 + right_radius)]
             bout_ids = []
             raw_bouts, raw_labels = run["_bout"].to_numpy(dtype=str), run["_label"].to_numpy(dtype=str)
             for rs, label in zip(raw_starts, labels):
@@ -186,6 +218,8 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
                 "raw_start_row": start_rows["_row_id"].to_numpy(), "raw_end_row": end_rows["_row_id"].to_numpy(),
                 "support_start_row": run.iloc[support_first]["_row_id"].to_numpy(),
                 "support_end_row": run.iloc[support_last]["_row_id"].to_numpy(),
+                "processing_run_start_row": int(run["_row_id"].iloc[0]),
+                "processing_run_end_row": int(run["_row_id"].iloc[-1]),
                 "bout_ids": bout_ids, "label": labels,
                 "window_seconds": f["window_seconds"], "samples_per_window": n})
             Xs.append(pd.DataFrame(features)); ys.append(labels); metas.append(meta)

@@ -11,13 +11,15 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
 from validation_studio.engine import (default_config, inspect_csv, audit_dataset, preview_splits,
     run_validation, predict_csv, _prepare, _folds, _eligible, _fit, _predict, ValidationCancelled)
-from validation_studio.features import extract_features, FeatureBatch, feature_spec
+from validation_studio.engine import _verify_feature_isolation, _split_isolation, DatasetValidationError
+from validation_studio.features import extract_features, FeatureBatch, feature_spec, effective_sensor_flags
 from validation_studio.metrics import evaluate
 
 
@@ -85,6 +87,65 @@ class EngineTests(unittest.TestCase):
         rows, audit = _prepare(self.path, config)
         self.assertTrue(audit["ok"], audit["errors"])
         self.assertFalse(any(c.startswith("mag_") for c in extract_features(rows, audit["config"]).X))
+        self.assertFalse(effective_sensor_flags(audit["config"])["include_magnetometer"])
+
+    def test_independent_sensor_removals_and_legacy_vedba_are_real(self):
+        for feature_set in ["combined", "invariant"]:
+            for include_mag, include_vedba in [(True, True), (False, True), (True, False), (False, False)]:
+                with self.subTest(feature_set=feature_set, mag=include_mag, vedba=include_vedba):
+                    self.write(self.raw)
+                    config = deepcopy(self.config)
+                    config["features"].update(feature_set=feature_set, include_magnetometer=include_mag,
+                                               include_vedba=include_vedba)
+                    rows, audit = _prepare(self.path, config)
+                    self.assertTrue(audit["ok"], audit["errors"])
+                    if include_vedba:
+                        batch = extract_features(rows, audit["config"])
+                    else:
+                        with patch("validation_studio.features.uniform_filter1d", side_effect=AssertionError("Unused static estimate was calculated")):
+                            batch = extract_features(rows, audit["config"])
+                    spec = feature_spec(audit["config"])
+                    self.assertEqual(any(r["family"] == "magnetometry" for r in spec), include_mag)
+                    self.assertEqual(any(r["family"] == "VeDBA" for r in spec), include_vedba)
+                    self.assertEqual(batch.diagnostics["vedba_computed"], include_vedba)
+                    self.assertEqual(batch.diagnostics["static_acceleration_computed"], include_vedba)
+                    changed = self.raw.copy()
+                    changed["VeDBA"] = "unavailable legacy derivation"
+                    if not include_mag:
+                        changed = changed.drop(columns=["Mag_x", "Mag_y", "Mag_z"])
+                    self.write(changed)
+                    modified_rows, modified_audit = _prepare(self.path, audit["config"])
+                    self.assertTrue(modified_audit["ok"], modified_audit["errors"])
+                    updated = extract_features(modified_rows, modified_audit["config"])
+                    pd.testing.assert_frame_equal(batch.X, updated.X)
+                    self.assertTrue(_verify_feature_isolation(modified_rows, updated, modified_audit["config"])["passed"])
+
+    def test_disabled_static_filter_has_no_hidden_support_and_pose_can_enable_it(self):
+        config = deepcopy(self.config)
+        config["features"].update(include_magnetometer=False, include_vedba=False, smoothing_samples=1)
+        rows, audit = _prepare(self.path, config)
+        batch = extract_features(rows, audit["config"])
+        self.assertTrue((batch.meta["raw_start_row"] == batch.meta["support_start_row"]).all())
+        self.assertTrue((batch.meta["raw_end_row"] == batch.meta["support_end_row"]).all())
+        self.assertTrue(all(r["static_samples"] == 0 for r in feature_spec(audit["config"])))
+        alternate = deepcopy(audit["config"])
+        alternate["features"]["static_window_seconds"] = 20
+        unchanged = extract_features(rows, alternate)
+        pd.testing.assert_frame_equal(batch.X, unchanged.X)
+        pd.testing.assert_frame_equal(batch.meta, unchanged.meta)
+        alternate["features"]["include_pose"] = True
+        pose = extract_features(rows, alternate)
+        self.assertTrue(pose.diagnostics["static_acceleration_computed"])
+        self.assertFalse(pose.diagnostics["vedba_computed"])
+        self.assertTrue(any(c.startswith("pitch__") for c in pose.X))
+        self.assertFalse(any(c.startswith("vedba__") for c in pose.X))
+
+    def test_saved_config_without_sensor_switches_keeps_previous_features(self):
+        legacy = deepcopy(self.config)
+        legacy["features"].pop("include_magnetometer")
+        legacy["features"].pop("include_vedba")
+        self.assertEqual(effective_sensor_flags(legacy), {"include_magnetometer": True, "include_vedba": True})
+        self.assertEqual([s["feature"] for s in feature_spec(legacy)], [s["feature"] for s in feature_spec(self.config)])
 
     def test_outer_animals_are_disjoint_and_inner_groups_stay_inside_training(self):
         preview = preview_splits(self.path, self.config)
@@ -93,6 +154,10 @@ class EngineTests(unittest.TestCase):
         test_animals = []
         for fold in preview["folds"]:
             self.assertFalse(set(fold["train_animals"]) & set(fold["test_animals"]))
+            self.assertEqual(len(fold["test_animals"]), 1)
+            self.assertEqual(fold["test_rows"], 240)
+            self.assertEqual(fold["isolation"]["group_unit"], "whole animal")
+            self.assertTrue(fold["isolation"]["validation_groups_disjoint"])
             test_animals.extend(fold["test_animals"])
             for inner in fold["inner_folds"]:
                 self.assertFalse(set(inner["train_animals"]) & set(inner["test_animals"]))
@@ -121,6 +186,58 @@ class EngineTests(unittest.TestCase):
                 if len(batch.meta):
                     for column in ["raw_start_row", "raw_end_row", "support_start_row", "support_end_row"]:
                         self.assertTrue(set(batch.meta[column]) <= allowed)
+
+    def test_default_fifteen_second_blocks_are_annotation_independent_and_purged(self):
+        config = deepcopy(self.config)
+        self.assertEqual(config["validation"]["block_seconds"], 15)
+        self.assertEqual(config["validation"]["gap_seconds"], 3)
+        config["validation"].update(strategy="blocked_time", n_splits=3)
+        rows, audit = _prepare(self.path, config)
+        self.assertTrue(audit["ok"], audit["errors"])
+        first_animal = rows.loc[rows["_animal"] == "001"]
+        self.assertEqual(first_animal.groupby("_block", sort=False).size().tolist(), [150, 90])
+        self.assertEqual(first_animal.groupby("_block", sort=False)["_label"].nunique().iloc[0], 2)
+        self.assertIn("not verified biological bouts", audit["temporal_block_definition"]["definition"])
+        for item in _folds(rows, audit["config"]):
+            _, train, test, gap = item
+            self.assertTrue(len(gap))
+            self.assertFalse(set(train["_block"]) & set(test["_block"]))
+            evidence = _split_isolation(item, audit["config"])
+            self.assertTrue(evidence["passed"])
+            self.assertGreaterEqual(evidence["minimum_train_test_separation_seconds"], 3)
+            for inner in _folds(train, audit["config"], inner=True):
+                self.assertTrue(set(inner[1]["_row_id"]) <= set(train["_row_id"]))
+                self.assertTrue(set(inner[2]["_row_id"]) <= set(train["_row_id"]))
+                self.assertTrue(_split_isolation(inner, audit["config"], inner=True)["passed"])
+
+    def test_outer_and_inner_temporal_smoothing_ignore_complement_values(self):
+        config = deepcopy(self.config)
+        config["validation"].update(strategy="blocked_time", n_splits=3)
+        config["features"].update(smoothing_samples=7, static_window_seconds=2, include_pose=True)
+        rows, audit = _prepare(self.path, config)
+        outer = _folds(rows, audit["config"])[0]
+        inner = _folds(outer[1], audit["config"], inner=True)[0]
+        for label, item in [("outer", outer), ("inner", inner)]:
+            with self.subTest(level=label):
+                training_ids = set(item[1]["_row_id"])
+                initial = extract_features(item[1], audit["config"])
+                changed = rows.copy()
+                complement = ~changed["_row_id"].isin(training_ids)
+                changed.loc[complement, ["acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z"]] = 1e12
+                repeated = extract_features(changed.loc[changed["_row_id"].isin(training_ids)], audit["config"])
+                pd.testing.assert_frame_equal(initial.X, repeated.X)
+                pd.testing.assert_frame_equal(initial.meta, repeated.meta)
+                self.assertTrue(_verify_feature_isolation(item[1], initial, audit["config"])["passed"])
+                self.assertTrue(any(c.startswith("vedba__") for c in initial.X))
+                self.assertTrue(any(c.startswith("pitch__") for c in initial.X))
+
+    def test_support_checker_rejects_cross_partition_endpoint(self):
+        rows, audit = _prepare(self.path, self.config)
+        _, train, test, _ = _folds(rows, audit["config"])[0]
+        batch = extract_features(train, audit["config"])
+        batch.meta.loc[0, "support_start_row"] = int(test["_row_id"].iloc[0])
+        with self.assertRaisesRegex(DatasetValidationError, "outside its assigned"):
+            _verify_feature_isolation(train, batch, audit["config"])
 
     def test_singleton_windows_have_no_fake_high_moments(self):
         config = deepcopy(self.config)
@@ -185,6 +302,10 @@ class EngineTests(unittest.TestCase):
         config = deepcopy(self.config)
         config["features"] = None
         self.assertFalse(audit_dataset(self.path, config)["ok"])
+        for switch in ["include_magnetometer", "include_vedba"]:
+            config = deepcopy(self.config)
+            config["features"][switch] = 0
+            self.assertFalse(audit_dataset(self.path, config)["ok"])
 
     def test_cancellation_is_not_reported_as_success(self):
         with self.assertRaises(ValidationCancelled):
@@ -197,17 +318,23 @@ class EngineTests(unittest.TestCase):
         config["models"] = ["random_forest"]
         config["validation"].update(strategy="stratified_group", n_splits=3)
         config["deployment"]["fit_final"] = True
+        config["features"].update(include_magnetometer=False, include_vedba=False)
         out = self.root / "run"
         result = run_validation(self.path, config, out)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(len(result["folds"]), 3)
         self.assertEqual(len(result["metrics"]["random_forest"]["per_animal"]), 7)
-        for name in ["split_manifest.csv", "predictions_oof.csv", "tuning_trials.csv", "feature_definitions.csv", "environment.json", "pipeline_manifest.json"]:
+        for name in ["split_manifest.csv", "predictions_oof.csv", "tuning_trials.csv", "feature_definitions.csv", "environment.json", "pipeline_manifest.json", "partition_isolation.json"]:
             self.assertTrue((out / name).is_file(), name)
+        isolation = json.loads((out / "partition_isolation.json").read_text())
+        self.assertEqual(len(isolation["outer"]), 3)
+        self.assertTrue(all(f["training_features"]["filter_support_within_partition"] for f in isolation["outer"]))
+        self.assertTrue(all(i["within_outer_training"] for f in isolation["outer"] for i in f["inner"]))
+        self.assertEqual(len(isolation["deployment_inner"]), 2)
         trials = pd.read_csv(out / "tuning_trials.csv")
         self.assertEqual((trials["phase"] == "evaluation").sum(), 3)
         self.assertEqual((trials["phase"] == "deployment").sum(), 1)
-        novel = self.raw.loc[self.raw["animal_id"] == "001"].drop(columns=["Category"])
+        novel = self.raw.loc[self.raw["animal_id"] == "001"].drop(columns=["Category", "Mag_x", "Mag_y", "Mag_z", "VeDBA"])
         new_path = self.root / "unlabelled.csv"
         novel.to_csv(new_path, index=False)
         prediction = predict_csv(new_path, out / "models/random_forest_final.joblib")
