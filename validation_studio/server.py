@@ -29,7 +29,7 @@ from . import __version__
 from .author_metadata import parse_metadata, template
 from .runtime import digest, now, read_json, write_json, visible_artifact
 
-ACTIVE = {"queued", "running", "cancelling"}
+ACTIVE = {"queued", "running", "cancelling", "pausing"}
 MAX_UPLOAD = 512 * 1024 * 1024
 
 
@@ -87,7 +87,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     from .engine import audit_dataset, default_config, inspect_csv, preview_splits
 
     static = Path(__file__).parent / "static"
-    required_assets = ("index.html", "startup.js", "app.js", "styles.css")
+    required_assets = ("index.html", "startup.js", "app.js", "styles.css",
+                       "overnight.html", "overnight.js", "overnight.css")
     missing = [name for name in required_assets if not (static / name).is_file()]
     if missing:
         raise RuntimeError("The Validation Studio checkout is incomplete. Missing interface files: "
@@ -106,6 +107,51 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     token = secrets.token_urlsafe(32)
     processes: dict[str, subprocess.Popen] = {}
     job_lock = threading.Lock()
+    service_stopping = threading.Event()
+
+    def launch_worker(directory: Path):
+        value = read_json(directory / "status.json", {})
+        value.update(status="running", updated_at=now())
+        write_json(directory / "status.json", value)
+        try:
+            with (directory / "worker.log").open("ab") as log:
+                process = subprocess.Popen([sys.executable, "-m", "validation_studio.worker", str(directory)],
+                    cwd=Path(__file__).resolve().parent.parent, stdout=log, stderr=subprocess.STDOUT,
+                    env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        except OSError as exc:
+            value.update(status="failed", error=f"Could not start worker: {exc}", updated_at=now())
+            write_json(directory / "status.json", value)
+            raise
+        processes[directory.name] = process
+
+    def external_overnight_alive(directory):
+        from .overnight import run_lock
+        try:
+            with run_lock(directory):
+                return False
+        except ValueError:
+            return True
+
+    def start_queued():
+        # One persistent queue lane: queued overnight work starts even if the
+        # browser tab has closed. Existing model jobs are allowed to finish.
+        while not service_stopping.wait(1):
+            with job_lock:
+                if worker_busy():
+                    continue
+                waiting = []
+                for status_path in runs.glob("*/status.json"):
+                    value = read_json(status_path, {})
+                    if value.get("kind") == "overnight" and value.get("status") == "queued":
+                        waiting.append((value.get("created_at", ""), status_path.parent, value))
+                if not waiting:
+                    continue
+                _, directory, value = sorted(waiting, key=lambda row: row[0])[0]
+                try:
+                    launch_worker(directory)
+                except OSError as exc:
+                    value.update(status="failed", error=f"Could not start worker: {exc}", updated_at=now())
+                    write_json(directory / "status.json", value)
 
     def entity(parent: Path, identifier: str) -> Path:
         if not isinstance(identifier, str) or len(identifier) != 32 or any(c not in "0123456789abcdef" for c in identifier):
@@ -129,6 +175,17 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                         return True
                 else:
                     return True
+            else:
+                path = runs / identifier / "status.json"
+                value = read_json(path, {})
+                if value.get("status") in ACTIVE:
+                    value.update(status="failed", error=f"Worker stopped unexpectedly (exit {process.returncode}); inspect the run log.", updated_at=now())
+                    write_json(path, value)
+        for status_path in runs.glob("*/status.json"):
+            value = read_json(status_path, {})
+            if (value.get("kind") == "overnight" and value.get("status") in ACTIVE
+                    and status_path.parent.name not in processes and external_overnight_alive(status_path.parent)):
+                return True
         return False
 
     def terminate(identifier: str, status: str):
@@ -152,12 +209,23 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         # Never mistake a stale running marker for a successful or resumed run.
         for status_file in runs.glob("*/status.json"):
             value = read_json(status_file, {})
+            if value.get("kind") == "overnight" and value.get("status") == "queued":
+                continue
+            if value.get("kind") == "overnight" and value.get("status") in ACTIVE and external_overnight_alive(status_file.parent):
+                continue
             if value.get("status") in ACTIVE:
                 (status_file.parent / "cancel.requested").touch()
                 value.update(status="interrupted", updated_at=now(),
-                    error="A previous service stopped before completion. Start a new run; no automatic resumption was attempted.")
+                    error=("A previous service stopped. Resume the overnight queue to reuse its verified completed folds."
+                           if value.get("kind") == "overnight" else
+                           "A previous service stopped before completion. Start a new run; no automatic resumption was attempted."))
                 write_json(status_file, value)
+        service_stopping.clear()
+        queue_thread = threading.Thread(target=start_queued, name="overnight-queue", daemon=True)
+        queue_thread.start()
         yield
+        service_stopping.set()
+        queue_thread.join(timeout=2)
         for identifier, process in list(processes.items()):
             if process.poll() is None:
                 terminate(identifier, "interrupted")
@@ -422,6 +490,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             request = read_json(directory / "request.json", {})
             value["config"] = request.get("config")
             value["campaign"] = request.get("campaign")
+            if request.get("kind") == "overnight":
+                value["plan"] = request.get("plan")
             value["metadata_validation"] = request.get("metadata", {}).get("validation")
             log = directory / "worker.log"
             if log.exists():
@@ -430,6 +500,117 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     value["logs"] = stream.read().decode("utf-8", errors="replace")
             value["artifacts"] = [str(p.relative_to(directory / "artifacts")).replace(os.sep, "/") for p in sorted((directory / "artifacts").rglob("*")) if visible_artifact(p, directory / "artifacts")]
         return value
+
+    @app.get("/api/overnight")
+    def overnight_home():
+        from .overnight import automatic_threads, DEFAULT_HOURS
+        values = [run_state(p.parent.name, False) for p in runs.glob("*/status.json")]
+        values.sort(key=lambda v: v.get("created_at", ""), reverse=True)
+        sources = [read_json(p, {}) for p in datasets.glob("*/dataset.json")]
+        sources.sort(key=lambda d: d.get("created_at", ""), reverse=True)
+        return {"default_hours": DEFAULT_HOURS, "threads": automatic_threads(),
+                "datasets": [{k: d.get(k) for k in ("id", "filename", "demo", "created_at", "sha256")} for d in sources],
+                "runs": values, "active_run": next((v for v in values if v.get("status") in ACTIVE), None),
+                "study_available": (Path(__file__).resolve().parent.parent / "example_data" / "merge_train_data_ID.zip").is_file()}
+
+    def overnight_plan_for(source: Path):
+        from .overnight import analysis_identity, automatic_threads, build_plan
+        record = read_json(source / "dataset.json", {})
+        cached = read_json(source / "overnight_plan.json")
+        if (cached and cached.get("analysis_identity") == analysis_identity()
+                and cached.get("source", {}).get("sha256") == digest(source / "input.csv")
+                and cached.get("config", {}).get("tuning", {}).get("threads") == automatic_threads()):
+            return cached
+        plan = build_plan(source / "input.csv", record)
+        write_json(source / "overnight_plan.json", plan)
+        return plan
+
+    @app.post("/api/datasets/{identifier}/overnight-plan")
+    def prepare_overnight(identifier: str):
+        try:
+            return overnight_plan_for(entity(datasets, identifier))
+        except (ValueError, OSError, KeyError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/api/overnight/start")
+    def start_overnight(payload: dict = Body(...)):
+        from .overnight import checked_hours, initialize_run, DEFAULT_HOURS
+        source = entity(datasets, payload.get("dataset_id"))
+        try:
+            hours = checked_hours(payload.get("hours", DEFAULT_HOURS))
+            plan = overnight_plan_for(source)
+            if not plan["ok"]:
+                raise HTTPException(422, {"message": "The fixed primary design needs attention.", "plan": plan})
+            with job_lock:
+                # Repeated clicks and browser retries return the existing queue;
+                # they never create a second copy of the same scientific plan.
+                for status_path in sorted(runs.glob("*/status.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+                    prior = read_json(status_path, {})
+                    if prior.get("kind") == "overnight" and prior.get("plan_id") == plan["plan_id"]:
+                        return run_state(status_path.parent.name)
+                directory = runs / uuid.uuid4().hex
+                data = read_json(source / "dataset.json", {})
+                author = read_json(source / "author_metadata.json", {})
+                metadata = parse_metadata(author.get("animal_csv", ""), author.get("annotation_csv", ""),
+                                          study=plan["config"].get("metadata", {}))
+                value = initialize_run(directory, source / "input.csv", data, plan, hours=hours, metadata=metadata)
+                if worker_busy():
+                    value["progress"]["message"] = "Queued after the current run; it will start automatically when that worker exits."
+                    write_json(directory / "status.json", value)
+                else:
+                    launch_worker(directory)
+                return value
+        except (ValueError, OSError, KeyError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/api/runs/{identifier}/pause")
+    def pause_overnight(identifier: str):
+        with job_lock:
+            directory = entity(runs, identifier)
+            value = run_state(identifier, False)
+            if value.get("kind") != "overnight":
+                raise HTTPException(422, "This pause action is for the overnight queue. Existing manual runs retain their own controls.")
+            if value.get("status") in ACTIVE:
+                (directory / "pause.requested").touch()
+                process = processes.get(identifier)
+                live = bool(process and process.poll() is None) or external_overnight_alive(directory)
+                value.update(status="pausing" if live else "paused", updated_at=now())
+                value["progress"] = {**value.get("progress", {}), "message": "Pause requested. The current outer fold will finish and save before stopping."}
+                write_json(directory / "status.json", value)
+            return run_state(identifier)
+
+    @app.post("/api/runs/{identifier}/resume")
+    def resume_overnight(identifier: str, payload: dict = Body(default=None)):
+        from .overnight import checked_hours, verify_request, run_lock, DEFAULT_HOURS
+        with job_lock:
+            directory = entity(runs, identifier)
+            value = run_state(identifier, False)
+            request = read_json(directory / "request.json", {})
+            if request.get("kind") != "overnight":
+                raise HTTPException(422, "Only overnight queues have compatible fold checkpoints. Your previous manual run is preserved.")
+            if value.get("status") in ACTIVE or value.get("status") == "completed":
+                return run_state(identifier)
+            try:
+                verify_request(request)
+                with run_lock(directory):
+                    pass
+                request["hours"] = checked_hours((payload or {}).get("hours", DEFAULT_HOURS))
+            except (ValueError, OSError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            (directory / "pause.requested").unlink(missing_ok=True)
+            (directory / "cancel.requested").unlink(missing_ok=True)
+            value.update(status="queued", error=None, finished_at=None, updated_at=now())
+            value["progress"] = {"stage": "queued", "message": "Resuming verified folds when the current worker has finished", "completed": 0, "total": 1}
+            write_json(directory / "request.json", request)
+            write_json(directory / "status.json", value)
+            if not worker_busy():
+                try:
+                    launch_worker(directory)
+                except OSError as exc:
+                    value.update(status="failed", error=f"Could not start worker: {exc}")
+                    write_json(directory / "status.json", value)
+                    raise HTTPException(500, value["error"]) from exc
+            return run_state(identifier)
 
     @app.get("/api/runs")
     def list_runs():
@@ -633,6 +814,10 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         path = (directory / filename).resolve()
         if not path.is_relative_to(directory.resolve()) or not visible_artifact(path, directory.resolve()):
             raise HTTPException(404, "Unknown result file")
+        if path.suffix.lower() in {".csv", ".md", ".json", ".tex"}:
+            # Relative table/draft links in an offline HTML packet also work
+            # when that packet is opened through the local report viewer.
+            return FileResponse(path, filename=path.name)
         if path.suffix.lower() not in {".html", ".png", ".svg", ".pdf", ".jpg", ".jpeg", ".txt"}:
             raise HTTPException(415, "Download this artifact to inspect its data.")
         return FileResponse(path, content_disposition_type="inline")
@@ -641,3 +826,4 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         app.mount("/static", StudioStaticFiles(directory=static, identity=identity, startup_script=startup_script), name="static")
         app.mount("/", StudioStaticFiles(directory=static, html=True, identity=identity, startup_script=startup_script), name="studio")
     return app
+

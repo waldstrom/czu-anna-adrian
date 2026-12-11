@@ -127,7 +127,8 @@ def test_status_identifies_exact_build_and_instance_without_a_session_token(clie
     assert status["process_id"] == os.getpid()
     assert status["source_directory"] == str(Path(service.__file__).resolve().parent.parent)
     assert status["data_directory"] == str(client.app.state.data_dir)
-    assert set(status["assets"]) == {"index.html", "startup.js", "app.js", "styles.css"}
+    assert set(status["assets"]) == {"index.html", "startup.js", "app.js", "styles.css",
+                                     "overnight.html", "overnight.js", "overnight.css"}
     for name, asset in status["assets"].items():
         contents = (Path(service.__file__).parent / "static" / name).read_bytes()
         assert asset["sha256"] == hashlib.sha256(contents).hexdigest()
@@ -202,4 +203,5 @@ def test_incomplete_checkout_fails_before_creating_workspace(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="checkout is incomplete.*startup.js"):
         create_app(workspace)
     assert not workspace.exists()
+
 

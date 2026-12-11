@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="A fixed, resumable overnight revision workflow for the red deer manuscript.">
+  <title>Overnight revision · Deer Validation Studio</title>
+  <link rel="stylesheet" href="/static/overnight.css">
+  <script src="/static/overnight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to overnight revision</a>
+  <header class="site-header">
+    <a class="brand" href="/overnight.html"><svg viewBox="0 0 42 42" fill="none" aria-hidden="true"><path d="M21 19v14m0-11-6-5m6 5 6-5M15 17l-5-2-2-6m7 8-1-9m13 9 5-2 2-6m-7 8 1-9M10 15l-5 1m27-1 5 1M14 10l-4-4m18 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15 21c0-3 12-3 12 0l-2 9c-.6 3.1-2 5-4 5s-3.4-1.9-4-5l-2-9Z" fill="currentColor"/></svg><span>Deer Validation <small>STUDIO</small></span></a>
+    <nav aria-label="Workspace"><a href="/revision-review.html" target="_blank" rel="noopener">Manuscript decisions ↗</a><a href="/index.html#data" class="advanced-link">Advanced workspace <span aria-hidden="true">↗</span></a></nav>
+  </header>
+  <main id="main">
+    <section class="intro">
+      <div><span class="eyebrow">Recommended revision workflow</span><h1>One overnight run.<br>Evidence for the revision.</h1><p class="lead">The essential reviewer checks, in a fixed order. Keep the paper’s core approach and let the completed analyses supply the tables, figures, and draft text.</p></div>
+      <div class="intro-note"><span class="small-caps">One clear route</span><p><strong>XGBoost remains the primary model.</strong><br>Independent validation comes first. Broader comparisons follow after the core evidence is saved.</p></div>
+    </section>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <div id="error" class="error" role="alert" hidden></div>
+    <div class="workspace-grid">
+      <section class="card control-panel" aria-labelledby="run-title">
+        <div class="card-top"><span class="eyebrow">Tonight</span><span id="connection" class="pill neutral">Connecting</span></div>
+        <h2 id="run-title">Ready when you are</h2>
+        <div id="source" class="source"><span class="source-label">Study data</span><strong>Checking your existing workspace…</strong><p>No previous successful run is required.</p></div>
+        <div id="active-notice" class="active-notice" hidden></div>
+        <div id="progress-region" class="progress-region" hidden>
+          <div class="progress-caption"><strong id="progress-title">Preparing the queue</strong><span id="progress-count"></span></div>
+          <progress id="progress" max="1" value="0" aria-label="Overnight queue progress"></progress>
+          <p id="progress-message" aria-live="polite"></p>
+          <p id="elapsed" class="muted small"></p>
+        </div>
+        <button id="primary" class="button primary" data-action="start" disabled>Connecting to Studio…</button>
+        <button id="stop" class="button secondary" data-action="pause" hidden>Pause after the current fold</button>
+        <p id="action-help" class="action-help">Checking the local service. If this does not change, <a href="/diagnostics">open startup diagnostics</a>.</p>
+        <div class="run-rules"><div><span class="rule-icon" aria-hidden="true">✓</span><span>Completed folds are saved for resumption.</span></div><div><span class="rule-icon" aria-hidden="true">✓</span><span>Every result stays attached to its data and settings.</span></div><div><span class="rule-icon" aria-hidden="true">✓</span><span>The primary analysis is chosen before results arrive.</span></div></div>
+        <details class="settings"><summary>Data and machine settings</summary><div class="settings-body"><label for="hours">Time budget <span class="muted">hours</span></label><input id="hours" name="hours" type="number" min="0.25" max="168" step="0.25" value="12" inputmode="decimal"><p class="small muted">The queue pauses at a fold boundary. A fold already in progress may finish after this budget. Resume continues from verified completed work.</p><p id="threads" class="small"></p><div class="settings-actions"><button class="button secondary small-button" id="choose-file" data-action="upload">Use a different CSV or ZIP</button><button class="button text-button small-button" id="new-run" data-action="new-run" hidden>Prepare a new run</button></div><p class="small muted">All scientific choices come from the revision preset. Existing custom analyses remain available in the advanced workspace.</p></div></details>
+      </section>
+      <div class="evidence-column">
+        <section class="card queue-panel" aria-labelledby="queue-title"><div class="card-top"><span class="eyebrow">Priority order</span><span id="queue-count" class="pill neutral">Fixed revision plan</span></div><h2 id="queue-title">The biggest reviewer wins first</h2><p class="section-intro">The original feature family and a 1-second output epoch anchor the comparison. Lower-priority checks never determine which primary result is reported.</p><ol id="stages" class="stage-list"><li class="loading">Loading the fixed analysis plan…</li></ol><div id="plan-warning" class="plan-warning" hidden></div></section>
+        <section class="card outputs-panel" aria-labelledby="outputs-title"><div class="card-top"><span class="eyebrow">Tomorrow</span><span id="outputs-status" class="pill neutral">Prepared incrementally</span></div><h2 id="outputs-title">A revision package you can use</h2><div id="outputs" class="outputs"><p class="muted">Completed stages will appear here while the remaining queue continues.</p><div class="output-preview"><div><strong>Results and figures</strong><span>Exact tables, per-animal results, confusion matrices, and matched comparisons.</span></div><div><strong>Manuscript and responses</strong><span>Methods from the frozen plan, results from completed stages, and reviewer-to-evidence links.</span></div><div><strong>What still needs your input</strong><span>Author facts and unresolved checks stay visible alongside the evidence.</span></div></div></div></section>
+      </div>
+    </div>
+    <details class="card disclosure" id="assumptions"><summary>What the preset assumes and what it can establish</summary><div id="assumption-content"><p>The data audit and fixed plan will identify timing reconstruction, retained repeated records, class exclusions, and the limits of each comparison.</p></div></details>
+    <details class="card disclosure" id="history"><summary>Previous runs <span id="history-count"></span></summary><div id="history-content"><p class="muted">Loading saved runs…</p></div></details>
+    <footer><span id="version">Deer Validation Studio · local workspace</span><a href="/diagnostics" target="_blank" rel="noopener">Startup diagnostics ↗</a></footer>
+  </main>
+  <input id="dataset-file" type="file" accept=".csv,.zip,text/csv,application/zip" hidden>
+  <noscript><div class="noscript">Enable JavaScript to start or monitor the overnight workflow. Your existing analyses remain stored locally. <a href="/diagnostics">Open startup diagnostics</a>.</div></noscript>
+</body>
+</html>

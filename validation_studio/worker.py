@@ -166,6 +166,12 @@ def publish_campaign(result, out, request, metadata, progress, cancelled):
 
 
 def execute(run_dir: Path, *, report_only=False) -> int:
+    request_kind = read_json(run_dir / "request.json", {}).get("kind")
+    if request_kind == "overnight":
+        if report_only:
+            raise ValueError("Use the overnight resume action to regenerate incomplete stage reports without refitting.")
+        from .overnight import execute as execute_overnight
+        return execute_overnight(run_dir)
     from .engine import run_validation
     request = read_json(run_dir / "request.json")
     if not request:
@@ -273,3 +279,4 @@ if __name__ == "__main__":
     parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args()
     raise SystemExit(execute(args.run_dir.resolve(), report_only=args.report_only))
+

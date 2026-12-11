@@ -159,7 +159,9 @@ def test_real_worker_export_and_cancel(client):
     assert "SYNTHETIC DEMONSTRATION" in inline.text
     assert "attachment" not in inline.headers.get("content-disposition", "")
     assert browser.get(f"/api/runs/{run['id']}/view/%2e%2e%2frequest.json").status_code == 404
-    assert browser.get(f"/api/runs/{run['id']}/view/metrics_summary.json").status_code == 415
+    linked_table = browser.get(f"/api/runs/{run['id']}/view/metrics_summary.json")
+    assert linked_table.status_code == 200
+    assert "attachment" in linked_table.headers.get("content-disposition", "")
     report = browser.get(f"/api/runs/{run['id']}/download")
     assert report.status_code == 200
     with zipfile.ZipFile(io.BytesIO(report.content)) as archive:
@@ -235,3 +237,4 @@ def test_interrupted_run_is_not_resumed_or_completed(tmp_path):
         assert state["status"] == "interrupted"
         assert state["result"] is None
         assert (tmp_path / "runs" / run_id / "cancel.requested").exists()
+
