@@ -68,6 +68,7 @@ def test_browser_opens_once_only_after_own_server_is_ready(tmp_path, monkeypatch
     parsed = urlsplit(calls[0])
     assert parsed.hostname == "127.0.0.1"
     assert parsed.port > 0
+    assert parsed.path == "/overnight.html"
     assert parse_qs(parsed.query) == {"studio_instance": ["test-instance"]}
     output = capsys.readouterr().out
     assert "Build: test-build" in output
@@ -160,4 +161,5 @@ def test_real_server_opens_empty_workspace_without_any_model_run(tmp_path, monke
     assert failures == []
     assert results == [0]
     assert browser_calls == []
+
 

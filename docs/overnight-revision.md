@@ -1,0 +1,203 @@
+# One-click overnight manuscript revision
+
+The overnight page runs a fixed, prioritized revision plan. It preserves the
+paper's XGBoost approach and generates the evidence needed to answer the main
+reviewer concerns. You choose the input and an available running time. The
+statistical design is fixed before test scores are available.
+
+Open **`/overnight.html`** in the running Validation Studio. Start the recommended
+plan, leave the workstation running, and return to the same page to inspect its
+status or resume unfinished work. The advanced experimental pages remain
+available for separate research; their settings do not silently change this plan.
+
+## Start on a workstation
+
+Use the normal repository launcher to create/activate the environment and start
+Validation Studio. On the overnight page, use the complete study CSV or the
+supported study ZIP. For the known ID dataset, the combined CSV is
+`merge_train_data_ID/XGB_all_logger.csv`; do not combine it with its component
+logger files, which would duplicate the data. See
+[the source-data audit](training-data-ID.md) for the established identity and
+timestamp decisions.
+
+For a headless run from the repository root in the configured environment:
+
+```bash
+python -m validation_studio.overnight --data study.csv --output overnight --hours 12
+```
+
+Resume the same saved campaign:
+
+```bash
+python -m validation_studio.overnight --resume overnight --hours 12
+```
+
+The hours setting is a soft budget: finish the current outer fold, including all
+requested models, save its checkpoint, then pause before the next fold. It is not
+a promise of completion by a particular clock time; a long fold can extend beyond
+the budget. A paused stage resumes its verified fold checkpoints. Completed-stage
+reports are written immediately, and partial folds are not reported as main
+evidence. Leave the machine powered on and prevent operating-system sleep. A
+resumed run uses its frozen data and settings; it does not silently adopt later
+UI choices.
+
+## The fixed priorities
+
+| Order | Stage | What it supplies |
+| --- | --- | --- |
+| 1 | **Primary 1-second XGBoost and Random Forest** | Leave-one-animal-out evaluation, identical held-out observations, nested grouped tuning, complete per-class and per-animal results, and the matched classifier comparison. |
+| 2 | **No magnetometer** | The reviewer's requested sensor contribution test, retaining acceleration and its derived VeDBA. |
+| 3 | **No VeDBA** | The contribution of the derived activity measure, retaining the recorded sensor axes. |
+| 4 | **15-second temporal blocks** | A prespecified test on held-out time chunks within represented individuals. |
+| 5 | **60-second temporal blocks** | A longer-block sensitivity to the temporal sampling choice. |
+| 6 onward | **2-second and 3-second epochs; acceleration axes only; 0.1-second epochs** | Lower-priority supplementary results, run after the core evidence. The expensive 0.1-second task is last. |
+
+The primary stage compares both classifiers. Sensitivities use XGBoost. Each
+configured model uses **20 hyperparameter trials and three grouped inner folds**.
+The primary model is fixed; the queue never picks a new headline scenario because
+its outer test accuracy is highest.
+
+The first task gives the largest revision benefit: an independent animal test and
+a fair RF comparison. Later tasks add evidence without delaying the saving of
+completed earlier work. A lower independent accuracy is still a valid result and
+must be reported. There is no acceptance threshold or automatic favorable-result
+filter.
+
+## Data choices already made
+
+The study's author-defined `DT` suffix identifies the biological individual.
+Numeric prefixes identify reused logger hardware. The workflow exports the actual
+crosswalk, keeps source identifiers for audit, and excludes animal, logger and
+annotation identifiers from predictors.
+
+The authorized timestamp approximation is unchanged: distribute each displayed
+second's rows uniformly within that second using the bucket's actual row count,
+in original within-bucket order. Retain repeated/overlapping records and labels;
+record their source lines. Whole source seconds remain in one partition. These
+are **assumed fractional timestamps, not recovered measurements**. New smoothing,
+static-acceleration estimation, feature construction and learned transforms
+respect the assigned partitions and recording gaps.
+
+VeDBA is derived again from the selected acceleration signals during new
+partition-local processing. A supplied historical VeDBA column is not reused.
+The main epoch duration is one second. Mixed-label window exclusions and
+insufficient or unsupported observations remain visible in the audit.
+
+The revision plan excludes `Other` from model fitting and evaluation, preserving
+the seven-core-behavior scope. The known export contains no `Other` rows, but that
+does not establish when the historical filtering happened. The author team still
+needs to make the manuscript's description consistent.
+
+## What to open in the morning
+
+Start with **`overnight/artifacts/revision/index.html`** (or **Open the revision brief** in the browser). It is an offline report with stage
+status, the primary summary and links to existing publication figures and tables.
+
+| File under `revision/` | Use |
+| --- | --- |
+| `README_FIRST.md` | Completion criteria, interpretation and morning review sequence. |
+| `manuscript_changes.md` | Focused Methods and Results draft, limitations and the author checklist. It does not modify either supplied Word manuscript. |
+| `reviewer_evidence.csv` | Reviewer comment IDs mapped to completed evidence or outstanding facts. |
+| `primary_metrics.csv` | Pooled out-of-fold metrics and equal-animal averages, kept distinct. |
+| `primary_per_animal.csv` | Metrics and test-window support for each biological individual. |
+| `primary_per_class.csv` | Precision, recall, F1, AUC where defined, and support for each behavior. |
+| `paired_classifier_differences.csv` | Recorded matched XGBoost/RF differences and available conditional uncertainty. |
+| `paired_sensor_differences.csv` | Strictly matched sensor comparisons, in the direction candidate XGBoost minus primary XGBoost; unavailable pairs retain their reason and no effect estimate. |
+| `sensitivity_metrics.csv` | Prespecified alternative settings; never a ranking or automatic winner table. |
+| `source_counts.csv` | Actual imported counts and duration basis from the audit, when available. |
+| `input_animal_behavior_coverage.csv` | Imported sample, duration and annotation-bout support by animal and behavior. |
+| `stage_status.csv` | Completed, running, paused, failed and pending work with diagnostic explanations. |
+
+Numerical Results text and evaluation tables use only completed stages with all
+recorded folds, requested model summaries and passed new-processing isolation
+checks. Partial metrics are withheld. The status file preserves failed or
+interrupted work. Empty cells mean **undefined, unavailable or pending**, never
+zero. Synthetic demonstrations are prominently labeled and are not study evidence.
+
+Each detailed stage report supplies the richer publication bundle, predictions,
+split manifests, timings, provenance and audit artifacts already supported by
+Validation Studio. The revision packet links these existing files rather than
+recomputing models or inventing missing figures.
+
+## Interpretation rules for a defensible revision
+
+**Independent animals and temporal blocks answer different questions.** Animal
+holdouts estimate transfer to observed but unseen individuals. Blocked tests use
+new time chunks within represented animals. Neither 15 nor 60 seconds guarantees
+whole-bout independence when behaviors last longer. Keep those claims separate.
+
+**Pooled and equal-animal results have different weights.** Pooled scores count
+each held-out window equally, so animals with more data contribute more. The
+equal-animal summary averages estimable animal metrics. Macro F1 uses classes
+present in the relevant test set; AUC requires positive and negative examples.
+Report denominators and rare-class support. An absent class stays absent.
+
+**Sensitivities are not automatically paired.** Removing features, changing
+epochs or changing temporal splits can change eligible test support. The packet
+does not subtract cross-stage scores and label the result a paired effect. The
+engine's matched primary classifier comparison is exported as paired evidence.
+For no-magnetometer, no-VeDBA and acceleration-axes-only tasks, a separate table
+also reports paired sensor differences when the runner has strictly verified
+identical held-out window identifiers and labels. The direction is candidate
+XGBoost minus primary XGBoost. An unavailable match keeps its reason and no effect
+estimate. Temporal and epoch-duration scenarios are never paired by this packet;
+the ordinary sensitivity table remains descriptive.
+
+**Intervals are conditional.** Where available, the existing animal-cluster
+bootstrap resamples fixed out-of-fold predictions. It does not refit the models
+or account for all training-sample uncertainty. Seven animals and shared training
+observations limit inference. The report does not reinstate the old naive
+repeated-split t-test or a McNemar claim of temporal stability.
+
+**One-second epochs do not establish 1-Hz acquisition.** Current source timing and
+upstream processing are not sufficiently verified to turn the overnight plan
+into a raw acquisition-rate experiment. Keep the interpretation at the feature
+epoch/output level. A later 1-Hz acquisition test requires verified raw signals,
+decimation before all preprocessing, and recomputation of derived quantities.
+Remove unverified logger battery-life claims for this revision instead of
+relabeling a one-second output experiment.
+
+**Short epochs require explicit feature definitions.** Under genuine 10-Hz
+sampling, a 0.1-second epoch has only one sample; mean, median, minimum and maximum
+coincide, and higher moments are undefined or uninformative. Under the adopted
+reconstructed clock, inspect the actual window sample counts. Do not describe all
+49 statistics as equally informative at every duration.
+
+## Minimal manuscript changes and remaining author work
+
+The intended edits are localized: replace the validation paragraph, update the
+headline and per-class results, repair the RF comparison, add sensor/temporal
+sensitivities to the supplement, and narrow unsupported generality and sampling
+claims. The classifier family, target behaviors and central application remain.
+The runner does not alter historical Word manuscripts or force new results to
+match their reported accuracy.
+
+Some facts cannot be recovered by running the model. Complete the checklist in
+the packet before submission: the historical 185 camera-hours to 30.4 labeled
+hours, selection/day-night annotation, observer agreement, synchronization,
+upstream smoothing, the `Other` exclusion stage, references and reviewer access.
+Computed sensor duration has a different denominator from camera time. No
+historical manuscript total is inserted as a newly measured value.
+
+The reviewer also requests a versioned archive of code, input/labels and trained
+model with a DOI. The workflow supplies reproducibility outputs; author review,
+release visibility and DOI publication are separate final actions. It does not
+publish data or claim a DOI exists.
+
+### Reviewer sources used to fix this plan
+
+The supplied `Pliska_LT_review(1).txt` and embedded comments in
+`Manuscript with reviewer comments(1).docx` establish the priorities:
+
+- C20/C28/C30: smoothing isolation, independent partitions and inner-only tuning.
+- C41 and C52/C54/C65: magnetometer ablation, matched RF tuning and dependence.
+- C43/C44/C58/C60: single-sample epochs and genuine raw-rate testing.
+- C17/C18/C19: observation provenance, annotation and `Other`.
+- C34/C38/C39/C40/C45/C46/C50/C51/C63: complete metrics, feature interpretation,
+  rare-class support and measured computation costs.
+- C1/C2/C16/C59/C67/C68: sample/identity scope, references and reproducibility.
+
+The proofread and revision manuscript files and `additional_file_1_XGB(1).docx`
+provide historical context, not performance targets. Pitch/roll, redesigned
+heading-invariant features and additional classifier families are outside this
+focused overnight plan.

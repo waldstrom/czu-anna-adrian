@@ -1,6 +1,6 @@
 # Red Deer Behavior Classification with XGBoost
 
-This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. Its eight steps cover data mapping, animal-aware validation, matched XGBoost/Random Forest tuning, prespecified sensitivity analyses, publication figures/tables, and a final **Manuscript** workspace with run-specific paragraph suggestions and saved editorial decisions.
+This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. The launcher now opens **Overnight revision**, a fixed priority queue with one main **Start / resume** action, saved fold checkpoints, publication reports, and a focused manuscript-revision package. The eight-step advanced workspace remains available for custom analyses and editorial decisions.
 
 **The identified training archive is available with an explicitly disclosed timing reconstruction.** For the seven DT individuals, the authorized `uniform_within_second` policy places each second's records at evenly spaced offsets using that second's actual row count. Repeated observations and conflicting labels remain in the data and are flagged by original CSV line number. This is an approximate reconstructed timeline, not evidence of measured subsecond timing or a verified uniform 10-Hz acquisition stream. Historical random-split scores remain historical until the revised analysis is completed and reviewed.
 
@@ -22,7 +22,31 @@ python -m validation_studio --open
 
 The application runs on localhost. Sensor data, run outputs and model files remain on the computer where it is running. Generated inputs and outputs belong under `.validation_studio/`, which is excluded from Git.
 
-No previous dataset, model, or run is required. The Data screen opens before optional run history is loaded. If the page stays at **Opening your validation workspace**, follow the [startup recovery instructions](docs/validation-studio.md#if-the-opening-screen-does-not-finish-loading). Version 0.4.2 identifies the exact running checkout, waits for its own server before opening the browser, and provides startup diagnostics that work without JavaScript.
+No previous successful run is required. Version 0.5.0 opens `/overnight.html`, selects the latest real imported dataset, or imports the repository's combined training CSV when you click **Start overnight revision**. It verifies the running instance and offers startup diagnostics that work without JavaScript. For advanced manual setup, open `/index.html`. If an older opening screen remains visible, follow the [startup recovery instructions](docs/validation-studio.md#if-the-opening-screen-does-not-finish-loading).
+
+## Recommended overnight revision
+
+1. Update **`codex/reviewer-validation-studio-20261210`**, then start the normal launcher. Let an existing run finish before closing its launcher to load the updated code.
+2. Click **Start overnight revision**. The plan fixes the source interpretation, 1-second output, seven animal holdouts, three inner group folds, 20 tuning trials, XGBoost and matched Random Forest. No feature or split menu needs configuring.
+3. Leave the launcher and workstation running. The default soft budget is 12 hours; the current outer fold finishes before a pause. The page can close. Existing active jobs can finish before the overnight queue starts.
+4. Open **the revision brief** in the morning. Completed stages already have exact tables, figures and evidence-bound draft text, even if later stages are paused or failed. **Resume** reuses verified completed folds and retries unfinished work.
+
+The first five stages are the primary paired model evaluation, no magnetometer, no VeDBA, 15-second blocks and 60-second blocks. Secondary 2-second/3-second epochs, axes-only inputs and the expensive 0.1-second epoch follow only while time remains. Class policy is fixed to exclude `Other`, preserving the paper's seven-core-behavior scope. Results never select a different primary model or a more favorable split.
+
+The plan is bounded at 2,318 core model fits and 4,026 fits if every secondary stage runs. These are workload counts, not a completion-time promise. CPU threads are selected automatically (up to 16); fits and stages run sequentially. Failed stages remain visible and do not erase earlier evidence. Checkpoints verify source data, resolved settings, numerical code/software and artifact checksums before reuse. Old partial manual runs did not contain complete fold checkpoints and cannot be resumed by this new mechanism; their original files remain available.
+
+The deadline-focused queue makes **no 1-Hz acquisition or battery-life claim**. A 1-second output epoch is different from low-rate sensor acquisition, especially with the study's reconstructed timestamps. The generated author checklist keeps this distinction and annotation/provenance facts explicit.
+
+[Full overnight instructions and output catalog](docs/overnight-revision.md)
+
+For a terminal-only run in the configured environment:
+
+```bash
+python -m validation_studio.overnight --data study.csv --output overnight --hours 12
+python -m validation_studio.overnight --resume overnight --hours 12
+```
+
+The packet is saved at `overnight/artifacts/revision/index.html`. Use a new output directory for a new input or analysis version.
 
 ![Validation Studio with the identified study data and disclosed timing policy](docs/images/studio-study-timing-audit.png)
 
@@ -38,7 +62,7 @@ The interface maps your actual column names. It accepts a combined timestamp or 
 
 The existing columns `Acc_x sm`, `Acc_y sm`, `Acc_z sm` and `VeDBA` may already contain derived or smoothed values. Identify these as **preprocessed input** unless their raw provenance is established. Lower-rate acquisition claims require original sensor samples; subsampling a previously derived signal is not an equivalent experiment.
 
-## Recommended first study run
+## Advanced manual study workflow
 
 1. Import the study ZIP/CSV and inspect the DT/logger crosswalk, original-axis mapping and source audit. The supplied profile applies the authorized evenly distributed timing policy and retains repeated/conflicting records. Keep the reconstructed-time and annotation limitations with every report. Measured fractional times can replace this assumption in a later sensitivity analysis.
 2. Check recording continuity, sensor provenance and the treatment of `Other`. The default retains `Other`; exclusions must be explicit and reported.
@@ -147,3 +171,4 @@ These notes retain the dates and versions previously recorded in this repository
 | v0.3.0 | August 14, 2025 | Chunked inference and class exclusion option |
 | v0.2.0 | August 6, 2025 | Ethogram sorting and duration aggregation |
 | v0.1.0 | July 16, 2025 | Parallel feature extraction and configurable feature windows |
+

@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1", "localhost", "::1"])
     parser.add_argument("--port", default=8765, type=int)
     parser.add_argument("--data-dir", type=Path, default=Path(".validation_studio"))
-    parser.add_argument("--open", action="store_true", help="Open the interface in your browser")
+    parser.add_argument("--open", action="store_true", help="Open the recommended overnight revision interface in your browser")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         build_id = getattr(app.state, "build_id", "unavailable — update the complete Studio folder")
         instance_id = getattr(app.state, "instance_id", "unavailable")
         base_url = _base_url(listener)
-        url = base_url + "?" + urlencode({"studio_instance": instance_id})
+        url = base_url + "/overnight.html?" + urlencode({"studio_instance": instance_id})
         print(f"\nRed Deer Validation Studio {__version__}\n"
               f"Build: {build_id}\nInstance: {instance_id}\nProcess ID: {os.getpid()}\n"
               f"Code folder: {Path(__file__).resolve().parent.parent}\nData and runs: {data_dir}\n"
@@ -126,3 +126,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
