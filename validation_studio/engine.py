@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import codecs
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -18,6 +19,7 @@ from pathlib import Path
 import platform
 import re
 import sys
+import tempfile
 import time
 from typing import Callable
 import warnings
@@ -116,6 +118,153 @@ def _sha(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _atomic_checkpoint_json(path, value):
+    """Publish a checkpoint document only after its bytes are durable."""
+    path = Path(path)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".pending-",
+                                     dir=path.parent, delete=False) as stream:
+        pending = Path(stream.name)
+        json.dump(_jsonable(value), stream, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(pending, path)
+
+
+@contextmanager
+def _validation_output_lock(out):
+    """An OS-held lock survives no process, so power loss needs no stale-PID rule."""
+    folder = Path(out)
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".validation.lock").open("a+b") as stream:
+        if stream.tell() == 0:
+            stream.write(b"0")
+            stream.flush()
+        stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("Another validation process is using this output directory. Wait for it to finish before resuming.") from exc
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def _checkpoint_source_fingerprint():
+    """Numerical implementation and package versions required for safe reuse."""
+    root = Path(__file__).resolve().parent
+    modules = ["engine.py", "features.py", "metrics.py", "study_data.py", "__init__.py"]
+    packages = {}
+    for name in ["numpy", "pandas", "scipy", "scikit-learn", "xgboost", "xgboost-cpu", "optuna", "joblib"]:
+        try:
+            packages[name] = import_metadata.version(name)
+        except import_metadata.PackageNotFoundError:
+            packages[name] = None
+    return {"files": {name: _sha(root / name) for name in modules}, "packages": packages,
+            "python": platform.python_version()}
+
+
+def _prepare_checkpoints(out, config, input_sha256, resume):
+    folder = Path(out) / ".checkpoints"
+    identity = {"schema_version": 1, "input_sha256": input_sha256,
+                "config": _jsonable(config), "software": _checkpoint_source_fingerprint()}
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    identity["fingerprint"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    manifest = folder / "run.json"
+    if manifest.is_file():
+        if not resume:
+            raise ValueError("Output directory already contains checkpoints. Use resume=True or a fresh directory.")
+        try:
+            previous = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError("The checkpoint run manifest is unreadable; previous evidence was left unchanged.") from exc
+        if previous != identity:
+            raise ValueError("Checkpoint identity mismatch: dataset, configuration, analysis source or package versions changed. Use a fresh output directory; previous evidence was left unchanged.")
+    else:
+        if resume and ((Path(out) / "report.json").exists() or (Path(out) / "split_manifest.csv").exists()
+                       or any(folder.glob("fold_*"))):
+            raise ValueError("This run has no verifiable checkpoint manifest. Preserve it and use a fresh directory; legacy partial results cannot be resumed safely.")
+        folder.mkdir(parents=True, exist_ok=True)
+        _atomic_checkpoint_json(manifest, identity)
+    return identity
+
+
+def _load_fold_checkpoint(out, identity, fold, models, expected_summary):
+    """Read only checksummed JSON/CSV; model pickles are never loaded on resume."""
+    out = Path(out)
+    folder = out / ".checkpoints" / f"fold_{fold:02d}"
+    if not folder.exists():
+        return None
+    try:
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        if manifest["fingerprint"] != identity["fingerprint"] or manifest["fold"] != fold or manifest["models"] != models:
+            raise ValueError("Fold identity does not match the frozen run.")
+        expected_files = {(folder / "state.json").relative_to(out).as_posix()}
+        expected_files.update((folder / f"{name}_predictions.csv").relative_to(out).as_posix() for name in models)
+        expected_files.update(f"models/{name}_fold_{fold:02d}.joblib" for name in models)
+        if set(manifest["files"]) != expected_files:
+            raise ValueError("Fold artifact inventory is incomplete or unexpected.")
+        for relative, checksum in manifest["files"].items():
+            asset = (out / relative).resolve()
+            if not asset.is_relative_to(out.resolve()) or not asset.is_file() or _sha(asset) != checksum:
+                raise ValueError("Missing or changed checkpoint artifact: " + relative)
+        state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
+        for field in ["fold", "train_row_hash", "test_row_hash", "train_rows", "test_rows"]:
+            if state["summary"][field] != expected_summary[field]:
+                raise ValueError("Saved fold split differs from the current deterministic split.")
+        if {row["model"] for row in state["fold_metrics"]} != set(models) or len(state["fold_metrics"]) != len(models):
+            raise ValueError("Saved fold does not contain exactly the requested completed models.")
+        predictions = {}
+        for name in models:
+            table = pd.read_csv(folder / f"{name}_predictions.csv", keep_default_na=False,
+                dtype={"animal_id": str, "session_id": str, "label": str, "prediction": str}, float_precision="round_trip")
+            if table.empty or not table["model"].eq(name).all() or not table["fold"].eq(fold).all():
+                raise ValueError("Invalid model/fold prediction checkpoint.")
+            predictions[name] = table
+        state["predictions"] = predictions
+        return state
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"Fold {fold} checkpoint verification failed: {exc}. Previous files were retained; do not mix this evidence into a new run.") from exc
+
+
+def _save_fold_checkpoint(out, identity, fold, models, state, predictions, check):
+    """A whole fold becomes reusable in one atomic directory rename."""
+    out = Path(out)
+    parent = out / ".checkpoints"
+    destination = parent / f"fold_{fold:02d}"
+    if destination.exists():
+        raise ValueError("Refusing to overwrite a completed fold checkpoint.")
+    check()
+    pending = Path(tempfile.mkdtemp(prefix=f".pending-fold-{fold:02d}-", dir=parent))
+    for name, table in predictions.items():
+        asset = pending / f"{name}_predictions.csv"
+        with asset.open("w", encoding="utf-8", newline="") as stream:
+            table.to_csv(stream, index=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+    _atomic_checkpoint_json(pending / "state.json", state)
+    files = {f".checkpoints/fold_{fold:02d}/{path.name}": _sha(path)
+             for path in pending.iterdir() if path.is_file() and not path.name.startswith(".")}
+    files.update({f"models/{name}_fold_{fold:02d}.joblib": _sha(out / "models" / f"{name}_fold_{fold:02d}.joblib")
+                  for name in models})
+    _atomic_checkpoint_json(pending / "manifest.json", {"schema_version": 1,
+        "fingerprint": identity["fingerprint"], "fold": fold, "models": models, "files": files})
+    check()
+    os.replace(pending, destination)
 
 
 def _csv_info(path):
@@ -765,8 +914,11 @@ def _fit(batch, model_name, params, config, seed):
             from xgboost import XGBClassifier
         except ImportError as exc:
             raise RuntimeError("XGBoost is not installed. Install the Validation Studio requirements before starting this model.") from exc
+        objective = ({"objective": "binary:logistic", "eval_metric": "logloss"}
+                     if len(encoder.classes_) == 2 else
+                     {"objective": "multi:softprob", "num_class": len(encoder.classes_), "eval_metric": "mlogloss"})
         model = XGBClassifier(**params, random_state=seed, n_jobs=int(config["tuning"]["threads"]),
-            tree_method="hist", objective="multi:softprob", num_class=len(encoder.classes_), eval_metric="mlogloss")
+            tree_method="hist", **objective)
     model.fit(X, y)
     return {"model": model, "imputer": imputer, "feature_names": names, "label_encoder": encoder,
             "dropped_all_missing_features": [c for c in batch.X if c not in names]}
@@ -815,7 +967,20 @@ def _importance(bundle, batch, all_classes, config, fold, name, check):
     return output
 
 
-def run_validation(path, config, output_dir, progress: Callable | None = None, cancelled: Callable | None = None) -> dict:
+def run_validation(path, config, output_dir, progress: Callable | None = None,
+                   cancelled: Callable | None = None, resume: bool = False) -> dict:
+    """Run or explicitly resume a frozen evaluation, with one writer per folder.
+
+    Completed outer folds are checkpointed atomically. Resume requires identical
+    source data, resolved configuration, numerical source and package versions.
+    An interrupted fold is fitted again in full; completed folds are reused only
+    after every prediction, state and model artifact passes its checksum.
+    """
+    with _validation_output_lock(output_dir):
+        return _run_validation(path, config, output_dir, progress, cancelled, resume)
+
+
+def _run_validation(path, config, output_dir, progress=None, cancelled=None, resume=False):
     """Execute honest nested evaluation and return paths relative to output_dir.
 
     No dataset is downloaded or published. Fixed temporal settings in config are
@@ -825,7 +990,8 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     started = time.perf_counter()
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    if (out / "report.json").exists() or (out / "split_manifest.csv").exists():
+    if not resume and ((out / "report.json").exists() or (out / "split_manifest.csv").exists()
+                       or (out / ".checkpoints" / "run.json").exists()):
         raise ValueError("Output directory already contains a run. Use a fresh directory to preserve its provenance.")
     def check():
         if cancelled and cancelled():
@@ -837,6 +1003,10 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     emit("audit", "Checking identifiers, timestamps, sensors and recording coverage")
     frame, audit = _prepare(path, config)
     config = audit["config"]
+    if not audit["ok"] and resume:
+        raise DatasetValidationError("Dataset/configuration audit failed before resuming; previous evidence was left unchanged: " + "; ".join(e["message"] for e in audit["errors"]), audit)
+    checkpoint_identity = (_prepare_checkpoints(out, config, audit["file_info"]["sha256"], resume)
+                           if audit["ok"] else None)
     _write_json(out / "config.json", config)
     _write_json(out / "audit.json", audit)
     if not audit["ok"]:
@@ -895,7 +1065,12 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
             environment["packages"][package] = import_metadata.version(package)
         except import_metadata.PackageNotFoundError:
             environment["packages"][package] = None
-    _write_json(out / "environment.json", environment)
+    if resume and (out / "environment.json").is_file():
+        prior_environment = json.loads((out / "environment.json").read_text(encoding="utf-8"))
+        prior_environment.setdefault("resume_sessions", []).append(environment)
+        _atomic_checkpoint_json(out / "environment.json", prior_environment)
+    else:
+        _atomic_checkpoint_json(out / "environment.json", environment)
     trial_rows, timing_rows, importance_rows, fold_metrics, feature_diagnostics = [], [], [], [], []
     isolation_evidence = {"schema_version": 1, "strategy": config["validation"]["strategy"],
         "validation": config["validation"], "effective_sensor_flags": effective_sensor_flags(config),
@@ -906,6 +1081,7 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
     total_trials = (len(outer) + int(config["deployment"]["fit_final"])) * len(config["models"]) * int(config["tuning"]["trials"])
     completed_trials = 0
     manifest_first = True
+    reused_folds, computed_folds = [], []
     for fold, train_rows, test_rows, embargo in outer:
         check()
         emit("features", f"Fold {fold}/{len(outer)}: constructing partition-local outer and inner features", fold-1, len(outer))
@@ -922,6 +1098,29 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
             manifest.loc[manifest["row_id"].isin(part["_row_id"]), "partition"] = label
         manifest.to_csv(out / "split_manifest.csv", index=False, mode="w" if manifest_first else "a", header=manifest_first)
         manifest_first = False
+        expected_summary = next(value for value in split_summaries if value["fold"] == fold)
+        cached = (_load_fold_checkpoint(out, checkpoint_identity, fold, config["models"], expected_summary)
+                  if resume else None)
+        if cached is not None:
+            expected_summary.update(cached["summary"])
+            for name in config["models"]:
+                predictions[name].append(cached["predictions"][name])
+            trial_rows.extend(cached["trial_rows"])
+            timing_rows.extend(cached["timing_rows"])
+            importance_rows.extend(cached["importance_rows"])
+            fold_metrics.extend(cached["fold_metrics"])
+            feature_diagnostics.append(cached["feature_diagnostics"])
+            isolation_evidence["outer"].append(cached["partition_isolation"])
+            completed_trials += len(cached["trial_rows"])
+            reused_folds.append(fold)
+            pd.DataFrame(trial_rows).to_csv(out / "tuning_trials.csv", index=False)
+            pd.DataFrame(timing_rows).to_csv(out / "timings.csv", index=False)
+            _write_json(out / "metrics_folds.json", fold_metrics)
+            _write_json(out / "split_summary.json", split_summaries)
+            _write_json(out / "feature_diagnostics.json", feature_diagnostics)
+            _write_json(out / "partition_isolation.json", isolation_evidence)
+            emit("fold_reused", f"Reused verified fold {fold}/{len(outer)}; no model was refitted", fold, len(outer), fold=fold)
+            continue
         pre_start = time.perf_counter()
         train, test = extract_features(train_rows, config, check), extract_features(test_rows, config, check)
         if train.X.empty or test.X.empty:
@@ -1016,6 +1215,15 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
         _write_json(out / "metrics_folds.json", fold_metrics)
         _write_json(out / "split_summary.json", split_summaries)
         _write_json(out / "feature_diagnostics.json", feature_diagnostics)
+        _save_fold_checkpoint(out, checkpoint_identity, fold, config["models"], {
+            "summary": summary, "fold_metrics": [row for row in fold_metrics if row["fold"] == fold],
+            "trial_rows": [row for row in trial_rows if row["outer_fold"] == fold],
+            "timing_rows": [row for row in timing_rows if row["fold"] == fold],
+            "importance_rows": [row for row in importance_rows if row["fold"] == fold],
+            "feature_diagnostics": feature_diagnostics[-1], "partition_isolation": isolation_evidence["outer"][-1],
+        }, {name: predictions[name][-1] for name in config["models"]}, check)
+        computed_folds.append(fold)
+        emit("fold_checkpoint", f"Saved complete fold {fold}/{len(outer)} for safe recovery", fold, len(outer), fold=fold)
     emit("summary", "Combining held-out predictions and estimating conditional animal-cluster intervals")
     all_predictions, model_reports, per_class_rows, per_animal_rows = {}, {}, [], []
     for name, pieces in predictions.items():
@@ -1153,14 +1361,22 @@ def run_validation(path, config, output_dir, progress: Callable | None = None, c
         "timestamp_reconstruction_file": "timestamp_reconstruction_audit.json" if config.get("timestamp_policy") == "uniform_within_second" else None,
         "deployment_fits": deployment_fits,
         "scope": "One fixed temporal configuration, nested grouped model tuning and pooled outer predictions.", "limitations": limitations})
+    resume_record = {"requested": bool(resume), "reused_folds": reused_folds, "computed_folds": computed_folds,
+        "checkpoint_scope": "Complete outer folds, including every requested model. Partial folds and optional all-data deployment fits are fitted again.",
+        "identity_fingerprint": checkpoint_identity["fingerprint"],
+        "verified": "Dataset bytes, resolved configuration, numerical source, package versions, deterministic raw splits and all checkpoint artifact hashes.",
+        "timing_note": "Reused folds retain their original measured runtime and hardware fields; current elapsed time includes recovery and newly computed work."}
+    _write_json(out / "resume.json", resume_record)
     artifacts = [{"filename": str(p.relative_to(out)), "label": p.name, "size_bytes": p.stat().st_size,
-                  "sha256": _sha(p)} for p in sorted(out.rglob("*")) if p.is_file()]
+                  "sha256": _sha(p)} for p in sorted(out.rglob("*")) if p.is_file()
+                 and not any(part.startswith(".") for part in p.relative_to(out).parts)
+                 and p.name not in {"report.json", "studio_result.json"}]
     result = {"status": "completed", "summary": {**audit["summary"], "outer_folds": len(outer),
         "models": names, "elapsed_seconds": time.perf_counter()-started, "configuration": config["features"],
         "strategy": config["validation"]["strategy"], "input_sha256": audit["file_info"]["sha256"]},
         "metrics": model_reports, "models": model_reports, "folds": split_summaries, "deployment_fits": deployment_fits,
         "paired_comparisons": comparisons, "artifacts": artifacts, "limitations": limitations,
-        "warnings": audit["warnings"], "runtime": timing_rows,
+        "warnings": audit["warnings"], "runtime": timing_rows, "resume": resume_record,
         "partition_isolation": {"file": "partition_isolation.json", "outer_folds_checked": len(isolation_evidence["outer"]),
             "inner_folds_checked": sum(len(item["inner"]) for item in isolation_evidence["outer"]),
             "new_processing_checks_passed": True, "upstream_preprocessing_verified": False},
@@ -1203,4 +1419,5 @@ def predict_csv(path, model_path, output_path=None, columns=None) -> pd.DataFram
         result.to_csv(output_path, index=False)
         _write_json(str(output_path) + ".metadata.json", result.attrs)
     return result
+
 
