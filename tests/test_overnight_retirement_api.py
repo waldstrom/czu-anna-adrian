@@ -1,5 +1,6 @@
 """Report-only retirement uses the normal worker lane and preserves frozen input."""
 from copy import deepcopy
+from contextlib import ExitStack
 import json
 from pathlib import Path
 
@@ -114,6 +115,73 @@ def test_report_only_retry_via_resume_preserves_old_numerical_identity(legacy_wo
     assert response.json()["operation"] == "finish_without_10hz"
     assert len(started) == 1
     assert (folder / "request.json").read_bytes() == original
+
+
+def test_report_only_pause_names_the_report_step(legacy_workspace):
+    client, folder, _ = legacy_workspace
+    endpoint = f"/api/runs/{folder.name}"
+    assert client.post(endpoint + "/finish-without-10hz").status_code == 200
+    response = client.post(endpoint + "/pause")
+    assert response.json()["status"] == "pausing"
+    assert "current report step" in response.json()["progress"]["message"]
+    assert "outer fold" not in response.json()["progress"]["message"]
+
+
+@pytest.mark.parametrize("status", ["running", "pausing"])
+@pytest.mark.parametrize("inspect_via", ["poll", "queue"])
+def test_inherited_worker_death_after_service_start_is_recoverable(tmp_path, status, inspect_via):
+    folder = tmp_path / "runs" / ("c" * 32)
+    folder.mkdir(parents=True)
+    write_json(folder / "request.json", {"kind": "overnight"})
+    write_json(folder / "status.json", {"id": folder.name, "kind": "overnight", "status": status,
+               "operation": "finish_without_10hz"})
+    with ExitStack() as worker_lock:
+        worker_lock.enter_context(overnight.run_lock(folder))
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+            assert client.get(f"/api/runs/{folder.name}").json()["status"] == status
+            worker_lock.close()
+            if inspect_via == "queue":
+                client.app.state.dispatch_queue()
+            response = client.get(f"/api/runs/{folder.name}").json()
+            assert response["status"] == "failed"
+            assert response["operation"] == "finish_without_10hz"
+            assert "inherited worker stopped" in response["error"]
+            assert response["finished_at"]
+
+
+@pytest.mark.parametrize("status", ["completed", "paused", "cancelled"])
+def test_inherited_worker_terminal_status_survives_lock_release(tmp_path, status):
+    folder = tmp_path / "runs" / ("c" * 32)
+    folder.mkdir(parents=True)
+    write_json(folder / "request.json", {"kind": "overnight"})
+    state = {"id": folder.name, "kind": "overnight", "status": "running", "operation": "finish_without_10hz"}
+    write_json(folder / "status.json", state)
+    with ExitStack() as worker_lock:
+        worker_lock.enter_context(overnight.run_lock(folder))
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+            state["status"] = status
+            write_json(folder / "status.json", state)
+            worker_lock.close()
+            response = client.get(f"/api/runs/{folder.name}").json()
+            assert response["status"] == status
+            assert "error" not in response
+
+
+@pytest.mark.parametrize("status", ["running", "pausing", "queued", "waiting"])
+def test_unobserved_launch_and_pending_markers_are_not_failed(tmp_path, status):
+    # Keep the worker lane busy so the background dispatcher cannot start the
+    # queued example while this test inspects its untouched saved marker.
+    blocker = tmp_path / "runs" / ("e" * 32)
+    blocker.mkdir(parents=True)
+    write_json(blocker / "status.json", {"id": blocker.name, "kind": "overnight", "status": "completed"})
+    with overnight.run_lock(blocker):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+            folder = tmp_path / "runs" / ("d" * 32)
+            folder.mkdir(parents=True)
+            write_json(folder / "request.json", {"kind": "overnight"})
+            write_json(folder / "status.json", {"id": folder.name, "kind": "overnight", "status": status,
+                       "operation": "finish_without_10hz"})
+            assert client.get(f"/api/runs/{folder.name}").json()["status"] == status
 
 
 def test_worker_dispatches_retirement_without_numerical_execution(tmp_path, monkeypatch):

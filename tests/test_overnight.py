@@ -307,6 +307,101 @@ def test_legacy_withdrawal_report_retry_is_independent_of_numerical_source(legac
     assert calls == list(overnight.RETAINED_STAGE_IDS)
 
 
+def _retained_predictions(directory):
+    """Small matched predictions for real report-only comparison callbacks."""
+    import pandas as pd
+    for identifier in overnight.RETAINED_STAGE_IDS:
+        folder = directory / "artifacts/stages" / identifier
+        predictions = folder / "predictions_oof.csv"
+        pd.DataFrame({"animal_id": ["001", "001", "002", "002"],
+                      "session_id": ["s1", "s1", "s2", "s2"],
+                      "raw_start_row": [0, 10, 20, 30], "raw_end_row": [9, 19, 29, 39],
+                      "label": ["A", "B", "B", "A"], "prediction": ["A", "A", "B", "A"],
+                      "model": ["xgboost"] * 4}).to_csv(predictions, index=False)
+        completion = read_json(folder / "completion.json")
+        for item in completion["files"]:
+            if item["path"] == "predictions_oof.csv":
+                item["sha256"] = digest(predictions)
+        write_json(folder / "completion.json", completion)
+
+
+def test_recovery_reports_real_phases_before_package_completion(legacy_queue, monkeypatch):
+    directory, _, calls, _ = legacy_queue
+    _retained_predictions(directory)
+    updates = []
+    original_write = overnight.write_json
+
+    def record(path, value):
+        if path == directory / "status.json":
+            updates.append(deepcopy(value))
+        original_write(path, value)
+
+    monkeypatch.setattr(overnight, "write_json", record)
+    assert overnight.finalize_without_10hz(directory) == 0
+    phases = [item["progress"]["stage"] for item in updates]
+    assert all(phase in phases for phase in ("verifying", "reporting", "sensor_comparisons", "revision_packet", "completed"))
+    assert phases.index("sensor_comparisons") < phases.index("revision_packet") < phases.index("completed")
+    assert all(item["status"] == "running" for item in updates[:-1])
+    assert any("bootstrap 0 / 1000" in item["progress"]["message"] for item in updates)
+    comparisons = read_json(directory / "artifacts/sensor_comparisons.json")
+    assert len(comparisons) == 3 and all(item["status"] == "completed" for item in comparisons)
+    assert calls == list(overnight.RETAINED_STAGE_IDS)
+
+
+@pytest.mark.parametrize("flag,expected", [("pause.requested", "paused"), ("cancel.requested", "cancelled")])
+def test_recovery_obeys_requests_during_sensor_bootstrap_and_resumes_without_refit(legacy_queue, monkeypatch, flag, expected):
+    from validation_studio import multitemporal
+    directory, _, calls, _ = legacy_queue
+    _retained_predictions(directory)
+    original_request = (directory / "request.json").read_bytes()
+    original_plan = (directory / "artifacts/overnight_plan.json").read_bytes()
+    child = directory.parent / ("b" * 32)
+    multitemporal.initialize_run(child, directory)
+    original_write = overnight.write_json
+    requested = False
+
+    def request_during_bootstrap(path, value):
+        nonlocal requested
+        original_write(path, value)
+        if path == directory / "status.json" and not requested and "bootstrap 0 /" in value.get("progress", {}).get("message", ""):
+            requested = True
+            (directory / flag).touch()
+
+    monkeypatch.setattr(overnight, "write_json", request_during_bootstrap)
+    assert overnight.finalize_without_10hz(directory) == 2
+    assert requested
+    state = read_json(directory / "status.json")
+    result = read_json(directory / "result.json")
+    assert state["status"] == result["status"] == expected
+    assert state["operation"] == "finish_without_10hz"
+    assert "completed_at" not in result["scope_amendment"]
+    assert not multitemporal.dependency_state(child)["ready"]
+    assert all(stage["status"] == "completed" for stage in result["stages"][:-1])
+    (directory / flag).unlink()
+    assert overnight.finalize_without_10hz(directory) == 0
+    assert multitemporal.dependency_state(child)["ready"]
+    assert (directory / "request.json").read_bytes() == original_request
+    assert (directory / "artifacts/overnight_plan.json").read_bytes() == original_plan
+    assert calls == list(overnight.RETAINED_STAGE_IDS)
+
+
+def test_pause_during_initial_verification_preserves_unamended_evidence(legacy_queue, monkeypatch):
+    directory, _, calls, _ = legacy_queue
+    before = (directory / "result.json").read_bytes()
+    original_write = overnight.write_json
+
+    def request_before_hash(path, value):
+        original_write(path, value)
+        if path == directory / "status.json" and value.get("progress", {}).get("stage") == "verifying":
+            (directory / "pause.requested").touch()
+
+    monkeypatch.setattr(overnight, "write_json", request_before_hash)
+    assert overnight.finalize_without_10hz(directory) == 2
+    assert read_json(directory / "status.json")["status"] == "paused"
+    assert (directory / "result.json").read_bytes() == before
+    assert calls == list(overnight.RETAINED_STAGE_IDS)
+
+
 def test_retirement_ui_preflight_is_cheap_and_cannot_authorize_arbitrary_skips(legacy_queue, monkeypatch):
     directory, _, _, _ = legacy_queue
     def no_hash(*args):

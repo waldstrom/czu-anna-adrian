@@ -107,6 +107,11 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     runs.mkdir(parents=True, exist_ok=True)
     token = secrets.token_urlsafe(32)
     processes: dict[str, subprocess.Popen] = {}
+    # Remember workers inherited from an earlier service only after observing
+    # their output lock. A newly launched local worker can briefly have a
+    # running marker before Popen is registered or its output lock is acquired.
+    inherited_workers: set[str] = set()
+    inherited_state_lock = threading.Lock()
     job_lock = threading.Lock()
     service_stopping = threading.Event()
 
@@ -132,6 +137,39 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 return False
         except ValueError:
             return True
+
+    def inherited_worker_state(directory, value):
+        """Reconcile an observed inherited worker that exits after startup.
+
+        Hold the output lock while rereading and updating status: the worker
+        may have saved its terminal status between the caller's read and its
+        lock release. Queued/waiting jobs and unobserved running markers are
+        not failures; the latter can be a local worker's launch window.
+        """
+        from .overnight import run_lock
+        identifier = directory.name
+        if identifier in processes or value.get("kind") not in PERSISTENT_KINDS:
+            return value, False
+        # Do not mistake a simultaneous status poll's short lock for a worker.
+        with inherited_state_lock:
+            try:
+                with run_lock(directory):
+                    observed = identifier in inherited_workers
+                    if not observed and value.get("status") != "cancelling":
+                        return value, False
+                    current = read_json(directory / "status.json", value)
+                    if current.get("status") in {"running", "pausing", "cancelling"}:
+                        cancelled = current["status"] == "cancelling"
+                        current.update(status="cancelled" if cancelled else "failed", updated_at=now(), finished_at=now(),
+                            error=("Cancelled by the user." if cancelled else
+                                   "The inherited worker stopped before finishing. Resume the saved run to reuse its verified work; inspect the run log for details."))
+                        write_json(directory / "status.json", current)
+                    inherited_workers.discard(identifier)
+                    return current, False
+            except ValueError:
+                if value.get("status") in {"running", "pausing", "cancelling"}:
+                    inherited_workers.add(identifier)
+                return value, True
 
     def dispatch_queue():
         # A child dependency is a completed scientific queue, not merely an
@@ -199,9 +237,10 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     write_json(path, value)
         for status_path in runs.glob("*/status.json"):
             value = read_json(status_path, {})
-            if (value.get("kind") in PERSISTENT_KINDS
-                    and status_path.parent.name not in processes and external_overnight_alive(status_path.parent)):
-                return True
+            if value.get("kind") in PERSISTENT_KINDS and status_path.parent.name not in processes:
+                _, alive = inherited_worker_state(status_path.parent, value)
+                if alive:
+                    return True
         return False
 
     def terminate(identifier: str, status: str):
@@ -235,6 +274,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             if value.get("kind") in PERSISTENT_KINDS and value.get("status") in {"queued", "waiting"}:
                 continue
             if value.get("kind") in PERSISTENT_KINDS and value.get("status") in ACTIVE and external_overnight_alive(status_file.parent):
+                inherited_workers.add(status_file.parent.name)
                 continue
             if value.get("status") in ACTIVE:
                 (status_file.parent / "cancel.requested").touch()
@@ -509,10 +549,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         if value.get("status") in ACTIVE and process and process.poll() is not None:
             value.update(status="failed", error=f"Worker stopped unexpectedly (exit {process.returncode}); inspect the run log.", updated_at=now())
             write_json(directory / "status.json", value)
-        if (value.get("status") == "cancelling" and value.get("kind") in PERSISTENT_KINDS
-                and not process and not external_overnight_alive(directory)):
-            value.update(status="cancelled", updated_at=now(), finished_at=now(), error="Cancelled by the user.")
-            write_json(directory / "status.json", value)
+        if value.get("kind") in PERSISTENT_KINDS and not process:
+            value, _ = inherited_worker_state(directory, value)
         if include_result:
             value["result"] = read_json(directory / "result.json")
             request = read_json(directory / "request.json", {})
@@ -606,7 +644,10 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 process = processes.get(identifier)
                 live = bool(process and process.poll() is None) or external_overnight_alive(directory)
                 value.update(status="pausing" if live else "paused", updated_at=now())
-                value["progress"] = {**value.get("progress", {}), "message": "Pause requested. The current outer fold will finish and save before stopping."}
+                message = ("Pause requested. The current report step will finish and save before stopping."
+                           if value.get("operation") == "finish_without_10hz" else
+                           "Pause requested. The current outer fold will finish and save before stopping.")
+                value["progress"] = {**value.get("progress", {}), "message": message}
                 write_json(directory / "status.json", value)
             return run_state(identifier)
 

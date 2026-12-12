@@ -69,6 +69,39 @@ def basic_scores(y, pred):
             "macro_f1": float(f1_score(y, pred, labels=np.unique(y), average="macro", zero_division=0))}
 
 
+def _cluster_score_counts(y, predicted, indices):
+    """Store sufficient counts for fixed-prediction, whole-animal resampling.
+
+    Counts are true support, predicted support and true positives for each
+    class. Summing an animal's counts once for every time it is drawn is
+    exactly the same contingency table as concatenating its observations.
+    Predictions outside the observed truth labels still count as errors.
+    """
+    y, predicted = np.asarray(y), np.asarray(predicted)
+    classes, truth = np.unique(y, return_inverse=True)
+    called = np.searchsorted(classes, predicted)
+    known = called < len(classes)
+    known[known] &= classes[called[known]] == predicted[known]
+    correct = y == predicted
+    result = {}
+    for animal, ix in indices.items():
+        result[animal] = np.stack((
+            np.bincount(truth[ix], minlength=len(classes)),
+            np.bincount(called[ix][known[ix]], minlength=len(classes)),
+            np.bincount(truth[ix][correct[ix]], minlength=len(classes))))
+    return result
+
+
+def _scores_from_counts(counts):
+    support, called, true_positive = counts
+    observed = support > 0
+    # As in basic_scores, macro F1 includes only classes present in the
+    # resampled truth, even if other classes were predicted in that sample.
+    f1 = 2.0 * true_positive[observed] / (support[observed] + called[observed])
+    return {"accuracy": float(true_positive.sum() / support.sum()),
+            "macro_f1": float(np.mean(f1))}
+
+
 def cluster_bootstrap(y, predicted, animals, repeats=1000, seed=42, check_cancel=None):
     animals = np.asarray(animals, dtype=str)
     unique = np.unique(animals)
@@ -81,11 +114,14 @@ def cluster_bootstrap(y, predicted, animals, repeats=1000, seed=42, check_cancel
         return result
     rng = np.random.default_rng(seed)
     vals = {"accuracy": [], "macro_f1": []}
+    # Retain scikit-learn's target validation once, outside the resamples.
+    basic_scores(y, predicted)
+    counts = _cluster_score_counts(y, predicted, idx)
     for i in range(int(repeats)):
         if check_cancel and i % 25 == 0:
             check_cancel()
-        chosen = np.concatenate([idx[a] for a in rng.choice(unique, len(unique), replace=True)])
-        scores = basic_scores(np.asarray(y)[chosen], np.asarray(predicted)[chosen])
+        chosen = rng.choice(unique, len(unique), replace=True)
+        scores = _scores_from_counts(np.sum([counts[a] for a in chosen], axis=0))
         for key in vals:
             vals[key].append(scores[key])
     result["intervals"] = {k: {"lower": float(np.quantile(v, .025)), "upper": float(np.quantile(v, .975)),
@@ -93,7 +129,7 @@ def cluster_bootstrap(y, predicted, animals, repeats=1000, seed=42, check_cancel
     return result
 
 
-def paired_comparison(a, b, model_a, model_b, repeats=1000, seed=42, check_cancel=None):
+def paired_comparison(a, b, model_a, model_b, repeats=1000, seed=42, check_cancel=None, progress=None):
     keys = ["animal_id", "session_id", "raw_start_row", "raw_end_row"]
     left = a.sort_values(keys).reset_index(drop=True)
     right = b.sort_values(keys).reset_index(drop=True)
@@ -114,13 +150,21 @@ def paired_comparison(a, b, model_a, model_b, repeats=1000, seed=42, check_cance
     if len(unique) >= 2 and repeats >= 2:
         vals = {"accuracy": [], "macro_f1": []}
         rng = np.random.default_rng(seed)
-        for i in range(int(repeats)):
+        counts_a = _cluster_score_counts(y, pa, indices)
+        counts_b = _cluster_score_counts(y, pb, indices)
+        total = int(repeats)
+        if progress:
+            progress(0, total)
+        for i in range(total):
             if check_cancel and i % 25 == 0:
                 check_cancel()
-            ix = np.concatenate([indices[v] for v in rng.choice(unique, len(unique), replace=True)])
-            aa, bb = basic_scores(y[ix], pa[ix]), basic_scores(y[ix], pb[ix])
+            chosen = rng.choice(unique, len(unique), replace=True)
+            aa = _scores_from_counts(np.sum([counts_a[v] for v in chosen], axis=0))
+            bb = _scores_from_counts(np.sum([counts_b[v] for v in chosen], axis=0))
             for k in vals:
                 vals[k].append(aa[k] - bb[k])
+            if progress and ((i + 1) % 25 == 0 or i + 1 == total):
+                progress(i + 1, total)
         result["conditional_bootstrap_intervals"] = {k: {"lower": float(np.quantile(v, .025)),
             "upper": float(np.quantile(v, .975)), "level": .95} for k, v in vals.items()}
     return result

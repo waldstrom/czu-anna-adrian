@@ -102,6 +102,86 @@ This addresses transient access/sharing failures; persistent file/share
 permissions still produce an explicit error. Do not delete saved run folders or
 checkpoint files to recover from the reported status-write failure.
 
+### When all eight analyses are complete but the package is still running
+
+**8 / 8 analyses complete** means the numerical analyses are saved. The remaining
+work verifies their artifacts, checks the stage reports, calculates the three
+paired sensor comparisons from saved predictions, and writes the final revision
+brief and tables. The additional temporal-context test waits for that work to
+finish before it can start.
+
+The earlier recovery implementation performed 1,000 animal-bootstrap resamples
+for each sensor comparison while still showing its last report-check message.
+It could therefore look stuck after every stage was marked complete. The current
+implementation uses per-animal count tables to calculate the same bootstrap
+scores efficiently, with the same animal draws, metric definitions and number
+of resamples. It does not change or refit the completed models.
+
+The page now shows **Finishing the revision package**, a named completion phase,
+and comparison/bootstrap progress where applicable. Its progress bar describes
+the current completion phase, while the stage count describes saved analyses.
+**Package pending** remains visible until finalization succeeds. A ready local
+service means the browser can contact Studio; it does not itself establish
+worker progress. The status timestamp and phase messages come from work updates.
+
+After installing this fix, **Pause after the current step** stops report-only
+recovery at the next safe checkpoint. Checks occur between verified files,
+between reports, and every 25 bootstrap iterations; a file operation or report
+render already in progress may finish first. Resume the same saved run to
+continue verification and report completion. Saved analyses and already
+published comparison files remain available. Do not start another full study run
+to finish this package.
+
+**An older worker already in memory still uses the old implementation, which
+does not honor this soft pause during finalization.** To install the fix while
+that report-only step is still active:
+
+1. Press **Ctrl+C in the current launcher console** and wait for the service to
+   finish shutting down. Normal shutdown stops workers launched by that service.
+2. Update this feature branch and restart the normal launcher.
+3. Select the existing saved run and use **Finish without 0.1-second test**.
+   The eight completed analyses are verified and reused.
+
+A worker inherited from an earlier launcher is not owned by the current service
+and can survive its shutdown. If that specific old report-completion worker
+still holds the run lock, close the launcher and use the following targeted
+PowerShell fallback for the reported run. It matches a Python worker with the
+exact module and complete run path; it stops nothing on zero matches and refuses
+more than one match.
+
+```powershell
+$deerRunPath = 'W:\dev\czu-anna-adrian\.validation_studio\runs\db37d66998c7467199e7d96e57be86ce'
+$deerPathPattern = [regex]::Escape($deerRunPath)
+$deerWorkerPattern = '(?:^|\s)-m\s+validation_studio\.worker\s+(?:"' + $deerPathPattern + '"|' + $deerPathPattern + ')\s*$'
+$deerWorkers = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" |
+    Where-Object { $_.CommandLine -and $_.CommandLine -match $deerWorkerPattern })
+if ($deerWorkers.Count -gt 1) {
+    throw 'More than one worker matched this run. No process was stopped.'
+}
+if ($deerWorkers.Count -eq 1) {
+    Stop-Process -Id $deerWorkers[0].ProcessId -Force -ErrorAction Stop
+    Write-Host 'Stopped the matching report-completion worker. Saved analyses remain on disk.'
+} else {
+    Write-Host 'No matching visible worker found. No process was stopped.'
+}
+```
+
+Restart the updated launcher and finish the same saved run. No run folders or
+checkpoint files need to be deleted. If the worker's command line cannot be read
+or the lock remains held, use the run log to investigate rather than stopping
+unrelated Python processes.
+
+With the new service, an inherited worker that disappears without finishing is
+reported as a recoverable failure once its previously observed output lock is
+released. Its saved run and diagnostic log remain available. The optional child
+may offer **Prepare new compatible test** after the software update; its
+existing evidence is preserved.
+
+See the [recovery verification record](overnight-recovery-verification.md) for
+equivalence tests, the synthetic timing measurements and their limits. The
+reported screen alone cannot establish whether a particular Windows worker is
+still computing or has stopped.
+
 ## Data choices already made
 
 The study's author-defined `DT` suffix identifies the biological individual.

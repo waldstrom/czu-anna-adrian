@@ -135,6 +135,7 @@ async function load(f,query='') {
   pass('Missing retained analyses cannot be silently skipped to finish a revision');
 
   const retired=clone(failedLast);retired.status='completed';
+  retired.operation='finish_without_10hz';
   retired.ten_hz_retirement.already_withdrawn=true;retired.result.scope_amendment={kind:'withdraw_0p1s_output'};
   retired.result.stages[8]={...retired.result.stages[8],status:'withdrawn',withdrawal_reason:'Study-team decision; original evidence preserved.'};
   const finishedRetirement=await load(fixture({runs:[retired]}));
@@ -142,8 +143,59 @@ async function load(f,query='') {
   assert.match(finishedRetirement.elements.stages.innerHTML,/Withdrawn/);
   assert.doesNotMatch(finishedRetirement.elements.stages.innerHTML,/PermissionError/);
   assert.match(finishedRetirement.elements.outputs.innerHTML,/eight retained analyses and reports are complete/);
+  assert.equal(finishedRetirement.elements['outputs-status'].textContent,'Package ready');
+  assert.equal(finishedRetirement.elements['run-title'].textContent,'The revision package is ready');
   assert.doesNotMatch(script,/then 0\.1-second epochs if time remains/);
   pass('Retired output step remains visible without counting as a completed analysis or a live error');
+
+  const finishing=clone(retired);finishing.status='running';
+  finishing.progress={stage:'sensor_comparisons',completed:1.25,total:3,message:'Sensor comparison 2 / 3: no-VeDBA; bootstrap 250 / 1000'};
+  finishing.result.revision_packet={report_html:'revision/index.html'};
+  const waitingChild={id:childId,parent_run_id:runId,kind:'multitemporal',status:'waiting',progress:{message:'Resume or finish the selected overnight run.'}};
+  const comparisons=await load(fixture({runs:[finishing],child:waitingChild}));
+  assert.equal(comparisons.elements['run-title'].textContent,'Finishing the revision package');
+  assert.match(comparisons.elements.primary.innerHTML,/Finishing saved reports/);
+  assert.equal(comparisons.elements['progress-title'].textContent,'Comparing saved predictions');
+  assert.equal(comparisons.elements['progress-count'].textContent,'8 / 8 analyses complete · 1 withdrawn · package pending');
+  assert.equal(comparisons.elements['progress-message'].textContent,finishing.progress.message);
+  assert.equal(comparisons.elements.progress.value,1.25/3);
+  assert.equal(comparisons.elements.progress.ariaLabel,'Current report-completion step progress');
+  assert.equal(comparisons.elements['outputs-status'].textContent,'Completing revision package');
+  assert.match(comparisons.elements.outputs.innerHTML,/All requested analyses are saved/);
+  assert.doesNotMatch(comparisons.elements.outputs.innerHTML,/Unfinished stages|href="[^\"]+\/download"/);
+  assert.match(comparisons.elements.outputs.innerHTML,/\/view\/revision\/index.html/);
+  assert.match(comparisons.elements['temporal-progress'].innerHTML,/Waiting for the saved comparisons and final revision package/);
+  assert.equal(comparisons.state().child.status,'waiting');
+  await comparisons.click('primary');
+  assert.equal(comparisons.requests.filter(r=>r.method==='POST').length,0);
+  pass('Eight completed analyses remain distinct from final comparisons, package completion and child release');
+
+  assert.equal(comparisons.elements.stop.textContent,'Pause after the current step');
+  await comparisons.click('stop');
+  assert.equal(comparisons.state().run.status,'pausing');
+  assert.match(comparisons.elements.primary.innerHTML,/Pausing after the current step/);
+  assert.equal(comparisons.elements.stop.textContent,'Pause requested; finishing this step');
+  assert.equal(comparisons.elements['progress-title'].textContent,'Pausing report completion');
+  assert.match(comparisons.elements.notice.textContent,/next safe checkpoint/);
+  assert.doesNotMatch(comparisons.elements.notice.textContent,/current fold/);
+  assert.equal(comparisons.requests.filter(r=>r.url.endsWith('/pause')).length,1);
+  assert.equal(comparisons.state().child.status,'waiting');
+  pass('Report-only pause describes a saved-work checkpoint instead of an additional model fold');
+
+  for(const [stage,title] of [['verifying','Checking saved evidence'],['reporting','Checking stage reports'],['revision_packet','Writing the revision package']]){
+    const current=clone(finishing);current.status='running';current.progress={stage,completed:0,total:stage==='revision_packet'?1:8,message:'Current report phase: '+stage};
+    const page=await load(fixture({runs:[current]}));
+    assert.equal(page.elements['progress-title'].textContent,title);
+    assert.equal(page.elements.progress.value,0);
+    assert.equal(page.elements['outputs-status'].textContent,'Completing revision package');
+    assert.doesNotMatch(page.elements['progress-count'].textContent,/package ready/i);
+  }
+  const queuedReports=clone(finishing);queuedReports.status='queued';
+  const queuedCompletion=await load(fixture({runs:[queuedReports]}));
+  assert.equal(queuedCompletion.elements['run-title'].textContent,'Report completion is queued');
+  assert.equal(queuedCompletion.elements['progress-title'].textContent,'Report completion queued');
+  assert.match(queuedCompletion.elements['action-help'].textContent,/will start when the worker is free/);
+  pass('Verification, report writing and queued completion have explicit phase labels without claiming readiness');
 
   const invalid=await load(fixture({plan:{ok:false,stages,errors:['Animal IDs are missing.']}}));
   assert.equal(invalid.elements.primary.disabled,true);assert.match(invalid.elements['plan-warning'].innerHTML,/Animal IDs are missing/);

@@ -7,12 +7,15 @@
   const active = run => !!run && ['queued','running','starting','pausing','cancelling'].includes(run.status);
   const complete = run => run?.status === 'completed';
   const overnight = run => run?.kind === 'overnight' || run?.result?.kind === 'overnight';
+  const reportOnly = run => run?.operation === 'finish_without_10hz';
+  const finishingReports = run => reportOnly(run) && active(run);
+  const reportPhases = {verifying:'Checking saved evidence',reporting:'Checking stage reports',sensor_comparisons:'Comparing saved predictions',revision_packet:'Writing the revision package'};
   const identifier = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
   const description = value => typeof value === 'string' ? value : value?.message || value?.detail || JSON.stringify(value);
   const stamp = value => {
     if (!value) return '';
     const date = new Date(value);
-    return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : String(value);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}) : String(value);
   };
   const statuses = {pending:'Queued',waiting:'Waiting for overnight completion',ready:'Ready',running:'Running',queued:'Queued',completed:'Complete',withdrawn:'Withdrawn',failed:'Needs attention',needs_attention:'Needs attention',blocked:'Blocked',paused:'Paused',pausing:'Pausing',cancelled:'Stopped',interrupted:'Interrupted',partial:'Partial',not_run:'Not run',skipped:'Not run',budget_paused:'Budget reached',deferred:'Deferred'};
   const pill = status => `<span class="pill ${esc(status || 'neutral')}">${esc(statuses[status] || status || 'Ready')}</span>`;
@@ -55,6 +58,7 @@
     return artifactUrl(stage.report_html || stage.publication?.report_html && `${stage.artifacts_path || stage.relative_dir || 'stages/'+stage.id}/${stage.publication.report_html}`,true);
   }
   function allStages() { return list(state.run?.result?.stages || state.run?.stages || state.run?.plan?.stages || state.plan?.stages); }
+  function allAnalysesSaved() { const requested=allStages().filter(stage=>stage.status!=='withdrawn'); return requested.length>0 && requested.every(stage=>stage.status==='completed'); }
   function currentActive() { return active(state.run) ? state.run : active(state.activeRun) ? state.activeRun : null; }
   function isBlocked() { const running=currentActive(); return !!running && running.id !== state.run?.id; }
   function datasetText() {
@@ -70,17 +74,22 @@
 
   function renderControls() {
     const running = currentActive(), ownRunning = running && overnight(running) && running.id === state.run?.id;
+    const finishing=ownRunning && finishingReports(state.run);
     const retirement=state.run?.ten_hz_retirement;
     const finishRetained=!!retirement?.available && !complete(state.run) && !ownRunning;
     $('connection').className = `pill ${state.service ? 'completed' : 'neutral'}`;
     $('connection').textContent = state.service ? 'Local service ready' : 'Connecting';
     $('source').innerHTML = state.overview ? datasetText() : '<span class="source-label">Study data</span><strong>Checking your existing workspace…</strong><p>No previous successful run is required.</p>';
-    $('run-title').textContent = state.busy ? 'Preparing your workspace' : ownRunning ? 'The queue is working' : complete(state.run) ? 'The revision package is ready' : state.run ? 'Continue from saved work' : 'Ready when you are';
+    $('run-title').textContent = state.busy ? 'Preparing your workspace' : finishing ? (state.run.status==='queued'?'Report completion is queued':'Finishing the revision package') : ownRunning ? 'The queue is working' : complete(state.run) ? 'The revision package is ready' : state.run ? 'Continue from saved work' : 'Ready when you are';
     const primary = $('primary');
     let label,disabled=false,help;
     if (state.busy) { label=state.busy+'…';disabled=true;help='Completed work remains saved. The page will update automatically.'; }
     else if (!state.service || !state.overview) { label='Reconnect to Studio';primary.dataset.action='reconnect';help='Open the launcher and reconnect to this local workspace.'; }
-    else if (running && overnight(running)) { label=ownRunning ? running.status==='pausing'?'Pausing after the current fold':running.status==='queued'?'Queued after the current analysis':'Overnight revision is running' : 'An overnight revision is already active';disabled=true;help=ownRunning?'You can close this browser tab. Keep the launcher running and prevent the computer from sleeping.':'Open the active overnight run from the history below to monitor its progress.'; }
+    else if (running && overnight(running)) {
+      label=ownRunning ? running.status==='pausing'?(finishing?'Pausing after the current step':'Pausing after the current fold'):running.status==='queued'?'Queued after the current analysis':finishing?'Finishing saved reports':'Overnight revision is running' : 'An overnight revision is already active';
+      disabled=true;
+      help=finishing?(running.status==='queued'?'Report completion will start when the worker is free. Saved analyses remain available. Keep the launcher running.':'Saved evidence is being checked, predictions compared, and the revision package prepared. Keep the launcher running; you can close this browser tab.'):ownRunning?'You can close this browser tab. Keep the launcher running and prevent the computer from sleeping.':'Open the active overnight run from the history below to monitor its progress.';
+    }
     else if (complete(state.run)) { label='All planned work is complete';disabled=true;help='Open the revision brief below. Prepare a new run only if the source data or analysis plan changes.'; }
     else if (!state.run && (state.plan?.ok === false || state.plan?.can_run === false)) { label='Resolve the data checks below';disabled=true;help='The preflight describes the exact issue. No models have been fitted.'; }
     else if (finishRetained) { label='Finish without 0.1-second test';disabled=!retirement.eligible;help=retirement.eligible?'Verify the eight saved analyses and finish their reports. Completed models are reused, and the withdrawn test remains documented.':retirement.reason; }
@@ -97,7 +106,7 @@
     if (running && !ownRunning) $('active-notice').innerHTML=`<strong>Your existing run is still active.</strong><br>${esc(running.filename || 'Existing analysis')} · ${esc(running.progress?.message || statuses[running.status] || running.status)}<br><a href="/index.html#run">Open the advanced workspace</a>`;
     $('stop').hidden=!ownRunning;
     $('stop').disabled=!!state.busy || state.run?.status==='pausing';
-    $('stop').textContent=state.run?.status==='pausing'?'Pause requested; finishing this fold':'Pause after the current fold';
+    $('stop').textContent=state.run?.status==='pausing'?(finishing?'Pause requested; finishing this step':'Pause requested; finishing this fold'):(finishing?'Pause after the current step':'Pause after the current fold');
     $('hours').disabled=!!state.busy || !!running && overnight(running);
     $('choose-file').disabled=!!state.busy || !!running && overnight(running);
     $('new-run').hidden=!state.run || !!running && overnight(running);
@@ -110,8 +119,9 @@
       const total=Number(progress.total),done=Number(progress.completed);
       const fraction=total>0 && Number.isFinite(done) ? Math.max(0,Math.min(1,done/total)) : stages.length ? finished/stages.length : 0;
       $('progress').value=complete(state.run)?1:fraction;
-      $('progress-title').textContent=statuses[state.run.status] || state.run.status || 'Saved run';
-      $('progress-count').textContent=stages.length?`${finished} / ${requested} stages complete${withdrawn?' · '+withdrawn+' withdrawn':''}`:'';
+      $('progress').ariaLabel=finishing?'Current report-completion step progress':'Overnight queue progress';
+      $('progress-title').textContent=finishing?(state.run.status==='pausing'?'Pausing report completion':state.run.status==='queued'?'Report completion queued':reportPhases[progress.stage] || 'Completing saved reports'):(statuses[state.run.status] || state.run.status || 'Saved run');
+      $('progress-count').textContent=stages.length?`${finished} / ${requested} ${finishing?'analyses':'stages'} complete${withdrawn?' · '+withdrawn+' withdrawn':''}${finishing?' · package pending':''}`:'';
       $('progress-message').textContent=progress.message || state.run.error || 'Loading saved progress.';
       $('elapsed').textContent=`Started ${stamp(state.run.created_at)}${state.run.updated_at?' · Updated '+stamp(state.run.updated_at):''}`;
     }
@@ -164,9 +174,10 @@
     }
     const stages=allStages(),finished=stages.filter(s=>s.status==='completed'),links=packetLinks();
     const some=finished.length>0 || links.length>0;
+    const finishing=finishingReports(state.run), saved=allAnalysesSaved();
     $('outputs-status').className=`pill ${complete(state.run)?'completed':some?'partial':'neutral'}`;
-    $('outputs-status').textContent=complete(state.run)?'Package ready':some?'Partial evidence available':'Preparing evidence';
-    const message=complete(state.run)?(state.run.result?.scope_amendment?'The eight retained analyses and reports are complete. The 0.1-second test was withdrawn, and its original record is preserved. Check the revision brief and author actions before editing the paper.':'The fixed queue has finished. Check the revision brief and author actions before editing the paper.'):some?'Completed analyses are available now. Unfinished stages remain explicit; this is a partial revision package.':'Each completed stage will make its results available here. No incomplete fold is presented as a finished estimate.';
+    $('outputs-status').textContent=complete(state.run)?'Package ready':finishing?'Completing revision package':some?'Partial evidence available':'Preparing evidence';
+    const message=complete(state.run)?(state.run.result?.scope_amendment?'The eight retained analyses and reports are complete. The 0.1-second test was withdrawn, and its original record is preserved. Check the revision brief and author actions before editing the paper.':'The fixed queue has finished. Check the revision brief and author actions before editing the paper.'):finishing&&saved?'All requested analyses are saved. The remaining work checks their reports, calculates comparisons from saved predictions, and finishes the revision package. Individual reports are available below; the consolidated package is still being updated.':some?'Completed analyses are available now. Unfinished stages remain explicit; this is a partial revision package.':'Each completed stage will make its results available here. No incomplete fold is presented as a finished estimate.';
     let html='<p class="muted">'+esc(message)+'</p>';
     if (links.length) html+='<div class="output-grid">'+links.map(link=>`<a class="output-link" href="${esc(link.url)}"${link.view?' target="_blank" rel="noopener"':' download'}><span><strong>${esc(link.label)}</strong>${link.detail?'<small>'+esc(link.detail)+'</small>':''}</span><span class="arrow" aria-hidden="true">${link.view?'↗':'↓'}</span></a>`).join('')+'</div>';
     else if (finished.length) html+='<p class="small muted">Use the report links beside each completed stage above. The consolidated brief is being prepared.</p>';
@@ -202,15 +213,17 @@
     const child=state.child?.parent_run_id===state.run?.id ? state.child : null;
     const available=!!state.service&&!!state.overview&&overnight(state.run)&&identifier(state.run?.id);
     const newCompatible=!!child?.compatibility?.can_create_new;
+    const parentFinishing=finishingReports(state.run);
     $('temporal-add').disabled=!!state.busy || !available || !!child&&!newCompatible;
     $('temporal-add').textContent=newCompatible?'Prepare new compatible test':child?'Additional test saved':complete(state.run)?'Start additional temporal-context test':'Add after the overnight run';
     $('temporal-help').textContent=!available?'Start or select an overnight run first. This separate comparison waits until every overnight stage has finished.':
       newCompatible?'The saved additional test belongs to earlier software. Prepare a new fixed comparison; its existing results and the overnight revision are preserved.':
+      child&&parentFinishing?'The additional test is saved. It waits for the comparisons and final revision package to finish. Keep the launcher open.':
       child?'The additional test is saved with this overnight run. You can close the browser tab; keep the launcher open.':
       complete(state.run)?'One click schedules the fixed comparison when the worker is free. Both models are fitted afresh.':
       'You can add this now. It waits until all requested overnight analyses and reports are complete. A documented withdrawal of the old 0.1-second test is respected.';
     $('temporal-progress').hidden=!child;
-    $('temporal-progress').innerHTML=child?pill(child.status)+`<p>${esc(child.error || child.progress?.message || '')}</p>`:'';
+    $('temporal-progress').innerHTML=child?pill(child.status)+`<p>${esc(child.error || (child.status==='waiting'&&parentFinishing?'Waiting for the saved comparisons and final revision package.':child.progress?.message) || '')}</p>`:'';
     const ongoing=active(child)||child?.status==='waiting';
     $('temporal-pause').hidden=!ongoing||child?.status==='cancelling';
     $('temporal-pause').disabled=!!state.busy || child?.status==='pausing';
@@ -348,7 +361,7 @@
     state.busy='Requesting a pause';state.error='';render();
     try {
       state.run=await api(`/api/runs/${state.run.id}/pause`,{method:'POST',body:{}});
-      state.notice='Pause requested. The current fold can finish and save its checkpoint before the queue stops.';
+      state.notice=reportOnly(state.run)?'Pause requested. Report completion stops at its next safe checkpoint. Saved analyses and completed comparisons remain available.':'Pause requested. The current fold can finish and save its checkpoint before the queue stops.';
     } catch(error) {state.error=error.message;}
     finally {state.busy=null;render();}
   }
