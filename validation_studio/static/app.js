@@ -75,8 +75,8 @@
   const activeRun = run => !!run && ['queued','running','cancelling','starting'].includes(run.status);
   const completedRun = run => !!run && ['completed','succeeded','finished'].includes(run.status);
   const campaignRun = run => !!run && (run.kind==='campaign'||Array.isArray(run.result?.scenarios));
-  const overnightRun = run => !!run && (run.kind==='overnight'||run.result?.kind==='overnight');
-  function redirectOvernightRun(run){if(!overnightRun(run)||!run.id)return false;window.location.assign(`/overnight.html?run=${safeId(run.id)}`);return true;}
+  const overnightRun = run => !!run && (['overnight','multitemporal'].includes(run.kind)||['overnight','multitemporal'].includes(run.result?.kind));
+  function redirectOvernightRun(run){if(!overnightRun(run)||!run.id)return false;const parent=run.parent_run_id||run.result?.parent_run_id||run.id;window.location.assign(`/overnight.html?run=${safeId(parent)}`);return true;}
   const availableResults = run => !!run?.result && (completedRun(run)||run.operation==='report'||campaignRun(run)&&!activeRun(run));
   const locked = () => state.busy.starting || activeRun(state.run);
   const lockAttr = () => locked() ? ' disabled' : '';

@@ -322,6 +322,10 @@ def _sections(primary, selected, analysis, out, metadata, demo):
     text["validation"] = strategy_text + " " + inner_text + " Outer scores were not used by the recorded pipeline to select model hyperparameters. Selecting a configuration after seeing these scores would still require independent confirmation."
     text["prediction_resolution"] = (f"The retained predictions summarize {f['window_seconds']:g}-s feature windows spaced at "
         f"{f['stride_seconds']:g}-s intervals. Repeating a window prediction at a finer output interval does not create independently evaluated subwindow behavior estimates.")
+    context_text = ("The exploratory context_v1 representation retained the 49 local features and added 55 duration-weighted sensor-context features over centered 3-, 10- and 30-second neighborhoods (104 candidate columns). The local statistics, static estimator and sample-index filtering remained unchanged. Earlier and later sensor observations supplied offline context; the one-second target does not describe the full predictor-support duration or real-time latency. Within the input retained by the unchanged Other policy, neighboring labels and annotation bouts did not define context. Recording and partition boundaries clipped context, and available duration and full processing support remained audit metadata rather than predictors."
+                    if f.get("multitemporal", "off") == "context_v1" else "")
+    if context_text:
+        text["prediction_resolution"] = ("Behavioral targets and outputs remained one second apart. Predictors also used centered 3-, 10- and 30-second sensor contexts, plus the contributing filter support. This is offline classification, not real-time one-second latency. Neighboring outputs share context and are not independent observations.")
     if isolation.get("outer"):
         outer_checks = isolation["outer"]
         passed = all(row.get("raw_split", {}).get("passed") and row.get("training_features", {}).get("passed")
@@ -378,12 +382,16 @@ def _sections(primary, selected, analysis, out, metadata, demo):
     elif not raw_confirmed:
         text["processing"] += " Raw-column provenance was not confirmed in the supplied author metadata; column names and the raw setting do not establish that the imported signals are unfiltered."
     text["processing"] += " " + rate_qualification
+    if context_text:
+        text["processing"] += " " + context_text
     text["vedba"] = vedba_text + " " + static_text + " This describes the recorded revised pipeline; it does not establish which definition produced the historical exported VeDBA."
     text["features"] = (f"The saved artifacts contain {definitions_text} for "
         f"{f['window_seconds']:g}-s windows at the {'nominal row-thinning setting' if uniform_second else 'retained rate'} of {f['target_hz']:g} Hz. "
         f"Effective feature-family flags were magnetometry={flags['include_magnetometer']}, derived VeDBA={flags['include_vedba']}, sensor-frame pose={bool(f.get('include_pose'))}. "
         "Candidate definitions and training-selected columns are distinct; any entirely missing training columns were removed within that partition. "
         + ("Recorded statistics: " + "; ".join(stats) + "." if stats else "The source artifact does not provide a usable statistics list."))
+    if context_text:
+        text["features"] += " " + context_text
     trial_lines = []
     evaluation_trials = [row for row in trials if row.get("phase", "evaluation") == "evaluation"]
     for model in config["models"]:

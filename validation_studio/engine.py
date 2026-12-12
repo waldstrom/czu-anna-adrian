@@ -35,6 +35,7 @@ from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 from sklearn.preprocessing import LabelEncoder
 
 from .features import FeatureBatch, extract_features, feature_spec, effective_sensor_flags
+from .multitemporal_features import context_config_errors
 from .metrics import evaluate, cluster_bootstrap, paired_comparison, finite
 
 
@@ -56,7 +57,7 @@ def default_config() -> dict:
         "features": {"window_seconds": 1.0, "stride_seconds": 1.0, "target_hz": 10.0,
              "smoothing_samples": 5, "smoothing_polyorder": 2, "static_window_seconds": 2.0,
              "feature_set": "combined", "include_pose": False, "include_magnetometer": True,
-             "include_vedba": True, "transition_policy": "drop"},
+             "include_vedba": True, "transition_policy": "drop", "multitemporal": "off"},
         "validation": {"strategy": "leave_one_animal_out", "n_splits": 7, "inner_splits": 3,
              "block_seconds": 15.0, "gap_seconds": 3.0, "seed": 42},
         "models": ["xgboost", "random_forest"], "tuning": {"trials": 20, "metric": "macro_f1", "threads": 2},
@@ -167,7 +168,7 @@ def _validation_output_lock(out):
 def _checkpoint_source_fingerprint():
     """Numerical implementation and package versions required for safe reuse."""
     root = Path(__file__).resolve().parent
-    modules = ["engine.py", "features.py", "metrics.py", "study_data.py", "__init__.py"]
+    modules = ["engine.py", "features.py", "multitemporal_features.py", "metrics.py", "study_data.py", "__init__.py"]
     packages = {}
     for name in ["numpy", "pandas", "scipy", "scikit-learn", "xgboost", "xgboost-cpu", "optuna", "joblib"]:
         try:
@@ -382,6 +383,8 @@ def _config_errors(config):
         check(config.get("animal_id_policy", "literal") in {"literal", "logger_individual_suffix"}, "Unknown animal_id_policy.")
         check(f["feature_set"] in {"combined", "acceleration", "invariant"}, "Unknown feature_set.")
         check(f["transition_policy"] in {"drop", "majority"}, "Unknown transition_policy.")
+        for message in context_config_errors(config):
+            check(False, message)
         check(v["strategy"] in {"leave_one_animal_out", "stratified_group", "blocked_time"}, "Unknown validation strategy.")
         check(int(config["expected_animals"]) >= 2, "expected_animals must be at least two.")
         check(int(v["n_splits"]) >= 2 and int(v["inner_splits"]) >= 2, "Outer and inner fold counts must be at least two.")
@@ -658,6 +661,8 @@ def _prepare(path, supplied, for_inference=False):
         notices.append({"code": "decimation", "message": "Lower-rate inputs use point subsampling before new filtering. No high-rate anti-alias filter is applied; aliasing and real sensor/firmware behaviour remain limitations, and battery life is not measured."})
     if config["features"].get("include_pose"):
         notices.append({"code": "pose_calibration", "message": "Pitch/roll describe the declared sensor axes and assume a usable gravity estimate. They require calibrated axes and collar-placement interpretation; no anatomical orientation is inferred automatically."})
+    if config["features"].get("multitemporal", "off") == "context_v1":
+        notices.append({"code": "multitemporal_offline", "message": "context_v1 adds 55 duration-weighted sensor-context features at centered 3/10/30-second scales to the unchanged 49 local features. This is an offline, animal-held-out experiment. Context uses all sensors in each assigned continuous run, including mixed-label neighbors, and clips at real boundaries. Coverage and expanded SG/static/context support are metadata only. Directions describe sensor vectors, not calibrated posture or true heading."})
     if config["validation"]["strategy"] == "blocked_time":
         notices.append({"code": "fixed_time_blocks", "message": f"The {config['validation']['block_seconds']:g}-second groups are fixed recording intervals, not verified biological bouts. A separate {config['validation']['gap_seconds']:g}-second embargo removes nearby training rows. Temporal dependence beyond these boundaries can remain; this design does not hold out whole animals."})
     notices.append({"code": "small_sample", "message": f"{len(animals)} animals give limited independent replication. Report per-animal and bout support; conditional bootstrap intervals do not include retraining uncertainty."})
@@ -798,7 +803,8 @@ def _verify_feature_isolation(rows, batch, config):
         "filter_support_within_partition": True, "processing_runs_within_partition": True,
         "effective_sensor_flags": effective_sensor_flags(config),
         "static_acceleration_computed": batch.diagnostics["static_acceleration_computed"],
-        "scope": "Recorded bounds conservatively contain all newly applied SG, static-estimation and vector-change support; all remain inside the supplied raw partition."}
+        "multitemporal": config["features"].get("multitemporal", "off"),
+        "scope": "Recorded bounds conservatively contain all newly applied SG, static-estimation, vector-change and optional multitemporal context support; all remain inside the supplied raw partition."}
 
 
 def _folds(frame, config, inner=False):

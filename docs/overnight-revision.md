@@ -90,6 +90,30 @@ needs to make the manuscript's description consistent.
 
 ## What to open in the morning
 
+### Optional temporal-context comparison after the queue
+
+Below the overnight controls, **Additional temporal-context test** adds a separate
+two-stage XGBoost experiment. You can queue it while the parent is running. It
+waits until all of that parent's stages have completed; a paused or unsuccessful
+parent must first be resumed and completed. It does not consume fitting resources
+concurrently with the overnight worker or alter its frozen plan.
+
+The child refits the one-second local reference and compares it with the same
+49 features plus 55 duration-weighted features from centered 3-, 10- and 30-second
+contexts. Seven classes, seven held-out animals, three inner animal-grouped folds
+and twenty Macro-F1 tuning trials remain fixed. The total additional budget is
+854 model fits. Context can include later sensor observations, so this is an
+offline sensitivity test. It has its own status, controls, download and comparison
+report; it never automatically changes the primary manuscript result.
+
+Complete a running overnight analysis before updating the repository and
+restarting the launcher. A completed older run can serve as the parent; old
+unfinished checkpoints keep their source-compatibility checks. See the
+[multitemporal feature specification](multitemporal-features.md) for the exact
+formulas, literature, timing assumptions and matched-comparison design.
+
+### The original revision brief
+
 Start with **`overnight/artifacts/revision/index.html`** (or **Open the revision brief** in the browser). It is an offline report with stage
 status, the primary summary and links to existing publication figures and tables.
 

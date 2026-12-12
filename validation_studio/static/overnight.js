@@ -14,7 +14,7 @@
     const date = new Date(value);
     return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : String(value);
   };
-  const statuses = {pending:'Queued',ready:'Ready',running:'Running',queued:'Queued',completed:'Complete',failed:'Needs attention',needs_attention:'Needs attention',blocked:'Blocked',paused:'Paused',pausing:'Pausing',cancelled:'Stopped',interrupted:'Interrupted',partial:'Partial',not_run:'Not run',skipped:'Not run',budget_paused:'Budget reached',deferred:'Deferred'};
+  const statuses = {pending:'Queued',waiting:'Waiting for overnight completion',ready:'Ready',running:'Running',queued:'Queued',completed:'Complete',failed:'Needs attention',needs_attention:'Needs attention',blocked:'Blocked',paused:'Paused',pausing:'Pausing',cancelled:'Stopped',interrupted:'Interrupted',partial:'Partial',not_run:'Not run',skipped:'Not run',budget_paused:'Budget reached',deferred:'Deferred'};
   const pill = status => `<span class="pill ${esc(status || 'neutral')}">${esc(statuses[status] || status || 'Ready')}</span>`;
   const PREVIEW = [
     {id:'primary',label:'Independent validation of the primary model',reason:'1-second output, all study animals held out in turn, with a matched Random Forest comparison.',required:true},
@@ -24,7 +24,7 @@
     {id:'secondary',label:'Complete the remaining sensitivity checks',reason:'2- and 3-second output epochs, axes-only features, then 0.1-second epochs if time remains.',required:false}
   ];
   const emptyOutputsHTML = $('outputs').innerHTML;
-  const state = {token:'',service:null,overview:null,dataset:null,plan:null,run:null,activeRun:null,busy:'Connecting to Studio',error:'',notice:'',hours:12,poll:null,refreshing:false,suppressAutoRun:false,selectedRunId:null};
+  const state = {token:'',service:null,overview:null,dataset:null,plan:null,run:null,child:null,activeRun:null,busy:'Connecting to Studio',error:'',notice:'',hours:12,poll:null,refreshing:false,suppressAutoRun:false,selectedRunId:null};
 
   async function api(path, {method='GET',body,form=false}={}) {
     const headers = {};
@@ -187,16 +187,44 @@
   }
 
   function renderHistory() {
-    const runs=list(state.overview?.runs);
+    const runs=list(state.overview?.runs).filter(run=>run.kind!=='multitemporal');
     $('history-count').textContent=runs.length?`(${runs.length})`:'';
     $('history-content').innerHTML=runs.length?runs.slice(0,12).map(run=>`<div class="history-row"><div><strong>${overnight(run)?'Overnight revision':'Advanced analysis'}</strong><p class="filename">${esc(run.filename || 'Saved study data')}</p><p>${esc(stamp(run.created_at))}${run.demo?' · Synthetic demonstration':''}</p></div><div class="history-meta">${pill(run.status)}${overnight(run)&&identifier(run.id)?`<button class="button secondary" data-action="view-run" data-run="${run.id}"${state.busy?' disabled':''}>${state.run?.id===run.id?'Selected':'View'}</button>`:'<a href="/index.html#run">Advanced ↗</a>'}</div></div>`).join(''):'<p class="muted">No saved runs yet. Your first overnight run will appear here.</p>';
+  }
+  function renderTemporal() {
+    const child=state.child?.parent_run_id===state.run?.id ? state.child : null;
+    const available=!!state.service&&!!state.overview&&overnight(state.run)&&identifier(state.run?.id);
+    const newCompatible=!!child?.compatibility?.can_create_new;
+    $('temporal-add').disabled=!!state.busy || !available || !!child&&!newCompatible;
+    $('temporal-add').textContent=newCompatible?'Prepare new compatible test':child?'Additional test saved':complete(state.run)?'Start additional temporal-context test':'Add after the overnight run';
+    $('temporal-help').textContent=!available?'Start or select an overnight run first. This separate comparison waits until every overnight stage has finished.':
+      newCompatible?'The saved additional test belongs to earlier software. Prepare a new fixed comparison; its existing results and the overnight revision are preserved.':
+      child?'The additional test is saved with this overnight run. You can close the browser tab; keep the launcher open.':
+      complete(state.run)?'One click schedules the fixed comparison when the worker is free. Both models are fitted afresh.':
+      'You can add this now. It waits through pauses or failed stages until the entire overnight revision is complete.';
+    $('temporal-progress').hidden=!child;
+    $('temporal-progress').innerHTML=child?pill(child.status)+`<p>${esc(child.error || child.progress?.message || '')}</p>`:'';
+    const ongoing=active(child)||child?.status==='waiting';
+    $('temporal-pause').hidden=!ongoing||child?.status==='cancelling';
+    $('temporal-pause').disabled=!!state.busy || child?.status==='pausing';
+    $('temporal-resume').hidden=!child||!['paused','failed','needs_attention','interrupted','cancelled','blocked'].includes(child.status);
+    $('temporal-resume').disabled=!!state.busy||child?.compatibility?.compatible===false;
+    $('temporal-cancel').hidden=!child||!['waiting','queued','running','pausing','paused','blocked'].includes(child.status);
+    $('temporal-cancel').disabled=!!state.busy;
+    const packet=child?.result?.temporal_packet || {};
+    const report=artifactUrl(packet.report_html,true,child);
+    let output=report?`<p><a href="${esc(report)}" target="_blank" rel="noopener">Open temporal-context comparison ↗</a></p>`:'';
+    const coverage=artifactUrl(packet.coverage_csv,false,child);
+    if(coverage)output+=`<p><a href="${esc(coverage)}" download>Context coverage by animal and behavior ↓</a></p>`;
+    if(child&&!active(child)&&child.status!=='waiting'&&identifier(child.id))output+=`<p><a href="/api/runs/${child.id}/download">Download ${complete(child)?'additional results':'saved additional evidence'} (.zip) ↓</a></p>`;
+    $('temporal-outputs').innerHTML=output;
   }
   function render() {
     $('error').hidden=!state.error;
     $('error').innerHTML=state.error?`${esc(state.error)}${!state.service||!state.overview?'<br><button class="button secondary small-button" data-action="reconnect">Reconnect to Studio</button>':''}`:'';
     $('notice').hidden=!state.notice;
     $('notice').textContent=state.notice;
-    renderControls();renderStages();renderOutputs();renderAssumptions();renderHistory();
+    renderControls();renderStages();renderOutputs();renderAssumptions();renderHistory();renderTemporal();
   }
 
   function applyOverview(value,{initial=false}={}) {
@@ -228,6 +256,7 @@
       if (identifier(state.run?.id)) {
         const value=await api(`/api/runs/${state.run.id}`);
         if (overnight(value)) state.run=value;
+        state.child=(await api(`/api/runs/${state.run.id}/multitemporal`)).run || null;
       }
       if (initial) await loadPlan();
     } finally {state.refreshing=false;}
@@ -312,7 +341,7 @@
     try {
       const body=new FormData();body.append('file',file);
       state.dataset=await api('/api/datasets',{method:'POST',body,form:true});
-      state.run=null;state.selectedRunId=null;state.plan=null;state.suppressAutoRun=true;
+      state.run=null;state.child=null;state.selectedRunId=null;state.plan=null;state.suppressAutoRun=true;
       history.replaceState(null,'','/overnight.html');
       await loadPlan();
       state.notice='The uploaded study data are selected. The fixed revision plan is ready to inspect below.';
@@ -327,6 +356,7 @@
       const value=await api(`/api/runs/${id}`);
       if (!overnight(value)) throw new Error('Open this older analysis in the advanced workspace.');
       state.run=value;state.selectedRunId=id;state.plan=null;
+      state.child=(await api(`/api/runs/${id}/multitemporal`)).run || null;
       state.dataset=list(state.overview?.datasets).find(d=>d.id===value.dataset_id)||null;
       history.replaceState(null,'',`/overnight.html?run=${encodeURIComponent(id)}`);
     } catch(error) {state.error=error.message;}
@@ -335,9 +365,23 @@
 
   async function newRun() {
     if (state.busy || currentActive() && overnight(currentActive())) return;
-    state.run=null;state.selectedRunId=null;state.plan=null;state.suppressAutoRun=true;state.error='';state.notice='A new run will preserve every previous result. The same fixed analysis plan will be checked again.';
+    state.run=null;state.child=null;state.selectedRunId=null;state.plan=null;state.suppressAutoRun=true;state.error='';state.notice='A new run will preserve every previous result. The same fixed analysis plan will be checked again.';
     history.replaceState(null,'','/overnight.html');
     try {await loadPlan();}catch(error){state.error=error.message;}finally{state.busy=null;render();}
+  }
+
+  async function temporalAction(action) {
+    if(state.busy||!overnight(state.run)||!identifier(state.run?.id))return;
+    const child=state.child?.parent_run_id===state.run.id?state.child:null;
+    if(action==='add'&&child&&!child.compatibility?.can_create_new||action!=='add'&&!identifier(child?.id))return;
+    state.busy=action==='add'?'Saving the additional test':action==='resume'?'Resuming the additional test':action==='pause'?'Requesting an additional-test pause':'Stopping the additional test';
+    state.error='';render();
+    try {
+      state.child=await api(action==='add'?`/api/runs/${state.run.id}/multitemporal`:`/api/runs/${child.id}/${action}`,{method:'POST',body:{}});
+      state.notice=action==='add'?'The additional test is saved. It starts only after every stage of this overnight revision has completed.':action==='cancel'?'The additional test is stopped. The overnight revision is unchanged.':'The additional-test request was saved; verified completed folds remain available.';
+      await refresh();
+    } catch(error){state.error=error.message;}
+    finally{state.busy=null;render();}
   }
 
   document.addEventListener('click',event=>{
@@ -350,10 +394,14 @@
     else if (action==='upload' && !state.busy && !(currentActive() && overnight(currentActive()))) $('dataset-file').click();
     else if (action==='view-run') void viewRun(button.dataset.run);
     else if (action==='new-run') void newRun();
+    else if (action==='temporal-add') void temporalAction('add');
+    else if (action==='temporal-pause') void temporalAction('pause');
+    else if (action==='temporal-resume') void temporalAction('resume');
+    else if (action==='temporal-cancel') void temporalAction('cancel');
   });
   $('dataset-file').addEventListener('change',event=>void upload(event.target.files[0]));
   window.addEventListener('focus',()=>{if(!state.busy&&state.service&&state.overview)void refresh().then(render).catch(error=>{state.error=error.message;render();});});
   // Read-only state is useful for support and browser regressions; no action hook.
-  window.OvernightStudio={getState:()=>JSON.parse(JSON.stringify({ready:!!state.service&&!!state.overview,busy:state.busy,dataset:state.dataset,plan:state.plan,run:state.run,activeRun:state.activeRun,error:state.error}))};
+  window.OvernightStudio={getState:()=>JSON.parse(JSON.stringify({ready:!!state.service&&!!state.overview,busy:state.busy,dataset:state.dataset,plan:state.plan,run:state.run,child:state.child,activeRun:state.activeRun,error:state.error}))};
   void connect();
 })();

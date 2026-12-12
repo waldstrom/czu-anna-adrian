@@ -153,6 +153,28 @@ def test_full_comment_sources_measured_prose_and_undefined_metrics(tmp_path):
     assert any(row["id"] == "F03" and row["url"] is None for row in review["figures"])
 
 
+def test_multitemporal_manuscript_prose_keeps_target_and_context_distinct(tmp_path):
+    from validation_studio.features import feature_spec
+    folder = tmp_path / "context"
+    record, config = analysis_record(folder)
+    config["timestamp_policy"] = "uniform_within_second"
+    config["features"]["multitemporal"] = "context_v1"
+    write_json(folder / "config.json", config)
+    # The full heterogeneous schema is handled by pandas as in the engine.
+    import pandas as pd
+    pd.DataFrame(feature_spec(config)).to_csv(folder / "feature_definitions.csv", index=False)
+    primary = {"id": "context-1s", "label": "Temporal context", "result": record,
+               "config": config, "folder": folder, "artifacts_path": "."}
+    sections = manuscript._sections(primary, [primary], record, folder, {}, True)
+    text = sections["text"]
+    assert "104 candidate" in text["processing"]
+    assert "49 local" in text["processing"] and "55 duration-weighted" in text["processing"]
+    assert "static estimator and sample-index filtering remained unchanged" in text["features"]
+    assert "unchanged Other policy" in text["features"]
+    assert "3-, 10- and 30-second" in text["prediction_resolution"]
+    assert "not independent observations" in text["prediction_resolution"]
+
+
 def test_fingerprint_changes_for_evidence_drafts_and_metadata_but_not_output_bookkeeping(tmp_path, monkeypatch):
     root = completed_fixture(tmp_path / "run")
     original = manuscript.build_manuscript_review(root)

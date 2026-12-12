@@ -116,6 +116,9 @@ def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> 
     frequency_text = (f"The nominal acquisition/target settings were {config['sampling_hz']}/{f['target_hz']} Hz and specify an optional row-thinning ratio, not a measured retained frequency. Feature windows use reconstructed elapsed time and variable actual sample counts. Any enabled sample-index Savitzky–Golay filtering has variable physical duration; any centered static estimate uses the reconstructed clock."
                       if reconstructed else f"The configured acquisition frequency was {config['sampling_hz']} Hz; retained samples were processed at {f['target_hz']} Hz.")
     strategy = {"leave_one_animal_out": "leave-one-animal-out cross-validation", "stratified_group": "stratified group cross-validation with complete animals held out", "blocked_time": "blocked-time cross-validation with whole recording blocks held out"}[v["strategy"]]
+    context_text = ("This exploratory context_v1 representation retained the 49 local features and added 55 sensor-context features over centered 3-, 10- and 30-second neighborhoods, giving 104 candidate columns. Only the new context summaries were duration weighted; the existing local statistics, static estimator and sample-index filtering retained their definitions. Context included earlier and later sensor observations, so this is offline classification rather than real-time one-second latency. Within data retained by the unchanged Other policy, neighboring behavior labels and annotation bouts did not define context. Continuous recording and partition boundaries clipped context; coverage and full filter support were audit metadata, not predictors. The one-second interval denotes the target and output resolution, not the full predictor-support duration."
+                    if f.get("multitemporal", "off") == "context_v1" else "")
+    window_role = "Target windows" if context_text else "Feature windows"
     text = f"""# Run-specific Methods and Results draft
 
 {study}## Input and validation
@@ -130,7 +133,9 @@ Performance was evaluated using {strategy}, with {summary.get('outer_folds')} ou
 
 ## Feature construction
 
-{frequency_text} Feature windows spanned {f['window_seconds']} s with a stride of {f['stride_seconds']} s. {smoothing_text} {static_text} {vedba_text} The supplied VeDBA column was not used. {sensor_text} Feature set: {f['feature_set']}; sensor-frame pitch/roll enabled: {f['include_pose']}. Candidate feature formulas and minimum actual sample counts for their statistics are in `feature_definitions.csv`; actual per-window availability and training-column selection remain separate.
+{frequency_text} {window_role} spanned {f['window_seconds']} s with a stride of {f['stride_seconds']} s. {smoothing_text} {static_text} {vedba_text} The supplied VeDBA column was not used. {sensor_text} Feature set: {f['feature_set']}; sensor-frame pitch/roll enabled: {f['include_pose']}. Candidate feature formulas and minimum actual sample counts for their statistics are in `feature_definitions.csv`; actual per-window availability and training-column selection remain separate.
+
+{context_text}
 
 Other-label policy was `{config['other_policy']}` and transition-window policy was `{f['transition_policy']}`. Undefined higher moments were missing; columns entirely undefined in training were removed and remaining missing features used training-only median imputation. Report these rules and all exclusions together with the final animal/class/bout support.
 

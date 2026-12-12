@@ -9,7 +9,7 @@ const vm=require('node:vm');
 const root=path.resolve(__dirname,'..');
 const html=fs.readFileSync(path.join(root,'validation_studio/static/overnight.html'),'utf8');
 const script=fs.readFileSync(path.join(root,'validation_studio/static/overnight.js'),'utf8');
-const studyId='a'.repeat(32),runId='b'.repeat(32),oldId='c'.repeat(32);
+const studyId='a'.repeat(32),runId='b'.repeat(32),oldId='c'.repeat(32),childId='e'.repeat(32);
 const clone=value=>JSON.parse(JSON.stringify(value));
 const study={id:studyId,filename:'XGB_all_logger.csv',demo:false,created_at:'2026-12-11T18:00:00Z'};
 const stages=[{id:'primary',label:'Primary 1-second validation',reason:'Independent animal validation.',required:true,status:'pending'},{id:'no_mag',label:'Remove magnetometer',reason:'Sensor contribution.',required:true,status:'pending'}];
@@ -22,6 +22,7 @@ async function load(f,query='') {
   for(const match of html.matchAll(/\bid="([^"]+)"/g))elements[match[1]]={id:match[1],innerHTML:'',textContent:'',hidden:false,disabled:false,dataset:{},value:match[1]==='hours'?'12':'',listeners:{},focus(){this.focused=true;},click(){this.clicked=true;},addEventListener(name,fn){this.listeners[name]=fn;},closest(){return this;}};
   elements.primary.dataset.action='start';elements.stop.dataset.action='pause';
   elements['choose-file'].dataset.action='upload';elements['new-run'].dataset.action='new-run';
+  for(const action of ['add','pause','resume','cancel'])elements['temporal-'+action].dataset.action='temporal-'+action;
   const document={getElementById:id=>{assert(elements[id],`Missing HTML element: ${id}`);return elements[id];},addEventListener:(name,fn)=>events[name]=fn};
   const context={document,URLSearchParams,FormData,Date,console,location:{search:query},history:{replaceState(){}},setTimeout:()=>1,clearTimeout:()=>{},addEventListener(){}};
   context.window=context;
@@ -39,6 +40,13 @@ async function load(f,query='') {
     }
     else if(url===`/api/runs/${runId}/resume`){f.runs.find(r=>r.id===runId).status='running';value=f.runs.find(r=>r.id===runId);}
     else if(url===`/api/runs/${runId}/pause`){f.runs.find(r=>r.id===runId).status='pausing';value=f.runs.find(r=>r.id===runId);}
+    else if(url===`/api/runs/${runId}/multitemporal`){
+      if(method==='POST'){f.child=f.child||{id:childId,parent_run_id:runId,kind:'multitemporal',status:'waiting',progress:{message:'Waiting for every overnight stage.'}};value=f.child;}
+      else value={run:f.child||null};
+    }
+    else if(url===`/api/runs/${childId}/pause`){f.child.status='paused';value=f.child;}
+    else if(url===`/api/runs/${childId}/resume`){f.child.status='waiting';value=f.child;}
+    else if(url===`/api/runs/${childId}/cancel`){f.child.status='cancelled';value=f.child;}
     else if(url.startsWith('/api/runs/')){value=f.runs.find(r=>url===`/api/runs/${r.id}`);if(!value)throw Error('Unknown run route '+url);}
     else throw Error('Unexpected API request: '+url);
     return {ok:status===200,status,json:async()=>clone(value)};
@@ -61,6 +69,22 @@ async function load(f,query='') {
   assert.equal(fresh.requests.filter(r=>r.url.endsWith('/cancel')).length,0);
   assert(fresh.requests.filter(r=>r.method==='POST').every(r=>r.headers['x-studio-token']==='session'));
   pass('Actual data auto-selected; one start; CSRF preserved; soft pause without cancellation');
+
+  const extra=await load(fixture({runs:[run('running')]}));
+  assert.equal(extra.elements['temporal-add'].disabled,false);
+  await extra.click('temporal-add');
+  assert.equal(extra.state().child.status,'waiting');
+  assert.equal(extra.state().run.status,'running');
+  assert.match(extra.elements['temporal-progress'].innerHTML,/Waiting for overnight completion/);
+  await extra.click('temporal-add');
+  assert.equal(extra.requests.filter(r=>r.url.endsWith('/multitemporal')&&r.method==='POST').length,1);
+  await extra.click('temporal-pause');assert.equal(extra.state().child.status,'paused');
+  await extra.click('temporal-resume');assert.equal(extra.state().child.status,'waiting');
+  await extra.click('temporal-cancel');assert.equal(extra.state().child.status,'cancelled');
+  assert.equal(extra.state().run.status,'running');
+  assert.equal(extra.requests.filter(r=>r.url===`/api/runs/${runId}/cancel`).length,0);
+  assert(html.indexOf('id="temporal-panel"')>html.indexOf('id="primary"'));
+  pass('Optional context test queues once below overnight controls; child controls never alter its parent');
 
   const empty=await load(fixture({datasets:[]}));await empty.click('primary');
   assert.equal(empty.state().run.status,'running');assert.equal(empty.requests.filter(r=>r.url==='/api/study-data/import').length,1);

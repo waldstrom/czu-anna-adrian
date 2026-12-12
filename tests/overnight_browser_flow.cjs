@@ -8,7 +8,7 @@ const path = require('node:path');
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(__dirname,'..');
 const base = 'http://127.0.0.1:8765';
-const studyId='a'.repeat(32), demoId='d'.repeat(32), runId='b'.repeat(32), oldId='c'.repeat(32);
+const studyId='a'.repeat(32), demoId='d'.repeat(32), runId='b'.repeat(32), oldId='c'.repeat(32), childId='e'.repeat(32);
 const study={id:studyId,filename:'XGB_all_logger.csv',demo:false,created_at:'2026-12-11T18:00:00Z'};
 const stages=[
   {id:'primary',label:'Primary 1-second validation',reason:'Leave one animal out, XGBoost and matched Random Forest.',required:true,status:'pending'},
@@ -62,6 +62,13 @@ const makeRun=(status='running')=>({id:runId,dataset_id:studyId,filename:study.f
       }
       if(pathname===`/api/runs/${runId}/resume`) {f.runs[0].status='running';return json(f.runs[0]);}
       if(pathname===`/api/runs/${runId}/pause`) {f.runs[0].status='pausing';return json(f.runs[0]);}
+      if(pathname===`/api/runs/${runId}/multitemporal`) {
+        if(request.method()==='POST') {f.child=f.child||{id:childId,parent_run_id:runId,kind:'multitemporal',status:'waiting',progress:{message:'Waiting for all overnight stages.'}};return json(f.child);}
+        return json({run:f.child||null});
+      }
+      if(pathname===`/api/runs/${childId}/pause`) {f.child.status='paused';return json(f.child);}
+      if(pathname===`/api/runs/${childId}/resume`) {f.child.status='waiting';return json(f.child);}
+      if(pathname===`/api/runs/${childId}/cancel`) {f.child.status='cancelled';return json(f.child);}
       if(pathname.startsWith('/api/runs/')&&request.method()==='GET') {
         const saved=f.runs.find(r=>pathname===`/api/runs/${r.id}`);
         if(saved)return json(saved);
@@ -95,6 +102,31 @@ const makeRun=(status='running')=>({id:runId,dataset_id:studyId,filename:study.f
     assert.equal(await normal.page.locator('#stop').isDisabled(),true);
     pass('Automatically selects actual study data, freezes server choices, starts once, and requests a soft pause without cancelling');
     await finish(normal);
+
+    const extra=await session(fixture({runs:[makeRun('running')]}));
+    assert.equal(await extra.page.locator('#temporal-add').isEnabled(),true);
+    const above=await extra.page.locator('#primary').boundingBox(),below=await extra.page.locator('#temporal-add').boundingBox();
+    assert(below.y>above.y);
+    await extra.page.locator('#temporal-add').click();
+    await extra.page.waitForFunction(()=>OvernightStudio.getState().child?.status==='waiting'&&!OvernightStudio.getState().busy);
+    assert.equal(await extra.page.locator('#temporal-add').isDisabled(),true);
+    assert.equal(extra.requests.filter(r=>r.path.endsWith('/multitemporal')&&r.method==='POST').length,1);
+    assert.equal(await extra.page.evaluate(()=>OvernightStudio.getState().run.status),'running');
+    await extra.page.locator('#temporal-pause').click();
+    await extra.page.waitForFunction(()=>OvernightStudio.getState().child?.status==='paused'&&!OvernightStudio.getState().busy);
+    await extra.page.locator('#temporal-resume').click();
+    await extra.page.waitForFunction(()=>OvernightStudio.getState().child?.status==='waiting'&&!OvernightStudio.getState().busy);
+    await extra.page.reload();
+    await extra.page.waitForFunction(()=>OvernightStudio.getState().child?.status==='waiting'&&!OvernightStudio.getState().busy);
+    await screenshot(extra,'temporal-context-waiting-desktop');
+    await extra.page.setViewportSize({width:390,height:844});
+    assert.equal(await extra.page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false);
+    await screenshot(extra,'temporal-context-waiting-mobile');
+    await extra.page.locator('#temporal-cancel').click();
+    await extra.page.waitForFunction(()=>OvernightStudio.getState().child?.status==='cancelled'&&!OvernightStudio.getState().busy);
+    assert.equal(extra.requests.filter(r=>r.path===`/api/runs/${runId}/cancel`).length,0);
+    pass('Additional context button is below overnight controls; queue persists on reload, pauses/resumes/stops independently, and fits mobile');
+    await finish(extra);
 
     const empty=await session(fixture({datasets:[]}));
     await empty.page.locator('#primary').click();

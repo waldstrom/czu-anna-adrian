@@ -30,6 +30,7 @@ from .author_metadata import parse_metadata, template
 from .runtime import digest, now, read_json, write_json, visible_artifact
 
 ACTIVE = {"queued", "running", "cancelling", "pausing"}
+PERSISTENT_KINDS = {"overnight", "multitemporal"}
 MAX_UPLOAD = 512 * 1024 * 1024
 
 
@@ -132,26 +133,41 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         except ValueError:
             return True
 
+    def dispatch_queue():
+        # A child dependency is a completed scientific queue, not merely an
+        # idle process. Paused/failed parents must never release their child.
+        with job_lock:
+            if worker_busy():
+                return
+            waiting = []
+            for status_path in runs.glob("*/status.json"):
+                value = read_json(status_path, {})
+                if value.get("kind") == "multitemporal" and value.get("status") in {"waiting", "queued"}:
+                    from .multitemporal import dependency_state, verify_request
+                    dependency = dependency_state(status_path.parent)
+                    value.update(status=dependency["status"], dependency=dependency,
+                        progress={**value.get("progress", {}), "stage": dependency["status"], "message": dependency["message"]})
+                    if dependency["ready"]:
+                        try:
+                            verify_request(status_path.parent, require_parent=True)
+                        except (ValueError, KeyError, OSError) as exc:
+                            value.update(status="blocked", error=str(exc))
+                    write_json(status_path, value)
+                if value.get("kind") in PERSISTENT_KINDS and value.get("status") == "queued":
+                    waiting.append((value.get("created_at", ""), status_path.parent, value))
+            if not waiting:
+                return
+            _, directory, value = sorted(waiting, key=lambda row: row[0])[0]
+            try:
+                launch_worker(directory)
+            except OSError as exc:
+                value.update(status="failed", error=f"Could not start worker: {exc}", updated_at=now())
+                write_json(directory / "status.json", value)
+
     def start_queued():
-        # One persistent queue lane: queued overnight work starts even if the
-        # browser tab has closed. Existing model jobs are allowed to finish.
+        # The queue lives on disk and continues without an open browser tab.
         while not service_stopping.wait(1):
-            with job_lock:
-                if worker_busy():
-                    continue
-                waiting = []
-                for status_path in runs.glob("*/status.json"):
-                    value = read_json(status_path, {})
-                    if value.get("kind") == "overnight" and value.get("status") == "queued":
-                        waiting.append((value.get("created_at", ""), status_path.parent, value))
-                if not waiting:
-                    continue
-                _, directory, value = sorted(waiting, key=lambda row: row[0])[0]
-                try:
-                    launch_worker(directory)
-                except OSError as exc:
-                    value.update(status="failed", error=f"Could not start worker: {exc}", updated_at=now())
-                    write_json(directory / "status.json", value)
+            dispatch_queue()
 
     def entity(parent: Path, identifier: str) -> Path:
         if not isinstance(identifier, str) or len(identifier) != 32 or any(c not in "0123456789abcdef" for c in identifier):
@@ -183,7 +199,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     write_json(path, value)
         for status_path in runs.glob("*/status.json"):
             value = read_json(status_path, {})
-            if (value.get("kind") == "overnight" and value.get("status") in ACTIVE
+            if (value.get("kind") in PERSISTENT_KINDS
                     and status_path.parent.name not in processes and external_overnight_alive(status_path.parent)):
                 return True
         return False
@@ -192,6 +208,13 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         path = entity(runs, identifier)
         (path / "cancel.requested").touch()
         process = processes.get(identifier)
+        if (not process and read_json(path / "status.json", {}).get("kind") in PERSISTENT_KINDS
+                and external_overnight_alive(path)):
+            value = read_json(path / "status.json", {"id": identifier})
+            value.update(status="cancelling", updated_at=now(), finished_at=None,
+                         error="Cancellation requested. The inherited worker is still stopping; its output remains locked.")
+            write_json(path / "status.json", value)
+            return
         if process and process.poll() is None:
             process.terminate()
             try:
@@ -209,15 +232,15 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         # Never mistake a stale running marker for a successful or resumed run.
         for status_file in runs.glob("*/status.json"):
             value = read_json(status_file, {})
-            if value.get("kind") == "overnight" and value.get("status") == "queued":
+            if value.get("kind") in PERSISTENT_KINDS and value.get("status") in {"queued", "waiting"}:
                 continue
-            if value.get("kind") == "overnight" and value.get("status") in ACTIVE and external_overnight_alive(status_file.parent):
+            if value.get("kind") in PERSISTENT_KINDS and value.get("status") in ACTIVE and external_overnight_alive(status_file.parent):
                 continue
             if value.get("status") in ACTIVE:
                 (status_file.parent / "cancel.requested").touch()
                 value.update(status="interrupted", updated_at=now(),
                     error=("A previous service stopped. Resume the overnight queue to reuse its verified completed folds."
-                           if value.get("kind") == "overnight" else
+                           if value.get("kind") in PERSISTENT_KINDS else
                            "A previous service stopped before completion. Start a new run; no automatic resumption was attempted."))
                 write_json(status_file, value)
         service_stopping.clear()
@@ -234,6 +257,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     app.state.data_dir = root
     app.state.build_id = build_id
     app.state.instance_id = uuid.uuid4().hex
+    app.state.dispatch_queue = dispatch_queue
     identity = {"application": "Deer Validation Studio", "version": __version__, "build_id": build_id,
                 "instance_id": app.state.instance_id, "process_id": os.getpid(), "ready": True,
                 "source_directory": str(Path(__file__).resolve().parent.parent),
@@ -485,12 +509,16 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         if value.get("status") in ACTIVE and process and process.poll() is not None:
             value.update(status="failed", error=f"Worker stopped unexpectedly (exit {process.returncode}); inspect the run log.", updated_at=now())
             write_json(directory / "status.json", value)
+        if (value.get("status") == "cancelling" and value.get("kind") in PERSISTENT_KINDS
+                and not process and not external_overnight_alive(directory)):
+            value.update(status="cancelled", updated_at=now(), finished_at=now(), error="Cancelled by the user.")
+            write_json(directory / "status.json", value)
         if include_result:
             value["result"] = read_json(directory / "result.json")
             request = read_json(directory / "request.json", {})
             value["config"] = request.get("config")
             value["campaign"] = request.get("campaign")
-            if request.get("kind") == "overnight":
+            if request.get("kind") in PERSISTENT_KINDS:
                 value["plan"] = request.get("plan")
             value["metadata_validation"] = request.get("metadata", {}).get("validation")
             log = directory / "worker.log"
@@ -568,9 +596,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         with job_lock:
             directory = entity(runs, identifier)
             value = run_state(identifier, False)
-            if value.get("kind") != "overnight":
+            if value.get("kind") not in PERSISTENT_KINDS:
                 raise HTTPException(422, "This pause action is for the overnight queue. Existing manual runs retain their own controls.")
-            if value.get("status") in ACTIVE:
+            if value.get("status") in ACTIVE or value.get("status") == "waiting":
                 (directory / "pause.requested").touch()
                 process = processes.get(identifier)
                 live = bool(process and process.poll() is None) or external_overnight_alive(directory)
@@ -586,24 +614,30 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             directory = entity(runs, identifier)
             value = run_state(identifier, False)
             request = read_json(directory / "request.json", {})
-            if request.get("kind") != "overnight":
+            if request.get("kind") not in PERSISTENT_KINDS:
                 raise HTTPException(422, "Only overnight queues have compatible fold checkpoints. Your previous manual run is preserved.")
             if value.get("status") in ACTIVE or value.get("status") == "completed":
                 return run_state(identifier)
             try:
-                verify_request(request)
+                if request.get("kind") == "multitemporal":
+                    from .multitemporal import verify_request as verify_child
+                    verify_child(directory, request)
+                else:
+                    verify_request(request)
                 with run_lock(directory):
                     pass
-                request["hours"] = checked_hours((payload or {}).get("hours", DEFAULT_HOURS))
+                request["hours"] = (DEFAULT_HOURS if request.get("kind") == "multitemporal" else
+                                    checked_hours((payload or {}).get("hours", DEFAULT_HOURS)))
             except (ValueError, OSError) as exc:
                 raise HTTPException(409, str(exc)) from exc
             (directory / "pause.requested").unlink(missing_ok=True)
             (directory / "cancel.requested").unlink(missing_ok=True)
-            value.update(status="queued", error=None, finished_at=None, updated_at=now())
+            value.update(status="waiting" if request.get("kind") == "multitemporal" else "queued",
+                         error=None, finished_at=None, updated_at=now())
             value["progress"] = {"stage": "queued", "message": "Resuming verified folds when the current worker has finished", "completed": 0, "total": 1}
             write_json(directory / "request.json", request)
             write_json(directory / "status.json", value)
-            if not worker_busy():
+            if request.get("kind") != "multitemporal" and not worker_busy():
                 try:
                     launch_worker(directory)
                 except OSError as exc:
@@ -611,6 +645,53 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     write_json(directory / "status.json", value)
                     raise HTTPException(500, value["error"]) from exc
             return run_state(identifier)
+
+    @app.get("/api/runs/{identifier}/multitemporal")
+    def temporal_child(identifier: str):
+        entity(runs, identifier)
+        children = [(read_json(p, {}), p.parent) for p in runs.glob("*/status.json")]
+        children = [(v, p) for v, p in children if v.get("kind") == "multitemporal" and v.get("parent_run_id") == identifier]
+        if children:
+            _, directory = max(children, key=lambda item: (item[0].get("created_at", ""), item[1].name))
+            value = run_state(directory.name)
+            try:
+                from .multitemporal import analysis_identity
+                saved = read_json(directory / "request.json", {}).get("plan", {}).get("analysis_identity")
+                compatible = saved == analysis_identity()
+                value["compatibility"] = {"compatible": compatible,
+                    "can_create_new": not compatible and value["status"] not in ACTIVE,
+                    "reason": None if compatible else "The saved additional test uses earlier analysis code or numerical software. A new fixed comparison keeps its existing files intact."}
+            except (ValueError, OSError) as exc:
+                value["compatibility"] = {"compatible": False, "can_create_new": False, "reason": str(exc)}
+            return {"run": value}
+        return {"run": None}
+
+    @app.post("/api/runs/{identifier}/multitemporal")
+    def add_temporal_child(identifier: str, payload: dict = Body(default=None)):
+        from .multitemporal import build_plan, initialize_run
+        if payload:
+            raise HTTPException(422, "This additional test has fixed settings; no model options are accepted.")
+        parent = entity(runs, identifier)
+        with job_lock:
+            # One child per parent and current frozen plan. A software update
+            # may create a fresh comparison without altering old checkpoints.
+            try:
+                plan = build_plan(parent)
+            except (ValueError, KeyError, OSError) as exc:
+                raise HTTPException(422, str(exc)) from exc
+            for status_path in runs.glob("*/status.json"):
+                value = read_json(status_path, {})
+                if value.get("kind") == "multitemporal" and value.get("parent_run_id") == identifier:
+                    if value.get("plan_id") == plan["plan_id"]:
+                        return run_state(status_path.parent.name)
+                    if value.get("status") in ACTIVE or external_overnight_alive(status_path.parent):
+                        raise HTTPException(409, "The earlier additional-test worker must finish or stop before a new compatible comparison can be created.")
+            try:
+                child = runs / uuid.uuid4().hex
+                initialize_run(child, parent, plan=plan)
+            except (ValueError, KeyError, OSError) as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return run_state(child.name)
 
     @app.get("/api/runs")
     def list_runs():
@@ -767,14 +848,14 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     def cancel(identifier: str):
         with job_lock:
             value = run_state(identifier, False)
-            if value["status"] in ACTIVE:
+            if value["status"] in ACTIVE or (value.get("kind") == "multitemporal" and value["status"] in {"waiting", "paused", "blocked"}):
                 terminate(identifier, "cancelled")
         return run_state(identifier)
 
     @app.get("/api/runs/{identifier}/download")
     def download(identifier: str, include_data: bool = False):
         value = run_state(identifier, False)
-        if value["status"] in ACTIVE:
+        if value["status"] in ACTIVE or value.get("kind") in PERSISTENT_KINDS and external_overnight_alive(entity(runs, identifier)):
             raise HTTPException(409, "Wait for the run to finish or cancel it before exporting.")
         directory = entity(runs, identifier)
         target = directory / ("validation-with-data.zip" if include_data else "validation-report.zip")

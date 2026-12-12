@@ -39,6 +39,25 @@ The deadline-focused queue makes **no 1-Hz acquisition or battery-life claim**. 
 
 [Full overnight instructions and output catalog](docs/overnight-revision.md)
 
+### Additional temporal-context test
+
+The button **Additional temporal-context test** below the overnight controls
+queues a separate XGBoost comparison after every stage of the selected overnight
+run is complete. It keeps one-second predictions and all seven behavior classes,
+and compares a newly fitted local reference with **49 local + 55 context
+features** from centered 3-, 10- and 30-second sensor neighborhoods. Both variants
+use the same animal holdouts and inner tuning budget. Results include matched
+differences, class/animal metrics and context coverage; the original primary
+analysis remains the primary result.
+
+This is an exploratory offline sensitivity motivated by the initial reports.
+There is no measured performance improvement for this vector yet. The fixed
+comparison requires 854 model fits; completion time depends on the workstation.
+Finish a currently running overnight analysis before updating its numerical code,
+then restart the launcher to load this addition.
+
+[Scientific rationale, complete formulas, safeguards and manuscript wording](docs/multitemporal-features.md)
+
 For a terminal-only run in the configured environment:
 
 ```bash
@@ -113,6 +132,7 @@ Use a configuration exported from the interface so the column mapping and input 
 | Document | Purpose |
 |---|---|
 | [Validation checks](docs/validation-checks.md) | Recorded engine, service and browser verification |
+| [Multitemporal feature specification](docs/multitemporal-features.md) | Fixed 104-feature XGBoost sensitivity, literature, formulas and matched validation |
 | [Validation Studio guide](docs/validation-studio.md) | Input mapping, validation modes, temporal settings, output files and interpretation |
 | [Reviewer figure/table catalog](docs/reviewer-output-catalog.md) | Automatic outputs, source data, reviewer IDs and prerequisites |
 | [Reviewer response matrix](docs/reviewer-response-matrix.md) | All 32 comments, implementation support and unresolved evidence |

@@ -16,6 +16,9 @@ from scipy.ndimage import uniform_filter1d
 from scipy.signal import savgol_filter
 from scipy.stats import skew, kurtosis
 
+from .multitemporal_features import (build_context_features, context_config_errors,
+                                    context_diagnostics, context_feature_spec)
+
 
 @dataclass
 class FeatureBatch:
@@ -37,6 +40,13 @@ def effective_sensor_flags(config: dict) -> dict:
 
 
 def feature_spec(config: dict) -> list[dict]:
+    errors = context_config_errors(config)
+    if errors:
+        raise ValueError("; ".join(errors))
+    return _local_feature_spec(config) + context_feature_spec(config)
+
+
+def _local_feature_spec(config: dict) -> list[dict]:
     f = config["features"]
     flags = effective_sensor_flags(config)
     hz = float(f["target_hz"])
@@ -96,6 +106,9 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     rows skipped by decimation. They are used only for targets and coverage.
     The point-decimation phase is fixed by the original recording ordinal.
     """
+    errors = context_config_errors(config)
+    if errors:
+        raise ValueError("; ".join(errors))
     if config.get("timestamp_policy") == "uniform_within_second":
         return _extract_reconstructed_features(rows, config, check_cancel)
     f = config["features"]
@@ -105,7 +118,7 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     factor = round(source_hz / hz)
     n, stride = round(f["window_seconds"] * hz), round(f["stride_seconds"] * hz)
     nraw = round(f["window_seconds"] * source_hz)
-    spec = feature_spec(config)
+    spec = _local_feature_spec(config)
     channels = list(dict.fromkeys(s["source"] for s in spec))
     stats = list(dict.fromkeys(s["feature"].split("__", 1)[1] for s in spec))
     Xs, metas, ys = [], [], []
@@ -320,8 +333,10 @@ def _extract_reconstructed_features(rows, config, check_cancel=None):
     f = config["features"]
     flags = effective_sensor_flags(config)
     static_used = flags["include_vedba"] or bool(f.get("include_pose"))
-    spec = feature_spec(config)
-    channels = list(dict.fromkeys(item["source"] for item in spec))
+    local_spec = _local_feature_spec(config)
+    spec = local_spec + context_feature_spec(config)
+    multitemporal = f.get("multitemporal", "off") == "context_v1"
+    channels = list(dict.fromkeys(item["source"] for item in local_spec))
     names = [item["feature"] for item in spec]
     diagnostic = {"raw_rows": len(rows), "windows": 0, "transition_windows_dropped": 0,
         "tie_windows_dropped": 0, "short_runs": 0, "runs": 0, "empty_time_windows_dropped": 0,
@@ -371,7 +386,7 @@ def _extract_reconstructed_features(rows, config, check_cancel=None):
         matrix = np.column_stack([signal[channel] for channel in channels])
         starts, ends = geometry["starts"], geometry["ends"]
         sizes = ends-starts
-        features = {name: np.full(len(starts), np.nan) for name in names}
+        features = {item["feature"]: np.full(len(starts), np.nan) for item in local_spec}
         for size in np.unique(sizes):
             index = np.flatnonzero(sizes == size)
             windows = np.lib.stride_tricks.sliding_window_view(matrix, int(size), axis=0)[starts[index]]
@@ -391,9 +406,24 @@ def _extract_reconstructed_features(rows, config, check_cancel=None):
             diagnostic["sample_count_histogram"][str(size)] = diagnostic["sample_count_histogram"].get(str(size), 0) + len(index)
         left = np.maximum(0, starts-int(f["feature_set"] == "invariant"))
         right = ends-1
+        context_meta = {}
+        if multitemporal:
+            if check_cancel:
+                check_cancel()
+            # The source is the entire continuous run, including samples from
+            # mixed-label windows that are ineligible as center targets. Neither
+            # annotations nor bout IDs enter this sensor-only helper.
+            extra, context_meta, context_left, context_right = build_context_features(
+                retained_times, vals["_sample_end_ns"].to_numpy(dtype=np.int64),
+                acc, base[:,3:6], signal["vedba"], geometry["window_starts"], geometry["window_ends"])
+            features.update(extra)
+            left, right = np.minimum(left, context_left), np.maximum(right, context_right)
         if static_used:
-            left = np.minimum(left, static_left[starts])
-            right = np.maximum(right, static_right[ends-1]-1)
+            # Every context VeDBA sample includes its own static estimate.
+            # Static bounds are monotone along a run, so endpoint expansion
+            # contains the support of all interior samples as well.
+            left = np.minimum(left, static_left[left if multitemporal else starts])
+            right = np.maximum(right, static_right[right if multitemporal else ends-1]-1)
         left = retained[np.maximum(0, left-(sg-1))]
         right = retained[np.minimum(len(retained)-1, right+(sg-1))]
         raw_starts, raw_ends, labels = geometry["raw_starts"], geometry["raw_ends"], geometry["labels"]
@@ -410,11 +440,17 @@ def _extract_reconstructed_features(rows, config, check_cancel=None):
             "samples_per_window": sizes, "raw_samples_per_window": raw_ends-raw_starts,
             "window_start_ns": geometry["window_starts"], "window_end_ns": geometry["window_ends"],
             "timestamp_policy": "uniform_within_second"})
+        if multitemporal:
+            for key, value in context_meta.items():
+                meta[key] = value
+            meta["multitemporal"] = "context_v1"
         Xs.append(pd.DataFrame(features)); ys.append(labels); metas.append(meta)
     X = pd.concat(Xs, ignore_index=True)[names] if Xs else pd.DataFrame(columns=names, dtype=float)
     X = X.replace([np.inf, -np.inf], np.nan)
     meta = pd.concat(metas, ignore_index=True) if metas else pd.DataFrame()
     y = np.concatenate(ys).astype(str) if ys else np.array([], dtype=str)
     diagnostic.update(windows=len(X), nan_features=int(X.isna().sum().sum()))
+    if multitemporal:
+        diagnostic["multitemporal"] = context_diagnostics(meta)
     return FeatureBatch(X, y, meta, diagnostic)
 

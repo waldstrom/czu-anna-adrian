@@ -1,5 +1,14 @@
 # Verification record
 
+## December 12: additional temporal-context experiment
+
+The new fixed XGBoost sensitivity has [its own verification record](multitemporal-verification.md).
+The integrated gate passed 212 Python tests and 10 subtests; the final reporting
+gate included two additional passed cases, giving 214 distinct passed tests.
+Eleven JavaScript interaction scenarios passed. The actual browser executable was
+unavailable, and no full additional deer-data run or performance improvement is
+claimed. The historical checks below describe their recorded earlier versions.
+
 Checked on December 10, 2026. All fitted examples in this verification used synthetic data. Their scores are not estimates of performance on the red-deer study. The complete identified study CSV was separately audited, partitioned and used for full-size feature-construction checks without fitting a study model.
 
 ## Current integrated verification

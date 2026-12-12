@@ -100,3 +100,16 @@ def test_disabled_processing_is_not_described_as_performed(tmp_path):
     assert "No static-acceleration estimate was needed" in text
     assert "VeDBA was neither computed nor included" in text
     assert "Savitzky–Golay filtering used" not in text
+
+
+def test_multitemporal_methods_separate_target_duration_and_context_support(tmp_path):
+    config = configuration()
+    config["features"]["multitemporal"] = "context_v1"
+    result = {"summary": {"row_count": 80, "animal_count": 7, "input_sha256": "f"*64, "outer_folds": 7},
+        "models": {}, "artifacts": []}
+    add_review_outputs(result, config, tmp_path, demo=True)
+    text = (tmp_path/"methods_results_draft.md").read_text()
+    for phrase in ["Target windows spanned 1.0 s", "49 local", "55 sensor-context", "104 candidate",
+                   "3-, 10- and 30-second", "Only the new context summaries were duration weighted",
+                   "offline classification", "unchanged Other policy", "not the full predictor-support duration"]:
+        assert phrase in text

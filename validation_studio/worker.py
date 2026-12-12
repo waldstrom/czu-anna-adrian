@@ -167,6 +167,11 @@ def publish_campaign(result, out, request, metadata, progress, cancelled):
 
 def execute(run_dir: Path, *, report_only=False) -> int:
     request_kind = read_json(run_dir / "request.json", {}).get("kind")
+    if request_kind == "multitemporal":
+        if report_only:
+            raise ValueError("Resume the additional test to retry reports using its verified completed fits.")
+        from .multitemporal import execute as execute_multitemporal
+        return execute_multitemporal(run_dir)
     if request_kind == "overnight":
         if report_only:
             raise ValueError("Use the overnight resume action to regenerate incomplete stage reports without refitting.")
