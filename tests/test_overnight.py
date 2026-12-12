@@ -63,7 +63,10 @@ def test_fixed_plan_prioritizes_unchanged_primary_and_limits_design_choices(tmp_
     assert [s["id"] for s in plan["stages"][:5]] == ["primary", "no-magnetometer", "no-vedba", "temporal-15s", "temporal-60s"]
     assert plan["workload"]["core_stages"] == 5
     assert plan["workload"]["core_model_fits"] == 2318
-    assert plan["workload"]["maximum_model_fits"] == 4026
+    assert plan["workload"]["maximum_model_fits"] == 3599
+    assert plan["workload"]["stages"] == 8
+    assert [s["id"] for s in plan["stages"]] == list(overnight.RETAINED_STAGE_IDS)
+    assert all(s["config"]["features"]["window_seconds"] >= 1 for s in plan["stages"])
     assert plan["config"]["features"]["window_seconds"] == 1
     assert plan["config"]["other_policy"] == "exclude"
     assert plan["config"]["models"] == ["xgboost", "random_forest"]
@@ -173,6 +176,199 @@ def test_output_lock_refuses_concurrent_writer_without_pid_signals(queue):
                 pass
     with overnight.run_lock(directory):
         pass
+
+
+@pytest.fixture
+def legacy_queue(queue, monkeypatch):
+    """A failed final 0.1-second stage with eight complete synthetic analyses."""
+    directory, source, calls, fit, publish = queue
+    directory = directory.rename(directory.with_name("a" * 32))
+    request = read_json(directory / "request.json")
+    plan = request["plan"]
+    request["config"].update(expected_animals=7, timestamp_policy="uniform_within_second")
+    plan["config"] = deepcopy(request["config"])
+    plan["audit_summary"] = {"modelled_classes": ["Foraging", "Resting", "Running", "Sleeping", "Trotting", "Vigilance", "Walking"]}
+    stages = overnight.fixed_stages(request["config"])
+    last = deepcopy(stages[-1])
+    config = deepcopy(request["config"])
+    config["models"] = ["xgboost"]
+    config["importance"]["enabled"] = False
+    config["features"].update(window_seconds=.1, stride_seconds=.1)
+    last.update(id="window-0p1s", label="0.1-second output intervals", priority=9,
+                config=config, artifacts_path="stages/window-0p1s")
+    plan["stages"] = [*stages, last]
+    write_json(directory / "request.json", request)
+    write_json(directory / "artifacts/overnight_plan.json", plan)
+
+    def legacy_fit(path, config, out, **kwargs):
+        if Path(out).name == "window-0p1s":
+            raise PermissionError("[WinError 5] Access denied replacing status.json")
+        value = fit(path, config, out, **kwargs)
+        count = (config["expected_animals"] if config["validation"]["strategy"] == "leave_one_animal_out"
+                 else config["validation"]["n_splits"])
+        value["summary"]["outer_folds"] = count
+        value["folds"] = [{"fold": i} for i in range(1, count + 1)]
+        return value
+
+    monkeypatch.setattr("validation_studio.engine.run_validation", legacy_fit)
+    assert overnight.execute(directory) == 2
+    assert calls == list(overnight.RETAINED_STAGE_IDS)
+    # Reproduce a software update: ordinary numerical resume must still refuse.
+    request = read_json(directory / "request.json")
+    request["plan"]["analysis_identity"]["source"]["engine.py"] = "recorded-old-numerical-source"
+    write_json(directory / "request.json", request)
+    write_json(directory / "artifacts/overnight_plan.json", request["plan"])
+    return directory, source, calls, publish
+
+
+def test_legacy_final_stage_withdrawal_finishes_reports_without_refitting(legacy_queue, monkeypatch):
+    directory, _, calls, _ = legacy_queue
+    original_request = (directory / "request.json").read_bytes()
+    original_plan = (directory / "artifacts/overnight_plan.json").read_bytes()
+    historical = directory / "artifacts/stages/window-0p1s/partial-evidence.txt"
+    historical.parent.mkdir(parents=True, exist_ok=True)
+    historical.write_text("Keep unfinished historical evidence")
+    with pytest.raises(ValueError, match="code or numerical software changed"):
+        overnight.execute(directory)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Report-only withdrawal must never fit a model")
+    monkeypatch.setattr("validation_studio.engine.run_validation", forbidden)
+    info = overnight.ten_hz_retirement_info(directory)
+    assert info["available"] and info["eligible"] and not info["already_withdrawn"]
+    assert overnight.finalize_without_10hz(directory) == 0
+    result, state = read_json(directory / "result.json"), read_json(directory / "status.json")
+    assert result["status"] == state["status"] == "completed"
+    assert state["stages_completed"] == state["stages_total"] == 8
+    assert state["stages_withdrawn"] == 1
+    assert result["stages"][-1]["status"] == "withdrawn"
+    assert "error" not in result["stages"][-1]
+    assert "WinError 5" in result["scope_amendment"]["previous_stage"]["error"]
+    assert result["scope_amendment"]["analysis_refitted"] is False
+    assert overnight.valid_scope_amendment(result, read_json(directory / "request.json")["plan"])
+    assert (directory / "request.json").read_bytes() == original_request
+    assert (directory / "artifacts/overnight_plan.json").read_bytes() == original_plan
+    assert historical.read_text() == "Keep unfinished historical evidence"
+    assert calls == list(overnight.RETAINED_STAGE_IDS)
+    assert overnight.ten_hz_retirement_info(directory)["already_withdrawn"]
+    assert overnight.finalize_without_10hz(directory) == 0
+    assert (directory / "request.json").read_bytes() == original_request
+    assert (directory / "artifacts/scope_amendment.json").is_file()
+    assert "Campaign state: completed" in (directory / "artifacts/revision/index.html").read_text()
+
+
+@pytest.mark.parametrize("damage", ["data", "evidence", "manifest", "folds", "plan", "stage_design"])
+def test_legacy_withdrawal_refuses_incomplete_or_changed_evidence(legacy_queue, damage):
+    directory, source, calls, _ = legacy_queue
+    folder = directory / "artifacts/stages/primary"
+    if damage == "data":
+        source.write_text("different input")
+    elif damage == "evidence":
+        (folder / "predictions_oof.csv").write_text("changed predictions")
+    elif damage == "manifest":
+        (folder / "completion.json").unlink()
+    elif damage == "folds":
+        analysis = read_json(folder / "analysis_result.json")
+        analysis["folds"] = []
+        write_json(folder / "analysis_result.json", analysis)
+        completion = read_json(folder / "completion.json")
+        for item in completion["files"]:
+            if item["path"] == "analysis_result.json":
+                item["sha256"] = digest(folder / "analysis_result.json")
+        write_json(folder / "completion.json", completion)
+    elif damage == "plan":
+        plan = read_json(directory / "artifacts/overnight_plan.json")
+        plan["assumptions"] = ["changed original plan"]
+        write_json(directory / "artifacts/overnight_plan.json", plan)
+    else:
+        result = read_json(directory / "result.json")
+        result["stages"][0]["config"]["features"]["window_seconds"] = 2
+        write_json(directory / "result.json", result)
+    before = (directory / "result.json").read_bytes()
+    with pytest.raises(ValueError):
+        overnight.finalize_without_10hz(directory)
+    assert (directory / "result.json").read_bytes() == before
+    assert calls == list(overnight.RETAINED_STAGE_IDS)
+
+
+def test_legacy_withdrawal_report_retry_is_independent_of_numerical_source(legacy_queue, monkeypatch):
+    directory, _, calls, publish = legacy_queue
+    report = directory / "artifacts/stages/primary/publication.html"
+    report.unlink()
+    def fail_publish(*args, **kwargs):
+        raise RuntimeError("report renderer unavailable")
+    monkeypatch.setattr("validation_studio.worker.publish_single", fail_publish)
+    assert overnight.finalize_without_10hz(directory) == 2
+    result = read_json(directory / "result.json")
+    assert result["status"] == "needs_attention"
+    assert result["stages"][0]["publication_error"] == "report renderer unavailable"
+    monkeypatch.setattr("validation_studio.worker.publish_single", publish)
+    assert overnight.finalize_without_10hz(directory) == 0
+    assert report.is_file()
+    assert calls == list(overnight.RETAINED_STAGE_IDS)
+
+
+def test_retirement_ui_preflight_is_cheap_and_cannot_authorize_arbitrary_skips(legacy_queue, monkeypatch):
+    directory, _, _, _ = legacy_queue
+    def no_hash(*args):
+        raise AssertionError("UI polling must not hash source or stage files")
+    monkeypatch.setattr(overnight, "digest", no_hash)
+    assert overnight.ten_hz_retirement_info(directory)["eligible"]
+    (directory / "artifacts/stages/axes-only/completion.json").unlink()
+    info = overnight.ten_hz_retirement_info(directory)
+    assert info["available"] and not info["eligible"]
+    assert info["missing_stage_ids"] == ["axes-only"]
+    result = read_json(directory / "result.json")
+    result["stages"][0]["status"] = "withdrawn"
+    result["stages"][-1]["status"] = "withdrawn"
+    assert not overnight.valid_scope_amendment(result, read_json(directory / "request.json")["plan"])
+
+
+def test_new_eight_stage_plan_cannot_use_legacy_withdrawal(queue):
+    directory, _, _, _, _ = queue
+    assert not overnight.ten_hz_retirement_info(directory)["available"]
+    with pytest.raises(ValueError, match="nine-stage"):
+        overnight.finalize_without_10hz(directory)
+
+
+def test_waiting_multitemporal_child_releases_after_actual_retirement_finalizer(legacy_queue):
+    from validation_studio import multitemporal
+    directory, _, calls, _ = legacy_queue
+    child = directory.parent / ("b" * 32)
+    multitemporal.initialize_run(child, directory)
+    waiting = multitemporal.dependency_state(child)
+    assert not waiting["ready"] and waiting["status"] == "waiting"
+    assert overnight.finalize_without_10hz(directory) == 0
+    released = multitemporal.dependency_state(child)
+    assert released["ready"] and released["status"] == "queued"
+    assert calls == list(overnight.RETAINED_STAGE_IDS)
+
+
+def test_withdrawal_dependency_still_requires_complete_verified_reports(legacy_queue):
+    from validation_studio import multitemporal
+    directory, _, _, _ = legacy_queue
+    child = directory.parent / ("b" * 32)
+    multitemporal.initialize_run(child, directory)
+    assert overnight.finalize_without_10hz(directory) == 0
+    original = read_json(directory / "result.json")
+    for damage in ("packet", "publication", "amendment", "unverified", "retained_withdrawal", "incomplete_scope"):
+        result = deepcopy(original)
+        if damage == "packet":
+            result.pop("revision_packet")
+        elif damage == "publication":
+            result["stages"][0]["publication_error"] = "report missing"
+        elif damage == "amendment":
+            result["scope_amendment"]["retired_stage_id"] = "primary"
+        elif damage == "unverified":
+            result["stages"][0]["verified"] = False
+        elif damage == "retained_withdrawal":
+            result["stages"][0]["status"] = "withdrawn"
+        else:
+            result["scope_amendment"].pop("completed_at")
+        write_json(directory / "result.json", result)
+        dependency = multitemporal.dependency_state(child)
+        assert not dependency["ready"], damage
+    write_json(directory / "result.json", original)
+    assert multitemporal.dependency_state(child)["ready"]
 
 
 def test_real_xgboost_rf_queue_resumes_fold_and_builds_publication(tmp_path, monkeypatch):

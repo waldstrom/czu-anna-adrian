@@ -1,11 +1,13 @@
 """Revision packets must remain honest when an overnight campaign is partial."""
 from copy import deepcopy
 import csv
+import errno
 import json
 from pathlib import Path
 
 import pytest
 
+from validation_studio import runtime
 from validation_studio.revision_packet import DEMO, generate_revision_packet
 
 
@@ -205,3 +207,105 @@ def test_unavailable_or_incomplete_sensor_comparison_does_not_fabricate_values(t
     assert by_stage["no-vedba"]["status"] == "pending"
     evidence = read_rows(tmp_path / "revision/reviewer_evidence.csv")
     assert "pairing pending or unavailable" in next(row["status"] for row in evidence if row["reviewer_comments"] == "C41/C25")
+
+
+def test_current_scope_does_not_request_a_missing_point_one_second_test(tmp_path):
+    stages = [stage(name) for name in ("primary", "no-magnetometer", "no-vedba", "temporal-15s",
+              "temporal-60s", "window-2s", "window-3s", "axes-only")]
+    manifest = generate_revision_packet(campaign(stages, status="completed"), tmp_path)
+    evidence = read_rows(tmp_path / manifest["reviewer_index"])
+    short = next(row for row in evidence if row["reviewer_comments"] == "C43/C44/C60")
+    assert short["required_stages"] == ""
+    assert short["status"] == "No 0.1-second output test in current scope; author wording pending"
+    assert short["artifacts"] == "revision/manuscript_changes.md"
+    assert "does not establish that the reviewer comments are resolved" in short["response_guidance"]
+    assert manifest["withdrawn_stages"] == []
+    for path in (manifest["manuscript"], manifest["read_me"], manifest["report_html"]):
+        text = (tmp_path / path).read_text()
+        assert "No 0.1-second output test is planned" in text
+        assert "The optional 0.1-second result" not in text
+
+
+def test_withdrawn_short_epoch_retains_status_without_numerical_evidence(tmp_path):
+    stages = [stage(name) for name in ("primary", "no-magnetometer", "no-vedba", "temporal-15s",
+              "temporal-60s", "window-2s", "window-3s", "axes-only")]
+    retired = stage("window-0p1s", accuracy=.9999)
+    retired.update(status="withdrawn", required=False)
+    stages.append(retired)
+    original = deepcopy(stages)
+    publication = tmp_path / "stages/window-0p1s/publication"
+    publication.mkdir(parents=True)
+    (publication / "report.html").write_text("Historical saved evidence")
+    (tmp_path / "scope_amendment.json").write_text(json.dumps({"kind": "withdraw_0p1s_output"}))
+    manifest = generate_revision_packet(campaign(stages, status="completed"), tmp_path)
+    assert stages == original
+    rows = read_rows(tmp_path / "revision/stage_status.csv")
+    short = next(row for row in rows if row["stage_id"] == "window-0p1s")
+    assert short["status"] == "withdrawn" and short["verified_complete"] == "False"
+    assert "Withdrawn from the current scope" in short["reason"]
+    assert "Evaluation is not completed" not in short["reason"]
+    assert "window-0p1s" not in {row["stage_id"] for row in read_rows(tmp_path / "revision/sensitivity_metrics.csv")}
+    assert manifest["withdrawn_stages"] == ["window-0p1s"]
+    assert manifest["pending_required_stages"] == []
+    assert any(item["path"] == "scope_amendment.json" for item in manifest["files"])
+    assert "withdrawn; historical artifacts" in (tmp_path / manifest["report_html"]).read_text()
+    evidence = read_rows(tmp_path / manifest["reviewer_index"])
+    reviewer = next(row for row in evidence if row["reviewer_comments"] == "C43/C44/C60")
+    assert reviewer["required_stages"] == ""
+    assert reviewer["status"] == "0.1-second output test withdrawn; author wording pending"
+    for path in (manifest["manuscript"], manifest["read_me"], manifest["report_html"]):
+        text = (tmp_path / path).read_text()
+        assert "8 active evaluations, 8 with verified numerical results" in text
+        assert "not counted as completed" in text
+        assert "0.9999" not in text
+
+
+def test_withdrawn_required_stage_is_still_missing_evidence(tmp_path):
+    primary = stage()
+    primary["status"] = "withdrawn"
+    manifest = generate_revision_packet(campaign([primary]), tmp_path)
+    assert manifest["primary_verified"] is False
+    assert manifest["pending_required_stages"] == ["primary"]
+    assert manifest["withdrawn_stages"] == []
+    assert read_rows(tmp_path / "revision/primary_metrics.csv") == []
+
+
+def test_legacy_short_epoch_results_remain_visible_until_explicit_withdrawal(tmp_path):
+    short = stage("window-0p1s")
+    short["required"] = False
+    manifest = generate_revision_packet(campaign([stage(), short]), tmp_path)
+    assert "window-0p1s" in {row["stage_id"] for row in read_rows(tmp_path / "revision/sensitivity_metrics.csv")}
+    reviewer = next(row for row in read_rows(tmp_path / manifest["reviewer_index"])
+                    if row["reviewer_comments"] == "C43/C44/C60")
+    assert reviewer["required_stages"] == "window-0p1s"
+    assert reviewer["status"] == "Evidence available; author interpretation pending"
+    assert "recorded legacy plan includes a 0.1-second output test" in (tmp_path / manifest["manuscript"]).read_text()
+
+
+def test_report_publication_retries_a_windows_lock_without_removing_old_report(tmp_path, monkeypatch):
+    folder = tmp_path / "revision"
+    folder.mkdir()
+    report = folder / "stage_status.csv"
+    report.write_text("previous complete report")
+    original_replace = runtime.os.replace
+    attempts, delays = [], []
+
+    def fail_first_report_replacement(source, destination):
+        if Path(destination) == report:
+            attempts.append(str(source))
+            assert report.read_text() == "previous complete report"
+            if len(attempts) == 1:
+                error = PermissionError(errno.EACCES, "File is temporarily held open", str(source))
+                error.winerror = 5
+                error.filename2 = str(destination)
+                raise error
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(runtime.os, "replace", fail_first_report_replacement)
+    monkeypatch.setattr(runtime.time, "sleep", delays.append)
+    manifest = generate_revision_packet(campaign([stage()]), tmp_path)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert delays == [runtime._WINDOWS_REPLACE_DELAYS[0]]
+    assert read_rows(report)[0]["verified_complete"] == "True"
+    assert (tmp_path / manifest["report_html"]).is_file()
+    assert not list(folder.glob(".pending-*"))

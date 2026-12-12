@@ -173,6 +173,9 @@ def execute(run_dir: Path, *, report_only=False) -> int:
         from .multitemporal import execute as execute_multitemporal
         return execute_multitemporal(run_dir)
     if request_kind == "overnight":
+        if read_json(run_dir / "status.json", {}).get("operation") == "finish_without_10hz":
+            from .overnight import finalize_without_10hz
+            return finalize_without_10hz(run_dir)
         if report_only:
             raise ValueError("Use the overnight resume action to regenerate incomplete stage reports without refitting.")
         from .overnight import execute as execute_overnight

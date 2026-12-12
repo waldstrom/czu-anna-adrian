@@ -33,7 +33,7 @@
     models:['xgboost','random_forest'],tuning:{trials:20,metric:'macro_f1',threads:2},importance:{enabled:false,repeats:5,max_samples:1000},uncertainty:{bootstrap_repeats:1000},deployment:{fit_final:false},metadata:{}
   };
   const DEFAULT_CAMPAIGN = {
-    temporal_windows:[0.1,1,2,3],acquisition_hz:[10,5,2,1],feature_sets:['combined','acceleration','invariant'],sensor_ablations:['without_magnetometer','without_vedba','without_both'],
+    temporal_windows:[1,2,3],acquisition_hz:[10,5,2,1],feature_sets:['combined','acceleration','invariant'],sensor_ablations:['without_magnetometer','without_vedba','without_both'],
     pose_addition:false,other_policies:[],temporal_holdout:false,skip_invalid:false,
     allow_preprocessed_rate_diagnostic:false,rate_filter_policy:'preserve_duration'
   };

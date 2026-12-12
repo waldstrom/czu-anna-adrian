@@ -27,7 +27,7 @@ from .features import feature_spec, effective_sensor_flags
 
 def default_plan() -> dict:
     """The review preset. Nothing runs until the explicit campaign launch."""
-    return {"temporal_windows": [0.1, 1.0, 2.0, 3.0],
+    return {"temporal_windows": [1.0, 2.0, 3.0],
             "acquisition_hz": [10.0, 5.0, 2.0, 1.0],
             "feature_sets": ["combined", "acceleration", "invariant"],
             "sensor_ablations": ["without_magnetometer", "without_vedba", "without_both"],

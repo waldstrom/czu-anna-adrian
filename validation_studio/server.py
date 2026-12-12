@@ -520,6 +520,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             value["campaign"] = request.get("campaign")
             if request.get("kind") in PERSISTENT_KINDS:
                 value["plan"] = request.get("plan")
+            if request.get("kind") == "overnight":
+                from .overnight import ten_hz_retirement_info
+                value["ten_hz_retirement"] = ten_hz_retirement_info(directory)
             value["metadata_validation"] = request.get("metadata", {}).get("validation")
             log = directory / "worker.log"
             if log.exists():
@@ -607,6 +610,45 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 write_json(directory / "status.json", value)
             return run_state(identifier)
 
+    def queue_finish_without_10hz(identifier, directory, value, request):
+        """Queue report-only recovery while retaining the original frozen request."""
+        from .overnight import run_lock, ten_hz_retirement_info
+        if request.get("kind") != "overnight":
+            raise HTTPException(422, "Select an overnight revision containing the withdrawn 0.1-second test.")
+        if value.get("status") in ACTIVE:
+            if value.get("operation") == "finish_without_10hz":
+                return run_state(identifier)
+            raise HTTPException(409, "Pause the current overnight worker before finishing without the 0.1-second test.")
+        try:
+            with run_lock(directory):
+                info = ten_hz_retirement_info(directory)
+                if info.get("already_withdrawn") and value.get("status") == "completed":
+                    return run_state(identifier)
+                if not info.get("eligible"):
+                    raise HTTPException(409, info.get("reason", "The retained analyses are not ready for report-only recovery."))
+                (directory / "pause.requested").unlink(missing_ok=True)
+                (directory / "cancel.requested").unlink(missing_ok=True)
+                value.update(status="queued", operation="finish_without_10hz", error=None,
+                             finished_at=None, updated_at=now())
+                value["progress"] = {"stage": "finalizing", "message": "Verifying saved analyses and completing reports without the withdrawn 0.1-second test.",
+                                     "completed": 0, "total": 1}
+                write_json(directory / "status.json", value)
+        except (ValueError, OSError, KeyError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not worker_busy():
+            try:
+                launch_worker(directory)
+            except OSError as exc:
+                raise HTTPException(500, f"Could not start report-only recovery: {exc}") from exc
+        return run_state(identifier)
+
+    @app.post("/api/runs/{identifier}/finish-without-10hz")
+    def finish_without_10hz(identifier: str):
+        with job_lock:
+            directory = entity(runs, identifier)
+            return queue_finish_without_10hz(identifier, directory, run_state(identifier, False),
+                                            read_json(directory / "request.json", {}))
+
     @app.post("/api/runs/{identifier}/resume")
     def resume_overnight(identifier: str, payload: dict = Body(default=None)):
         from .overnight import checked_hours, verify_request, run_lock, DEFAULT_HOURS
@@ -618,6 +660,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 raise HTTPException(422, "Only overnight queues have compatible fold checkpoints. Your previous manual run is preserved.")
             if value.get("status") in ACTIVE or value.get("status") == "completed":
                 return run_state(identifier)
+            if request.get("kind") == "overnight" and value.get("operation") == "finish_without_10hz":
+                return queue_finish_without_10hz(identifier, directory, value, request)
             try:
                 if request.get("kind") == "multitemporal":
                     from .multitemporal import verify_request as verify_child

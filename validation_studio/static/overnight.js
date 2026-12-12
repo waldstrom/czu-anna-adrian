@@ -14,14 +14,14 @@
     const date = new Date(value);
     return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : String(value);
   };
-  const statuses = {pending:'Queued',waiting:'Waiting for overnight completion',ready:'Ready',running:'Running',queued:'Queued',completed:'Complete',failed:'Needs attention',needs_attention:'Needs attention',blocked:'Blocked',paused:'Paused',pausing:'Pausing',cancelled:'Stopped',interrupted:'Interrupted',partial:'Partial',not_run:'Not run',skipped:'Not run',budget_paused:'Budget reached',deferred:'Deferred'};
+  const statuses = {pending:'Queued',waiting:'Waiting for overnight completion',ready:'Ready',running:'Running',queued:'Queued',completed:'Complete',withdrawn:'Withdrawn',failed:'Needs attention',needs_attention:'Needs attention',blocked:'Blocked',paused:'Paused',pausing:'Pausing',cancelled:'Stopped',interrupted:'Interrupted',partial:'Partial',not_run:'Not run',skipped:'Not run',budget_paused:'Budget reached',deferred:'Deferred'};
   const pill = status => `<span class="pill ${esc(status || 'neutral')}">${esc(statuses[status] || status || 'Ready')}</span>`;
   const PREVIEW = [
     {id:'primary',label:'Independent validation of the primary model',reason:'1-second output, all study animals held out in turn, with a matched Random Forest comparison.',required:true},
     {id:'without_magnetometer',label:'Remove the magnetometer',reason:'Keep acceleration and derived VeDBA; measure the contribution of the magnetometer.',required:true},
     {id:'without_vedba',label:'Remove derived VeDBA',reason:'Keep the same validation and measure the contribution of the derived feature family.',required:true},
     {id:'blocked_15s',label:'Check temporal separation',reason:'Prespecified 15-second and 60-second blocked sensitivities with exclusion gaps.',required:true},
-    {id:'secondary',label:'Complete the remaining sensitivity checks',reason:'2- and 3-second output epochs, axes-only features, then 0.1-second epochs if time remains.',required:false}
+    {id:'secondary',label:'Complete the remaining sensitivity checks',reason:'2- and 3-second output epochs, followed by acceleration axes only.',required:false}
   ];
   const emptyOutputsHTML = $('outputs').innerHTML;
   const state = {token:'',service:null,overview:null,dataset:null,plan:null,run:null,child:null,activeRun:null,busy:'Connecting to Studio',error:'',notice:'',hours:12,poll:null,refreshing:false,suppressAutoRun:false,selectedRunId:null};
@@ -70,6 +70,8 @@
 
   function renderControls() {
     const running = currentActive(), ownRunning = running && overnight(running) && running.id === state.run?.id;
+    const retirement=state.run?.ten_hz_retirement;
+    const finishRetained=!!retirement?.available && !complete(state.run) && !ownRunning;
     $('connection').className = `pill ${state.service ? 'completed' : 'neutral'}`;
     $('connection').textContent = state.service ? 'Local service ready' : 'Connecting';
     $('source').innerHTML = state.overview ? datasetText() : '<span class="source-label">Study data</span><strong>Checking your existing workspace…</strong><p>No previous successful run is required.</p>';
@@ -81,11 +83,13 @@
     else if (running && overnight(running)) { label=ownRunning ? running.status==='pausing'?'Pausing after the current fold':running.status==='queued'?'Queued after the current analysis':'Overnight revision is running' : 'An overnight revision is already active';disabled=true;help=ownRunning?'You can close this browser tab. Keep the launcher running and prevent the computer from sleeping.':'Open the active overnight run from the history below to monitor its progress.'; }
     else if (complete(state.run)) { label='All planned work is complete';disabled=true;help='Open the revision brief below. Prepare a new run only if the source data or analysis plan changes.'; }
     else if (!state.run && (state.plan?.ok === false || state.plan?.can_run === false)) { label='Resolve the data checks below';disabled=true;help='The preflight describes the exact issue. No models have been fitted.'; }
+    else if (finishRetained) { label='Finish without 0.1-second test';disabled=!retirement.eligible;help=retirement.eligible?'Verify the eight saved analyses and finish their reports. Completed models are reused, and the withdrawn test remains documented.':retirement.reason; }
     else if (running) { label=state.run?'Queue resumed work after current run':'Queue overnight after current run';help='Your existing analysis continues. The overnight queue starts automatically when it finishes.'; }
     else if (state.run && overnight(state.run)) { label='Resume overnight revision';help='Verified completed folds are reused. The new time budget starts when you resume.'; }
     else if (!state.dataset && !state.overview.study_available) { label='Choose the study CSV or ZIP';primary.dataset.action='upload';help='A CSV or ZIP import is enough. The preset handles the scientific settings.'; }
     else { label='Start overnight revision';help='One click imports any needed study data, checks the fixed plan, and starts the priority queue.'; }
     if (state.service && state.overview && (state.dataset || state.overview.study_available || state.run)) primary.dataset.action='start';
+    if (state.service && state.overview && finishRetained) primary.dataset.action='finish-without-10hz';
     primary.disabled=disabled;
     primary.innerHTML=(state.busy?'<span class="spinner" aria-hidden="true"></span>':'')+esc(label);
     $('action-help').textContent=help;
@@ -102,11 +106,12 @@
     $('progress-region').hidden=!state.run;
     if (state.run) {
       const progress=state.run.progress || {}, stages=allStages(), finished=stages.filter(s=>s.status==='completed').length;
+      const withdrawn=stages.filter(s=>s.status==='withdrawn').length,requested=stages.length-withdrawn;
       const total=Number(progress.total),done=Number(progress.completed);
       const fraction=total>0 && Number.isFinite(done) ? Math.max(0,Math.min(1,done/total)) : stages.length ? finished/stages.length : 0;
       $('progress').value=complete(state.run)?1:fraction;
       $('progress-title').textContent=statuses[state.run.status] || state.run.status || 'Saved run';
-      $('progress-count').textContent=stages.length?`${finished} / ${stages.length} stages complete`:'';
+      $('progress-count').textContent=stages.length?`${finished} / ${requested} stages complete${withdrawn?' · '+withdrawn+' withdrawn':''}`:'';
       $('progress-message').textContent=progress.message || state.run.error || 'Loading saved progress.';
       $('elapsed').textContent=`Started ${stamp(state.run.created_at)}${state.run.updated_at?' · Updated '+stamp(state.run.updated_at):''}`;
     }
@@ -114,16 +119,18 @@
 
   function renderStages() {
     const stages=allStages(), shown=stages.length?stages:PREVIEW;
-    $('queue-count').textContent=stages.length?`${stages.length} prescribed stages`:'Fixed revision plan';
+    const withdrawn=stages.filter(s=>s.status==='withdrawn').length;
+    $('queue-count').textContent=stages.length?`${stages.length-withdrawn} requested stages${withdrawn?' · '+withdrawn+' withdrawn':''}`:'Fixed revision plan';
     $('stages').innerHTML=shown.map((stage,index)=>{
       const status=!state.run && stage.status==='pending'?'ready':stage.status || (state.run?'pending':'ready');
       const report=stage.status==='completed'?safeStageUrl(stage):'';
       const dataPath=stage.metrics_csv || stage.table_csv;
       const data=stage.status==='completed'&&dataPath?artifactUrl(dataPath):'';
       const priority=stage.required===false?'Additional check':'Core evidence';
-      const error=(stage.error?`<p class="stage-error">${esc(description(stage.error))}</p>`:'')+(stage.publication_error?`<p class="stage-error">Analysis saved; figures need attention: ${esc(description(stage.publication_error))}</p>`:'');
+      const error=status==='withdrawn'?'':(stage.error?`<p class="stage-error">${esc(description(stage.error))}</p>`:'')+(stage.publication_error?`<p class="stage-error">Analysis saved; figures need attention: ${esc(description(stage.publication_error))}</p>`:'');
       const links=report||data?`<div class="stage-links">${report?`<a href="${esc(report)}" target="_blank" rel="noopener">Open completed report ↗</a>`:''}${data?`<a href="${esc(data)}" download>Exact results ↓</a>`:''}</div>`:'';
-      return `<li class="stage" data-stage-id="${esc(stage.id)}" data-status="${esc(status)}"><div class="stage-number" aria-hidden="true">${status==='completed'?'✓':index+1}</div><div><h3>${esc(stage.label || stage.title || stage.id)}</h3><p>${esc(stage.reason || stage.description || priority)}</p>${error}${links}</div>${pill(status)}</li>`;
+      const reason=status==='withdrawn'?(stage.withdrawal_reason || 'Removed from the requested analyses. Previous files and the original plan remain saved.'):(stage.reason || stage.description || priority);
+      return `<li class="stage" data-stage-id="${esc(stage.id)}" data-status="${esc(status)}"><div class="stage-number" aria-hidden="true">${status==='completed'?'✓':status==='withdrawn'?'–':index+1}</div><div><h3>${esc(stage.label || stage.title || stage.id)}</h3><p>${esc(reason)}</p>${error}${links}</div>${pill(status)}</li>`;
     }).join('');
     const errors=list(state.plan?.errors).map(description);
     $('plan-warning').hidden=!errors.length;
@@ -159,7 +166,7 @@
     const some=finished.length>0 || links.length>0;
     $('outputs-status').className=`pill ${complete(state.run)?'completed':some?'partial':'neutral'}`;
     $('outputs-status').textContent=complete(state.run)?'Package ready':some?'Partial evidence available':'Preparing evidence';
-    const message=complete(state.run)?'The fixed queue has finished. Check the revision brief and author actions before editing the paper.':some?'Completed analyses are available now. Unfinished stages remain explicit; this is a partial revision package.':'Each completed stage will make its results available here. No incomplete fold is presented as a finished estimate.';
+    const message=complete(state.run)?(state.run.result?.scope_amendment?'The eight retained analyses and reports are complete. The 0.1-second test was withdrawn, and its original record is preserved. Check the revision brief and author actions before editing the paper.':'The fixed queue has finished. Check the revision brief and author actions before editing the paper.'):some?'Completed analyses are available now. Unfinished stages remain explicit; this is a partial revision package.':'Each completed stage will make its results available here. No incomplete fold is presented as a finished estimate.';
     let html='<p class="muted">'+esc(message)+'</p>';
     if (links.length) html+='<div class="output-grid">'+links.map(link=>`<a class="output-link" href="${esc(link.url)}"${link.view?' target="_blank" rel="noopener"':' download'}><span><strong>${esc(link.label)}</strong>${link.detail?'<small>'+esc(link.detail)+'</small>':''}</span><span class="arrow" aria-hidden="true">${link.view?'↗':'↓'}</span></a>`).join('')+'</div>';
     else if (finished.length) html+='<p class="small muted">Use the report links beside each completed stage above. The consolidated brief is being prepared.</p>';
@@ -201,7 +208,7 @@
       newCompatible?'The saved additional test belongs to earlier software. Prepare a new fixed comparison; its existing results and the overnight revision are preserved.':
       child?'The additional test is saved with this overnight run. You can close the browser tab; keep the launcher open.':
       complete(state.run)?'One click schedules the fixed comparison when the worker is free. Both models are fitted afresh.':
-      'You can add this now. It waits through pauses or failed stages until the entire overnight revision is complete.';
+      'You can add this now. It waits until all requested overnight analyses and reports are complete. A documented withdrawal of the old 0.1-second test is respected.';
     $('temporal-progress').hidden=!child;
     $('temporal-progress').innerHTML=child?pill(child.status)+`<p>${esc(child.error || child.progress?.message || '')}</p>`:'';
     const ongoing=active(child)||child?.status==='waiting';
@@ -325,6 +332,17 @@
     finally {state.busy=null;render();}
   }
 
+  async function finishWithout10Hz() {
+    if (state.busy || !overnight(state.run) || !state.run?.ten_hz_retirement?.eligible || active(state.run)) return;
+    state.busy='Finishing the retained revision';state.error='';state.notice='';render();
+    try {
+      state.run=await api(`/api/runs/${state.run.id}/finish-without-10hz`,{method:'POST',body:{}});
+      state.notice='The saved analyses will be verified and their reports completed. The 0.1-second test is withdrawn; no completed model is refitted.';
+      await refresh();
+    } catch(error) {state.error=error.message;}
+    finally {state.busy=null;render();}
+  }
+
   async function pause() {
     if (state.busy || !active(state.run) || !overnight(state.run) || state.run.status==='pausing') return;
     state.busy='Requesting a pause';state.error='';render();
@@ -389,6 +407,7 @@
     if (!button || button.disabled) return;
     const action=button.dataset.action;
     if (action==='start') void start();
+    else if (action==='finish-without-10hz') void finishWithout10Hz();
     else if (action==='pause') void pause();
     else if (action==='reconnect') void connect();
     else if (action==='upload' && !state.busy && !(currentActive() && overnight(currentActive()))) $('dataset-file').click();

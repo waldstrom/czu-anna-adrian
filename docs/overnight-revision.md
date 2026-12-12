@@ -50,7 +50,12 @@ UI choices.
 | 3 | **No VeDBA** | The contribution of the derived activity measure, retaining the recorded sensor axes. |
 | 4 | **15-second temporal blocks** | A prespecified test on held-out time chunks within represented individuals. |
 | 5 | **60-second temporal blocks** | A longer-block sensitivity to the temporal sampling choice. |
-| 6 onward | **2-second and 3-second epochs; acceleration axes only; 0.1-second epochs** | Lower-priority supplementary results, run after the core evidence. The expensive 0.1-second task is last. |
+| 6–8 | **2-second and 3-second epochs; acceleration axes only** | Lower-priority supplementary results, run after the core evidence. |
+
+The queue contains **eight stages**, with **2,318 core fits** and **3,599 fits**
+including all secondary checks. The study team withdrew the 0.1-second output
+sensitivity on December 12, 2026. It is absent from both automatic presets;
+the input sensor sampling configuration is unchanged.
 
 The primary stage compares both classifiers. Sensitivities use XGBoost. Each
 configured model uses **20 hyperparameter trials and three grouped inner folds**.
@@ -62,6 +67,40 @@ a fair RF comparison. Later tasks add evidence without delaying the saving of
 completed earlier work. A lower independent accuracy is still a valid result and
 must be reported. There is no acceptance threshold or automatic favorable-result
 filter.
+
+## Finish an older run without the 0.1-second test
+
+An older nine-stage plan may stop at **0.1-second output intervals**, including
+after a Windows `PermissionError: [WinError 5]` while replacing `status.json`.
+Once the worker has stopped, close the launcher, update the branch and restart
+the normal launcher. Open the saved overnight run. Its main button becomes
+**Finish without 0.1-second test** when all eight retained analyses have saved
+completion records.
+
+This is a report-only recovery operation. It checks the source CSV hash, frozen
+stage settings, completion manifests, complete folds/models and processing
+isolation before reusing any result. It completes missing reports and the
+revision packet, without fitting a model or resuming an incomplete fold. A
+missing or corrupted retained analysis blocks recovery and is named explicitly.
+
+The original `request.json`, `overnight_plan.json`, stage artifacts and old
+0.1-second evidence remain preserved. `artifacts/scope_amendment.json` records
+the team decision, original plan identity, retained stage settings and prior
+status/error. The interface displays **8 / 8 stages complete · 1 withdrawn**
+after successful recovery; withdrawal is never counted as a completed analysis.
+The optional temporal-context child may then start, provided its own recorded
+software remains compatible. If its interface offers **Prepare new compatible
+test**, use that separate action to retain the earlier child evidence.
+
+Report-only recovery can use a newer reporting implementation because no
+numerical fitting occurs. Ordinary numerical resume still checks its original
+software identity. No source-compatibility check is disabled for training.
+
+Status/report JSON and revision-packet text publication retry short Windows
+replacement locks with a bounded delay while preserving the existing file.
+This addresses transient access/sharing failures; persistent file/share
+permissions still produce an explicit error. Do not delete saved run folders or
+checkpoint files to recover from the reported status-write failure.
 
 ## Data choices already made
 
@@ -94,8 +133,9 @@ needs to make the manuscript's description consistent.
 
 Below the overnight controls, **Additional temporal-context test** adds a separate
 two-stage XGBoost experiment. You can queue it while the parent is running. It
-waits until all of that parent's stages have completed; a paused or unsuccessful
-parent must first be resumed and completed. It does not consume fitting resources
+waits until all of that parent's requested stages and reports have completed.
+The explicitly recorded withdrawal of the older 0.1-second test is respected;
+other paused or unsuccessful stages must first be completed. It does not consume fitting resources
 concurrently with the overnight worker or alter its frozen plan.
 
 The child refits the one-second local reference and compares it with the same
@@ -181,7 +221,9 @@ decimation before all preprocessing, and recomputation of derived quantities.
 Remove unverified logger battery-life claims for this revision instead of
 relabeling a one-second output experiment.
 
-**Short epochs require explicit feature definitions.** Under genuine 10-Hz
+**Historical short-epoch claims still require explicit qualification.** The
+0.1-second output sensitivity is withdrawn; it is not pending work in the new
+queue. Under genuine 10-Hz
 sampling, a 0.1-second epoch has only one sample; mean, median, minimum and maximum
 coincide, and higher moments are undefined or uninformative. Under the adopted
 reconstructed clock, inspect the actual window sample counts. Do not describe all

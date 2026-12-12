@@ -13,10 +13,11 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
 import tempfile
 from urllib.parse import quote
 
-from .runtime import now, read_json, write_json
+from .runtime import _replace_with_retry, now, read_json, write_json
 
 
 DEMO = "SYNTHETIC DEMONSTRATION - NOT STUDY EVIDENCE"
@@ -78,16 +79,24 @@ def _mapping(value):
 
 
 def _atomic_text(path: Path, text: str):
-    """Use the same atomic-replacement convention as runtime.write_json."""
+    """Publish reports atomically, including bounded Windows lock retries."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
             stream.write(text)
-        os.replace(temporary, path)
+        _replace_with_retry(temporary, path)
     finally:
-        if os.path.exists(temporary):
+        original_error = sys.exc_info()[1]
+        try:
             os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        except OSError as cleanup_error:
+            if original_error is None:
+                raise
+            if hasattr(original_error, "add_note"):
+                original_error.add_note(f"Could not remove temporary file {temporary}: {cleanup_error}")
 
 
 def _csv(path, rows, columns, evidence):
@@ -117,6 +126,8 @@ def _inside(root, relative, *, file=False):
 
 def _verified(stage):
     run = _mapping(stage.get("result"))
+    if stage.get("id") == "window-0p1s" and stage.get("status") == "withdrawn":
+        return False, "Withdrawn from the current scope; saved history is retained and its numerical results are not used."
     if stage.get("status") != "completed" or run.get("status") != "completed":
         return False, "Evaluation is not completed; partial metrics are withheld."
     if stage.get("verified") is False:
@@ -372,6 +383,17 @@ def _evidence(stages, primary, comparisons, links, sensor_comparisons):
             complete = complete and bool(comparisons)
         path = "revision/" + artifact if artifact != "primary" else "; ".join(item["path"] for item in links.get("primary", []))
         status = available if complete else pending
+        if comments == "C43/C44/C60":
+            short = next((stage for stage in stages if stage.get("id") == "window-0p1s"), None)
+            if short is None or short.get("status") == "withdrawn":
+                needed = []
+                status = ("0.1-second output test withdrawn; author wording pending" if short else
+                          "No 0.1-second output test in current scope; author wording pending")
+                path = "revision/manuscript_changes.md"
+                note = ("No 0.1-second numerical result is used in the current comparison. Address the reviewer "
+                        "concerns by describing sample counts and moment definitions for retained epochs, and "
+                        "removing unsupported short-epoch claims. Withdrawal does not establish that the "
+                        "reviewer comments are resolved.")
         if comments in {"C41/C25", "C24/C29"}:
             path += "; revision/paired_sensor_differences.csv"
             sensor_id = "no-magnetometer" if comments == "C41/C25" else "no-vedba"
@@ -387,6 +409,22 @@ def _evidence(stages, primary, comparisons, links, sensor_comparisons):
                          "status": pending, "artifacts": "revision/manuscript_changes.md", "response_guidance": task,
                          "source": "Manuscript with reviewer comments(1).docx; Pliska_LT_review(1).txt"})
     return evidence
+
+
+def _short_epoch_scope(stages):
+    short = next((stage for stage in stages if stage.get("id") == "window-0p1s"), None)
+    if short is None:
+        return ("No 0.1-second output test is planned in the current scope. The primary output remains "
+                "1 second. Describe sample counts and moment definitions for the retained epoch durations, "
+                "and remove unsupported short-epoch claims; the reviewer wording still requires author review.")
+    if short.get("status") == "withdrawn":
+        return ("The 0.1-second output test was withdrawn from the current scope. Its original plan and saved "
+                "history remain available, but it supplies no numerical result to the current comparison. "
+                "Withdrawal does not resolve the reviewer concerns about sample counts and moment definitions; "
+                "qualify the retained epochs and remove unsupported short-epoch claims.")
+    return ("The recorded legacy plan includes a 0.1-second output test. Any completed result requires explicit "
+            "sample-count and moment definitions and must not become the primary result because it has the "
+            "highest score.")
 
 
 def generate_revision_packet(result: dict, out: Path) -> dict:
@@ -439,6 +477,16 @@ def generate_revision_packet(result: dict, out: Path) -> dict:
     pending_core = [row["label"] for row in status_rows if row["required"] and not row["verified_complete"]]
     progress = ("Required evaluations are complete; scientific and author review remain necessary." if not pending_core and stages else
                 "Required work pending: " + "; ".join(str(value) for value in pending_core) if pending_core else "The evaluation plan is pending.")
+    withdrawn_ids = [row["stage_id"] for row in status_rows
+                     if row["stage_id"] == "window-0p1s" and row["status"] == "withdrawn"]
+    if withdrawn_ids:
+        active_rows = [row for row in status_rows if row["stage_id"] not in withdrawn_ids]
+        progress += (f" Current scope: {len(active_rows)} active evaluations, "
+                     f"{sum(row['verified_complete'] for row in active_rows)} with verified numerical results; "
+                     "the withdrawn 0.1-second step remains in the status history and is not counted as completed.")
+        if _inside(out, "scope_amendment.json", file=True):
+            files.append({"path": "scope_amendment.json", "label": "Recorded withdrawal and original stage history"})
+    short_epoch_scope = _short_epoch_scope(stages)
     checklist = "\n".join(f"- [ ] **{comments}:** {text}" for comments, text in AUTHOR_TASKS)
     manuscript = (f"# Minimal manuscript revision draft\n\n{banner}"
         f"Campaign state: **{result.get('status', 'pending')}**. {progress}\n\n"
@@ -452,9 +500,8 @@ def generate_revision_packet(result: dict, out: Path) -> dict:
         "pending pairs have no numerical effect estimate. Temporal and epoch-duration tasks are not paired here.\n\n"
         "The 15-second and 60-second temporal tasks test held-out periods within represented animals. "
         "They do not demonstrate that every behavioral bout is independent or replace the animal holdouts. "
-        "Longer epochs can change window eligibility and label mixture; compare support alongside scores. "
-        "The optional 0.1-second result requires explicit sample-count and moment definitions and must not become "
-        "the primary result because it has the highest score.\n\n"
+        "Longer epochs can change window eligibility and label mixture; compare support alongside scores.\n\n"
+        f"{short_epoch_scope}\n\n"
         "## Scope and limitations\n\n"
         "The evidence concerns the observed captive female red deer, retained core behaviors, available source "
         "signals, and declared timestamp approximation. Generalization to males, wild deployments, other sensor "
@@ -469,14 +516,15 @@ def generate_revision_packet(result: dict, out: Path) -> dict:
         "5. Narrow transferability and Other-class claims, and complete observation provenance and release details.\n\n"
         f"## Author facts and final checks still required\n\n{checklist}\n")
     _atomic_text(folder / "manuscript_changes.md", manuscript)
-    readme = (f"# Read this first\n\n{banner}{progress}\n\n{SCOPE}\n\n"
+    readme = (f"# Read this first\n\n{banner}{progress}\n\n{SCOPE}\n\n{short_epoch_scope}\n\n"
         "Open `index.html` for the offline report and links to existing publication figures and tables. "
         "Use `manuscript_changes.md` for focused draft replacement text and the author checklist. "
         "Use `reviewer_evidence.csv` to map outputs to reviewer comments.\n\n"
         "## What is safe to use\n\n"
         "Numerical tables include only stages marked completed with all recorded outer folds, all requested "
         "models and passed new-processing isolation checks. Failed, interrupted and incomplete stages remain "
-        "in `stage_status.csv`; their provisional scores are withheld. A completed packet is not an acceptance "
+        "in `stage_status.csv`; their provisional scores are withheld. A withdrawn step remains in the status "
+        "history and supplies no numerical evidence to this packet. A completed packet is not an acceptance "
         "or publication decision. Blank table cells mean undefined, unavailable or pending, never zero.\n\n"
         f"Primary evidence: {primary_reason}\n\n{UNCERTAINTY}\n\n"
         "## Morning sequence\n\n"
@@ -495,7 +543,8 @@ def generate_revision_packet(result: dict, out: Path) -> dict:
         return f'<a href="{quote("../" + path, safe="/._-")}">{esc(label)}</a>'
     status_html = "".join("<tr>" + "".join(f"<td>{esc(value)}</td>" for value in [row["label"], "core" if row["required"] else "optional",
         row["status"], "verified complete" if row["verified_complete"] else row["reason"], row["error"]]) + "</tr>" for row in status_rows)
-    linked = "".join(f"<section><h3>{esc(stage.get('label', stage.get('id')))}</h3><ul>" +
+    linked = "".join(f"<section><h3>{esc(stage.get('label', stage.get('id')))}"
+        f"{' (withdrawn; historical artifacts)' if stage.get('id') in withdrawn_ids else ''}</h3><ul>" +
         "".join(f"<li>{anchor(item['path'], item['label'])}</li>" for item in links.get(str(stage.get("id")), [])) + "</ul></section>"
         for stage in stages if links.get(str(stage.get("id"))))
     metrics_html = "".join("<tr>" + "".join(f"<td>{esc(value)}</td>" for value in [row["model"], row["averaging"],
@@ -505,7 +554,7 @@ def generate_revision_packet(result: dict, out: Path) -> dict:
 <title>{title}</title><style>body{{font:16px/1.6 system-ui,sans-serif;max-width:1160px;margin:40px auto;padding:0 22px;color:#16343f;background:#f8fafb}}h1,h2,h3{{line-height:1.2}}a{{color:#075c79}}table{{border-collapse:collapse;width:100%;background:white}}th,td{{padding:10px;border:1px solid #d5e0e5;text-align:left;vertical-align:top}}th{{background:#e5eff2}}.notice{{padding:18px;background:#fff0cf;border-left:5px solid #ae6c00}}.scroll{{overflow-x:auto}}section{{margin:24px 0}}code{{background:#e8eef1;padding:2px 5px}}.muted{{color:#516974}}</style>
 <h1>{title}</h1>{f'<p class="notice"><strong>{DEMO}</strong></p>' if demo else ''}
 <p><strong>Campaign state: {esc(result.get('status', 'pending'))}</strong>. {esc(progress)}</p>
-<p>{esc(SCOPE)}</p><h2>Start here</h2><ul>{''.join(f"<li>{anchor(item['path'], item['label'])}</li>" for item in files[:2])}</ul>
+<p>{esc(SCOPE)}</p><p>{esc(short_epoch_scope)}</p><h2>Start here</h2><ul>{''.join(f"<li>{anchor(item['path'], item['label'])}</li>" for item in files[:2])}</ul>
 <h2>Stage status</h2><div class="scroll"><table><thead><tr><th>Stage</th><th>Priority</th><th>State</th><th>Evidence</th><th>Issue</th></tr></thead><tbody>{status_html}</tbody></table></div>
 <h2>Primary results</h2><p>{esc(primary_reason)}</p>{f'<div class="scroll"><table><thead><tr><th>Model</th><th>Averaging</th><th>Test windows</th><th>Accuracy</th><th>Macro F1</th><th>MCC</th></tr></thead><tbody>{metrics_html}</tbody></table></div>' if primary_rows else '<p>Primary numerical results are pending. No partial score is promoted to a completed result.</p>'}
 <p class="muted">{esc(UNCERTAINTY)}</p><h2>Directly usable tables</h2><ul>{''.join(f"<li>{anchor(item['path'], item['label'])}</li>" for item in files[2:])}</ul>
@@ -517,6 +566,7 @@ def generate_revision_packet(result: dict, out: Path) -> dict:
                 "report_html": "revision/index.html", "manuscript": "revision/manuscript_changes.md",
                 "read_me": "revision/README_FIRST.md", "reviewer_index": "revision/reviewer_evidence.csv",
                 "primary_verified": verified, "pending_required_stages": [row["stage_id"] for row in status_rows if row["required"] and not row["verified_complete"]],
+                "withdrawn_stages": withdrawn_ids,
                 "files": [{"path": "revision/index.html", "label": "Offline revision report"}, *files], "stage_artifacts": links}
     write_json(folder / "manifest.json", manifest)
     return manifest

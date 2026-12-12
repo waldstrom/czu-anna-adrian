@@ -1,5 +1,5 @@
 {
-  "temporal_windows": [0.1, 1, 2, 3],
+  "temporal_windows": [1, 2, 3],
   "acquisition_hz": [10, 5, 2, 1],
   "feature_sets": ["combined", "acceleration", "invariant"],
   "sensor_ablations": ["without_magnetometer", "without_vedba", "without_both"],

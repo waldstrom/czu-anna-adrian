@@ -39,6 +39,7 @@ async function load(f,query='') {
       else{value=run(f.runs.some(r=>r.status==='running')?'queued':'running');f.runs=[value,...f.runs];}
     }
     else if(url===`/api/runs/${runId}/resume`){f.runs.find(r=>r.id===runId).status='running';value=f.runs.find(r=>r.id===runId);}
+    else if(url===`/api/runs/${runId}/finish-without-10hz`){value=f.runs.find(r=>r.id===runId);value.status='running';value.operation='finish_without_10hz';}
     else if(url===`/api/runs/${runId}/pause`){f.runs.find(r=>r.id===runId).status='pausing';value=f.runs.find(r=>r.id===runId);}
     else if(url===`/api/runs/${runId}/multitemporal`){
       if(method==='POST'){f.child=f.child||{id:childId,parent_run_id:runId,kind:'multitemporal',status:'waiting',progress:{message:'Waiting for every overnight stage.'}};value=f.child;}
@@ -109,6 +110,40 @@ async function load(f,query='') {
   assert.match(resumed.elements.outputs.innerHTML,/\/view\/revision_packet\/brief\.html/);
   assert.doesNotMatch(resumed.elements.outputs.innerHTML,/href="[^\"]+\/download"/);
   pass('Resume retains the frozen run and completed evidence stays accessible during work');
+
+  const failedLast=run('failed');
+  failedLast.ten_hz_retirement={available:true,eligible:true,already_withdrawn:false};
+  failedLast.result.stages=[...Array.from({length:8},(_,i)=>({id:'retained-'+i,label:'Saved analysis '+i,status:'completed',required:i<5})),
+    {id:'window-0p1s',label:'0.1-second output intervals',status:'failed',required:false,error:'PermissionError: WinError 5'}];
+  const recovered=await load(fixture({runs:[failedLast]}));
+  assert.match(recovered.elements.primary.innerHTML,/Finish without 0.1-second test/);
+  assert.equal(recovered.elements.primary.dataset.action,'finish-without-10hz');
+  await recovered.click('primary');
+  assert.equal(recovered.requests.filter(r=>r.url.endsWith('/finish-without-10hz')).length,1);
+  assert.equal(recovered.requests.filter(r=>r.url.endsWith('/resume')||r.url==='/api/overnight/start').length,0);
+  await recovered.click('primary');
+  assert.equal(recovered.requests.filter(r=>r.url.endsWith('/finish-without-10hz')).length,1);
+  pass('Failed final 0.1-second stage offers one report-only completion action without new fitting');
+
+  const incomplete=clone(failedLast);incomplete.status='failed';
+  incomplete.ten_hz_retirement={available:true,eligible:false,reason:'Missing: axes-only'};
+  const blockedRetirement=await load(fixture({runs:[incomplete]}));
+  assert.equal(blockedRetirement.elements.primary.disabled,true);
+  assert.match(blockedRetirement.elements['action-help'].textContent,/Missing: axes-only/);
+  await blockedRetirement.click('primary');
+  assert.equal(blockedRetirement.requests.filter(r=>r.url.endsWith('/finish-without-10hz')).length,0);
+  pass('Missing retained analyses cannot be silently skipped to finish a revision');
+
+  const retired=clone(failedLast);retired.status='completed';
+  retired.ten_hz_retirement.already_withdrawn=true;retired.result.scope_amendment={kind:'withdraw_0p1s_output'};
+  retired.result.stages[8]={...retired.result.stages[8],status:'withdrawn',withdrawal_reason:'Study-team decision; original evidence preserved.'};
+  const finishedRetirement=await load(fixture({runs:[retired]}));
+  assert.equal(finishedRetirement.elements['progress-count'].textContent,'8 / 8 stages complete · 1 withdrawn');
+  assert.match(finishedRetirement.elements.stages.innerHTML,/Withdrawn/);
+  assert.doesNotMatch(finishedRetirement.elements.stages.innerHTML,/PermissionError/);
+  assert.match(finishedRetirement.elements.outputs.innerHTML,/eight retained analyses and reports are complete/);
+  assert.doesNotMatch(script,/then 0\.1-second epochs if time remains/);
+  pass('Retired output step remains visible without counting as a completed analysis or a live error');
 
   const invalid=await load(fixture({plan:{ok:false,stages,errors:['Animal IDs are missing.']}}));
   assert.equal(invalid.elements.primary.disabled,true);assert.match(invalid.elements['plan-warning'].innerHTML,/Animal IDs are missing/);

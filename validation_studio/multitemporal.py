@@ -135,22 +135,34 @@ def dependency_state(directory, request=None):
         return {"ready": False, "status": "blocked", "message": "The saved parent run identifier is invalid."}
     parent_directory = directory.parent / identifier
     try:
-        _, current = _parent_record(parent_directory)
+        parent_request, current = _parent_record(parent_directory)
         if any(current.get(key) != parent.get(key) for key in ("run_id", "plan_id", "plan_sha256", "input_sha256", "stage_ids")):
             raise ValueError("The selected parent plan or dataset identity changed. The additional test remains blocked.")
     except (OSError, ValueError, KeyError) as exc:
         return {"ready": False, "status": "blocked", "message": str(exc)}
     state = read_json(parent_directory / "status.json", {})
     result = read_json(parent_directory / "result.json", {})
+    stages = result.get("stages", [])
+    all_completed = all(s.get("status") == "completed" and not s.get("publication_error") for s in stages)
+    # Only the recorded withdrawal of the old final 0.1-second output test may
+    # satisfy a dependency without a completed evaluation. Generic skipped or
+    # failed stages must continue to block the child.
+    if any(s.get("status") == "withdrawn" for s in stages):
+        from .overnight import valid_scope_amendment, RETIRED_STAGE_ID
+        all_completed = (valid_scope_amendment(result, parent_request["plan"])
+            and bool(result.get("revision_packet"))
+            and bool(result.get("scope_amendment", {}).get("completed_at"))
+            and all(s.get("status") == "completed" and s.get("verified") is True
+                    and not s.get("publication_error") and bool(s.get("report_html"))
+                    for s in stages if s.get("id") != RETIRED_STAGE_ID))
     complete = (state.get("status") == "completed" and result.get("status") == "completed"
         and result.get("plan_id") == parent["plan_id"]
-        and [s.get("id") for s in result.get("stages", [])] == parent["stage_ids"]
-        and all(s.get("status") == "completed" and not s.get("publication_error")
-                for s in result.get("stages", [])) and bool(parent["stage_ids"]))
+        and [s.get("id") for s in stages] == parent["stage_ids"]
+        and all_completed and not result.get("packet_error") and bool(parent["stage_ids"]))
     return {"ready": complete, "status": "queued" if complete else "waiting",
         "parent_status": state.get("status", "unavailable"),
         "message": ("The complete overnight revision is saved; waiting for the worker lane." if complete else
-                    "Waiting for every overnight stage and its reports. Resume or repair the selected overnight run if it is paused or needs attention.")}
+                    "Waiting for every requested overnight stage and its reports. Resume or finish the selected overnight run without its withdrawn 0.1-second test if needed.")}
 
 
 def verify_request(directory, request=None, *, require_parent=False):

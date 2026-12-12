@@ -6,7 +6,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
+import time
+
+
+# Windows readers, virus scanners and network shares can briefly hold a file
+# without FILE_SHARE_DELETE. Keep the old document intact while retrying the
+# same atomic replacement. The sleeps total 2.575 seconds; permanent permission
+# errors still fail visibly instead of silently discarding a status/checkpoint.
+_WINDOWS_REPLACE_DELAYS = (.025, .05, .1, .2, .4, .8, 1.)
+_WINDOWS_REPLACE_ERRORS = {5, 32, 33}  # access denied, sharing, lock violation
 
 
 def now() -> str:
@@ -20,8 +30,31 @@ def read_json(path: Path, default=None):
         return default
 
 
+def _replace_with_retry(temporary: str, path: Path) -> None:
+    """Retry only Windows errors that may represent a short-lived file lock."""
+    for attempt in range(len(_WINDOWS_REPLACE_DELAYS) + 1):
+        try:
+            os.replace(temporary, path)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in _WINDOWS_REPLACE_ERRORS:
+                raise
+            if attempt == len(_WINDOWS_REPLACE_DELAYS):
+                # Retain the exception type, errno, winerror and source/target
+                # paths. strerror also reaches callers which only display str.
+                exc.strerror = (
+                    f"{exc.strerror or 'Windows denied file replacement'}. "
+                    f"Atomic update of {path} remained blocked after {attempt + 1} attempts. "
+                    "Check for another process holding the file and the folder or network-share permissions. "
+                    "The existing destination was not removed."
+                )
+                raise
+            time.sleep(_WINDOWS_REPLACE_DELAYS[attempt])
+
+
 def write_json(path: Path, value) -> None:
-    """Replace atomically so polling readers never see a half-written file."""
+    """Atomically publish JSON, tolerating brief Windows replacement locks."""
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
     try:
@@ -29,10 +62,21 @@ def write_json(path: Path, value) -> None:
             json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False,
                       default=lambda obj: obj.item() if hasattr(obj, "item") else str(obj))
             stream.write("\n")
-        os.replace(temporary, path)
+        # The temporary stream must be closed before Windows can rename it.
+        _replace_with_retry(temporary, path)
     finally:
-        if os.path.exists(temporary):
+        original_error = sys.exc_info()[1]
+        try:
             os.unlink(temporary)
+        except FileNotFoundError:
+            pass  # Successful replacement already consumed the temporary file.
+        except OSError as cleanup_error:
+            if original_error is None:
+                raise
+            # A second filesystem error must not hide the publication failure.
+            # In this case only the hidden temporary file can remain behind.
+            if hasattr(original_error, "add_note"):
+                original_error.add_note(f"Could not remove temporary file {temporary}: {cleanup_error}")
 
 
 def digest(path: Path) -> str:

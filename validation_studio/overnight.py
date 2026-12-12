@@ -21,9 +21,13 @@ import uuid
 
 from .runtime import digest, now, read_json, write_json, visible_artifact
 
-PROTOCOL_VERSION = "revision-overnight-v1"
+PROTOCOL_VERSION = "revision-overnight-v2"
 DEFAULT_HOURS = 12.0
 ACTIVE = {"queued", "running", "pausing", "cancelling"}
+RETIRED_STAGE_ID = "window-0p1s"
+RETAINED_STAGE_IDS = ("primary", "no-magnetometer", "no-vedba", "temporal-15s", "temporal-60s",
+                      "window-2s", "window-3s", "axes-only")
+RETIREMENT_KIND = "withdraw_0p1s_output"
 
 
 class PauseRequested(RuntimeError):
@@ -104,8 +108,6 @@ def fixed_stages(base):
          "Supplementary comparison for the existing temporal-resolution table."),
         ("axes-only", "Acceleration axes only", False,
          "Remove both magnetometer and derived VeDBA together."),
-        ("window-0p1s", "0.1-second output intervals", False,
-         "Expensive final sensitivity; one-sample statistics require explicit qualification."),
     ]
     result = []
     for index, (identifier, label, required, reason) in enumerate(specs, 1):
@@ -121,7 +123,7 @@ def fixed_stages(base):
             seconds = 15. if identifier == "temporal-15s" else 60.
             config["validation"].update(strategy="blocked_time", n_splits=5, block_seconds=seconds)
         if identifier.startswith("window-"):
-            seconds = {"window-2s": 2., "window-3s": 3., "window-0p1s": .1}[identifier]
+            seconds = {"window-2s": 2., "window-3s": 3.}[identifier]
             config["features"].update(window_seconds=seconds, stride_seconds=seconds)
         folds = config["validation"]["n_splits"] if identifier.startswith("temporal-") else config["expected_animals"]
         fits = folds * len(config["models"]) * (config["tuning"]["trials"] * config["validation"]["inner_splits"] + 1)
@@ -170,6 +172,7 @@ def build_plan(path, dataset=None, *, threads=None):
     if config.get("timestamp_policy") == "uniform_within_second":
         assumptions.append("Authorized time reconstruction: rows are evenly distributed within each recorded second using observed row counts. Repetitions and overlaps are retained and audited by source line; entire source-second buckets stay within one split. Assigned times do not verify physical 10-Hz or 1-Hz acquisition.")
     assumptions.append("There is no acquisition-rate experiment in this deadline-focused queue. Describe 1-second behavioral output; physical low-rate acquisition and battery-life claims remain unsupported.")
+    assumptions.append("The 0.1-second output sensitivity was withdrawn by study-team decision. The fixed queue contains eight stages; source sensor rows and the primary 1-second analysis are unchanged.")
     if config.get("animal_id_policy") == "logger_individual_suffix":
         assumptions.append("The established study identity mapping is retained: DT suffix identifies the biological animal; the prefix identifies logger hardware. Neither is a predictor.")
     identity = analysis_identity()
@@ -265,6 +268,216 @@ def verify_stage(stage, folder, expected_sha):
     if analysis.get("summary", {}).get("input_sha256") != expected_sha:
         raise ValueError("The stage belongs to a different dataset; evidence cannot be mixed.")
     return analysis
+
+
+def _same_stage_design(saved, planned):
+    return (saved.get("id") == planned.get("id")
+            and fingerprint(saved.get("config")) == fingerprint(planned.get("config"))
+            and saved.get("artifacts_path") == planned.get("artifacts_path")
+            and saved.get("required") == planned.get("required"))
+
+
+def _legacy_retained_plan(plan):
+    """Recognize only the exact old nine-stage design, never an arbitrary skip."""
+    stages = plan.get("stages", [])
+    if [s.get("id") for s in stages] != [*RETAINED_STAGE_IDS, RETIRED_STAGE_ID]:
+        raise ValueError("This action is only available for the saved nine-stage overnight plan ending in 0.1-second outputs.")
+    expected = fixed_stages(plan["config"])
+    if any(not _same_stage_design(a, b) for a, b in zip(stages[:-1], expected)):
+        raise ValueError("The retained stage settings differ from the fixed overnight design.")
+    retired_config = deepcopy(plan["config"])
+    retired_config["models"] = ["xgboost"]
+    retired_config["importance"]["enabled"] = False
+    retired_config["features"].update(window_seconds=.1, stride_seconds=.1)
+    retired = {"id": RETIRED_STAGE_ID, "config": retired_config, "required": False,
+               "artifacts_path": "stages/" + RETIRED_STAGE_ID}
+    if not _same_stage_design(stages[-1], retired):
+        raise ValueError("The final stage is not the original optional 0.1-second output sensitivity.")
+    return stages[:-1]
+
+
+def valid_scope_amendment(result, plan):
+    """Permit exactly the documented 0.1-second withdrawal in dependency checks.
+
+    This is a structural check, not a substitute for verification of analysis
+    artifacts. The report-only finalizer verifies those before publishing.
+    """
+    try:
+        retained = _legacy_retained_plan(plan)
+        amendment = result.get("scope_amendment", {})
+        stages = result.get("stages", [])
+        return (amendment.get("schema_version") == 1 and amendment.get("kind") == RETIREMENT_KIND
+                and amendment.get("original_plan_id") == plan.get("plan_id")
+                and result.get("plan_id") == plan.get("plan_id")
+                and amendment.get("retired_stage_id") == RETIRED_STAGE_ID
+                and amendment.get("retained_stage_ids") == list(RETAINED_STAGE_IDS)
+                and amendment.get("retained_config_hashes") == {s["id"]: fingerprint(s["config"]) for s in retained}
+                and amendment.get("analysis_refitted") is False
+                and len(stages) == len(plan["stages"])
+                and all(_same_stage_design(a, b) for a, b in zip(stages, plan["stages"]))
+                and all(s.get("status") != "withdrawn" for s in stages[:-1])
+                and stages[-1].get("status") == "withdrawn")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def _retirement_context(directory):
+    request = read_json(directory / "request.json", {})
+    if request.get("kind") != "overnight":
+        raise ValueError("Select a saved overnight run.")
+    plan = request["plan"]
+    retained = _legacy_retained_plan(plan)
+    if fingerprint(request.get("config")) != fingerprint(plan.get("config")):
+        raise ValueError("The saved request configuration differs from its frozen plan.")
+    result = read_json(directory / "result.json", {})
+    if (result.get("plan_id") != plan.get("plan_id")
+            or len(result.get("stages", [])) != len(plan["stages"])
+            or any(not _same_stage_design(a, b) for a, b in zip(result.get("stages", []), plan["stages"]))):
+        raise ValueError("Saved stage settings differ from the frozen plan. Existing output has been preserved.")
+    if result.get("scope_amendment") and not valid_scope_amendment(result, plan):
+        raise ValueError("The recorded scope amendment is invalid; no stage can be omitted.")
+    if result["stages"][-1].get("status") == "withdrawn" and not valid_scope_amendment(result, plan):
+        raise ValueError("The final stage has no valid withdrawal record.")
+    return request, result, retained
+
+
+def ten_hz_retirement_info(directory):
+    """Cheap UI preflight; the worker must still verify every checksum.
+
+    Avoid hashing the source CSV or model artifacts during browser polling.
+    Presence of a completion marker is eligibility for inspection, not evidence
+    that its contents are trusted or that a numerical result is complete.
+    """
+    directory = Path(directory)
+    info = {"available": False, "eligible": False, "already_withdrawn": False,
+            "retired_stage_id": RETIRED_STAGE_ID, "retained_stage_ids": list(RETAINED_STAGE_IDS),
+            "missing_stage_ids": [], "verification": "required_on_finalize"}
+    try:
+        request, result, retained = _retirement_context(directory)
+        info["available"] = True
+        info["already_withdrawn"] = valid_scope_amendment(result, request["plan"])
+        missing = [stage["id"] for stage in retained if not all(
+            (directory / "artifacts" / stage["artifacts_path"] / name).is_file()
+            for name in ("analysis_result.json", "completion.json"))]
+        info["missing_stage_ids"] = missing
+        info["eligible"] = not missing
+        info["reason"] = ("All eight retained analyses have completion records. Verify their evidence and finish reports without the withdrawn 0.1-second test."
+            if not missing else "Report-only completion requires saved complete analyses for all eight retained stages. Missing: " + ", ".join(missing))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        info["reason"] = str(exc)
+    return info
+
+
+def finalize_without_10hz(directory):
+    """Withdraw only the old final sensitivity and finish verified reports.
+
+    This operation intentionally does not call verify_request: numerical source
+    identity may differ because it never fits or resumes a model. Source data,
+    frozen settings and *all* retained completion manifests must still match.
+    The original request and plan stay byte-identical, and the withdrawn stage's
+    old results and files remain available as historical evidence.
+    """
+    from .worker import publish_single
+    from .revision_packet import generate_revision_packet, _verified
+    directory = Path(directory).resolve()
+    with run_lock(directory):
+        request, result, retained = _retirement_context(directory)
+        plan, out = request["plan"], directory / "artifacts"
+        if fingerprint(read_json(out / "overnight_plan.json", {})) != fingerprint(plan):
+            raise ValueError("The saved original plan differs from the request; existing evidence has been preserved.")
+        amendment = result.get("scope_amendment")
+        if amendment and (amendment.get("original_request_sha256") != digest(directory / "request.json")
+                or amendment.get("original_plan_sha256") != digest(out / "overnight_plan.json")):
+            raise ValueError("The original request or plan changed after withdrawal; existing evidence has been preserved.")
+        path = Path(request["dataset_path"])
+        if not path.is_file() or digest(path) != plan["source"]["sha256"]:
+            raise ValueError("The input CSV changed or is missing. Report-only recovery cannot mix different data.")
+        analyses = {}
+        # Verify everything before changing any saved state or report. Incomplete
+        # or corrupted retained analyses are never silently fitted under new code.
+        for stage in retained:
+            folder = out / stage["artifacts_path"]
+            completion = read_json(folder / "completion.json", {})
+            files = completion.get("files", [])
+            if (not isinstance(files, list) or not files
+                    or "analysis_result.json" not in {item.get("path") for item in files if isinstance(item, dict)}):
+                raise ValueError("No complete artifact manifest for retained stage " + stage["id"] + ". Restore its complete saved evidence; this action never refits models.")
+            analysis = verify_stage(stage, folder, plan["source"]["sha256"])
+            valid, reason = _verified({**stage, "status": "completed", "verified": True, "result": analysis})
+            if not valid:
+                raise ValueError("Retained stage " + stage["id"] + " is incomplete: " + reason)
+            analyses[stage["id"]] = analysis
+        if not result.get("scope_amendment"):
+            result["scope_amendment"] = {"schema_version": 1, "kind": RETIREMENT_KIND,
+                "authorized_at": now(), "reason": "Study-team decision to withdraw the 0.1-second output sensitivity.",
+                "original_plan_id": plan["plan_id"], "original_request_sha256": digest(directory / "request.json"),
+                "original_plan_sha256": digest(out / "overnight_plan.json"),
+                "retired_stage_id": RETIRED_STAGE_ID, "retained_stage_ids": list(RETAINED_STAGE_IDS),
+                "retained_config_hashes": {s["id"]: fingerprint(s["config"]) for s in retained},
+                "previous_stage": deepcopy(result["stages"][-1]),
+                "numerical_analysis_identity": deepcopy(plan["analysis_identity"]),
+                "analysis_refitted": False}
+        amendment = result["scope_amendment"]
+        amendment["reporting_identity"] = analysis_identity()
+        amendment["last_verification_at"] = now()
+        result["stages"][-1].update(status="withdrawn", verified=False,
+            withdrawal_reason=amendment["reason"], withdrawn_at=amendment["authorized_at"])
+        for key in ("error", "publication_error", "integrity_failure", "result", "publication", "report_html"):
+            result["stages"][-1].pop(key, None)
+        state = read_json(directory / "status.json", {})
+        result.update(status="running", sensor_comparisons=[])
+        result.pop("error", None)
+        result.pop("packet_error", None)
+        state.update(status="running", operation="finish_without_10hz", error=None, finished_at=None)
+
+        def save():
+            write_json(directory / "result.json", result)
+            write_json(out / "overnight_report.json", result)
+            write_json(out / "scope_amendment.json", amendment)
+            state.update(updated_at=now(), core_completed=sum(s["required"] and s.get("status") == "completed" for s in result["stages"][:-1]),
+                         core_total=sum(s["required"] for s in retained),
+                         stages_completed=sum(s.get("status") == "completed" for s in result["stages"][:-1]),
+                         stages_total=len(retained), stages_withdrawn=1)
+            write_json(directory / "status.json", state)
+
+        save()
+        for index, stage in enumerate(result["stages"][:-1]):
+            stage.update(result=analyses[stage["id"]], status="completed", verified=True, reused=True, error=None)
+            stage.pop("integrity_failure", None)
+            state["progress"] = {"stage": "reporting", "scenario_id": stage["id"],
+                "message": "Verifying retained reports; 0.1-second sensitivity withdrawn", "completed": index, "total": len(retained)}
+            folder = out / stage["artifacts_path"]
+            report = stage.get("report_html")
+            existing = (out / report).resolve() if isinstance(report, str) else None
+            if (stage.get("publication_error") or not existing or not existing.is_relative_to(out.resolve())
+                    or not existing.is_file()):
+                try:
+                    enriched = publish_single(deepcopy(stage["result"]), stage["config"], folder, request, request["metadata"])
+                    stage["report_html"] = stage["artifacts_path"] + "/" + enriched["publication"]["report_html"]
+                    stage["publication"] = enriched["publication"]
+                    stage.pop("publication_error", None)
+                except Exception as exc:
+                    stage["publication_error"] = str(exc)
+                    traceback.print_exc()
+            save()
+        result["status"] = "needs_attention" if any(s.get("publication_error") for s in result["stages"][:-1]) else "completed"
+        try:
+            update_sensor_comparisons(result, out)
+            result["revision_packet"] = generate_revision_packet(result, out)
+            result.pop("packet_error", None)
+        except Exception as exc:
+            result["packet_error"] = str(exc)
+            traceback.print_exc()
+        failed = any(s.get("publication_error") for s in result["stages"][:-1]) or result.get("packet_error")
+        result["status"] = state["status"] = "needs_attention" if failed else "completed"
+        state["finished_at"] = now()
+        state["progress"] = {"stage": state["status"], "message": ("Retained reports need attention; no models were refitted."
+            if failed else "Eight retained stages and reports complete; 0.1-second sensitivity withdrawn."),
+            "completed": len(retained), "total": len(retained)}
+        if not failed:
+            amendment["completed_at"] = now()
+        save()
+        return 2 if failed else 0
 
 
 def update_sensor_comparisons(result, out):
