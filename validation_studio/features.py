@@ -18,6 +18,7 @@ from scipy.stats import skew, kurtosis
 
 from .multitemporal_features import (build_context_features, context_config_errors,
                                     context_diagnostics, context_feature_spec)
+from .motion_features import motion_feature_spec, build_motion_features
 
 
 @dataclass
@@ -43,7 +44,7 @@ def feature_spec(config: dict) -> list[dict]:
     errors = context_config_errors(config)
     if errors:
         raise ValueError("; ".join(errors))
-    return _local_feature_spec(config) + context_feature_spec(config)
+    return _local_feature_spec(config) + context_feature_spec(config) + motion_feature_spec(config)
 
 
 def _local_feature_spec(config: dict) -> list[dict]:
@@ -51,7 +52,7 @@ def _local_feature_spec(config: dict) -> list[dict]:
     flags = effective_sensor_flags(config)
     hz = float(f["target_hz"])
     n = round(float(f["window_seconds"]) * hz)
-    variable = config.get("timestamp_policy") == "uniform_within_second"
+    variable = config.get("timestamp_policy") in {"uniform_within_second", "exact_elapsed"}
     stats = ["mean", "median", "std", "min", "max", "skewness", "kurtosis"] if variable else (["mean"] if n == 1 else (["mean", "std", "min", "max"] if n < 4 else
               ["mean", "median", "std", "min", "max", "skewness", "kurtosis"]))
     if f["feature_set"] == "invariant":
@@ -85,9 +86,11 @@ def _local_feature_spec(config: dict) -> list[dict]:
                 "nominal_samples_per_window": n, "minimum_samples_for_statistic": 1 if stat == "mean" else 4 if stat in {"median", "skewness", "kurtosis"} else 2,
                 "stride_seconds": f["stride_seconds"],
                 "acquisition_hz": config["sampling_hz"], "processed_hz": hz,
-                "frequency_basis": "Nominal settings only; actual source-second counts vary. target_hz sets a row-thinning ratio, not verified retained Hz." if variable else "configured native and retained sample rates",
+                "frequency_basis": ("Recorded elapsed-time timestamps; all retained rows inside the physical window contribute. Nominal Hz does not replace the recorded clock." if config.get("timestamp_policy") == "exact_elapsed" else
+                    "Nominal settings only; actual source-second counts vary. target_hz sets a row-thinning ratio, not verified retained Hz." if variable else "configured native and retained sample rates"),
                 "smoothing_samples": f["smoothing_samples"], "smoothing_polyorder": f["smoothing_polyorder"],
-                "smoothing_time_basis": "sample-index SG with variable physical duration on the reconstructed clock" if variable else "fixed retained-sample SG",
+                "smoothing_time_basis": ("sample-index SG with physical duration determined by recorded timestamps" if config.get("timestamp_policy") == "exact_elapsed" else
+                    "sample-index SG with variable physical duration on the reconstructed clock" if variable else "fixed retained-sample SG"),
                 "static_samples": ("variable" if variable else max(1, round(float(f["static_window_seconds"]) * hz))) if family in {"VeDBA", "posture"} else 0,
                 "static_window_seconds": f["static_window_seconds"] if family in {"VeDBA", "posture"} else 0,
                 **flags,
@@ -99,7 +102,7 @@ def _local_feature_spec(config: dict) -> list[dict]:
     return result
 
 
-def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | None = None) -> FeatureBatch:
+def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | None = None, *, training=False) -> FeatureBatch:
     """Build fixed-size features without crossing any raw partition boundary.
 
     Labels use *all original annotations* in the physical window, including raw
@@ -109,8 +112,13 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     errors = context_config_errors(config)
     if errors:
         raise ValueError("; ".join(errors))
-    if config.get("timestamp_policy") == "uniform_within_second":
-        return _extract_reconstructed_features(rows, config, check_cancel)
+    if config.get("timestamp_policy") in {"uniform_within_second", "exact_elapsed"}:
+        batch = _extract_reconstructed_features(rows, config, check_cancel, training=training)
+        if config.get("label_pooling", "off") == "locomotion" and len(batch.y):
+            batch.meta["original_label"] = batch.y.copy()
+            batch.y = np.where(np.isin(batch.y, ["Running", "Trotting"]), "Fast locomotion", batch.y)
+            batch.meta["label"] = batch.y
+        return batch
     f = config["features"]
     flags = effective_sensor_flags(config)
     static_used = flags["include_vedba"] or bool(f.get("include_pose"))
@@ -254,10 +262,10 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     return FeatureBatch(X, y, meta, diagnostic)
 
 
-def _reconstructed_geometry(rows, config, check_cancel=None):
-    """Shared, statistics-free eligibility for assumed elapsed-time windows.
+def _reconstructed_geometry(rows, config, check_cancel=None, *, training=False):
+    """Shared, statistics-free eligibility for elapsed-time windows.
 
-    All grids originate at the original segment's whole-second start. Removed
+    All grids originate at the original segment's declared start. Removed
     rows create processing holes; neither a held-out boundary nor a retained
     decimation sample changes the grid phase. Every source row remains in the
     canonical dataset; this iterator only identifies eligible feature windows.
@@ -266,6 +274,8 @@ def _reconstructed_geometry(rows, config, check_cancel=None):
     factor = round(float(config["sampling_hz"]) / float(f["target_hz"]))
     width_ns = max(1, round(float(f["window_seconds"]) * 1e9))
     stride_ns = max(1, round(float(f["stride_seconds"]) * 1e9))
+    augment = training and config.get("training", {}).get("rare_phase_augmentation", False)
+    grid_stride_ns = 250_000_000 if augment else stride_ns
     ordered = rows.sort_values(["_segment", "_ordinal"], kind="stable")
     for _, group in ordered.groupby("_segment", sort=False):
         cuts = np.r_[0, np.flatnonzero(np.diff(group["_ordinal"].to_numpy()) != 1) + 1, len(group)]
@@ -283,13 +293,13 @@ def _reconstructed_geometry(rows, config, check_cancel=None):
                 continue
             times = run["_time_ns"].to_numpy(dtype=np.int64)
             anchor = int(run["_segment_start_ns"].iloc[0])
-            first = max(0, (int(times[0]) - anchor + stride_ns - 1) // stride_ns)
+            first = max(0, (int(times[0]) - anchor + grid_stride_ns - 1) // grid_stride_ns)
             final_start = int(run["_sample_end_ns"].iloc[-1]) - width_ns
-            if anchor + first * stride_ns > final_start:
+            if anchor + first * grid_stride_ns > final_start:
                 detail["short_runs"] = 1
                 yield result
                 continue
-            window_starts = np.arange(anchor + first * stride_ns, final_start + 1, stride_ns, dtype=np.int64)
+            window_starts = np.arange(anchor + first * grid_stride_ns, final_start + 1, grid_stride_ns, dtype=np.int64)
             window_ends = window_starts + width_ns
             raw_starts = np.searchsorted(times, window_starts, side="left")
             raw_ends = np.searchsorted(times, window_ends, side="left")
@@ -319,6 +329,23 @@ def _reconstructed_geometry(rows, config, check_cancel=None):
                         detail["tie_windows_dropped"] += 1
                     else:
                         labels[i] = winners[0]
+            if config.get("unlabelled_policy") == "context_only":
+                normalized = pd.Series(all_labels).str.strip().str.casefold()
+                target_allowed = ~(normalized.isin(["other", "not labelled", "unlabelled"]) |
+                                   normalized.str.fullmatch(r"0(?:\.0+)?")).to_numpy()
+                invalid_prefix = np.r_[0, np.cumsum(~target_allowed)]
+                target_valid = invalid_prefix[raw_ends] == invalid_prefix[raw_starts]
+                detail["unlabelled_windows_dropped"] = int((valid & ~target_valid).sum())
+                valid &= target_valid
+            if augment:
+                baseline = (window_starts-anchor) % stride_ns == 0
+                epochs = (window_starts-anchor) // stride_ns
+                eligible_epochs = set(zip(epochs[valid & baseline].tolist(), labels[valid & baseline].tolist()))
+                # Additional phases augment supported rare epochs only. They
+                # never create an extra test center or a partially labelled target.
+                additional = np.array([(int(epoch), str(label)) in eligible_epochs
+                    and label in {"Running", "Trotting"} for epoch, label in zip(epochs, labels)])
+                valid &= baseline | additional
             result.update(dict(zip(["raw_starts", "raw_ends", "starts", "ends", "window_starts", "window_ends", "labels"],
                 [value[valid] for value in [raw_starts, raw_ends, starts, ends, window_starts, window_ends, labels]])))
             yield result
@@ -329,24 +356,24 @@ def count_reconstructed_windows(rows, config):
     return sum(len(item["labels"]) for item in _reconstructed_geometry(rows, config))
 
 
-def _extract_reconstructed_features(rows, config, check_cancel=None):
+def _extract_reconstructed_features(rows, config, check_cancel=None, *, training=False):
     f = config["features"]
     flags = effective_sensor_flags(config)
     static_used = flags["include_vedba"] or bool(f.get("include_pose"))
     local_spec = _local_feature_spec(config)
-    spec = local_spec + context_feature_spec(config)
+    spec = local_spec + context_feature_spec(config) + motion_feature_spec(config)
     multitemporal = f.get("multitemporal", "off") == "context_v1"
     channels = list(dict.fromkeys(item["source"] for item in local_spec))
     names = [item["feature"] for item in spec]
     diagnostic = {"raw_rows": len(rows), "windows": 0, "transition_windows_dropped": 0,
-        "tie_windows_dropped": 0, "short_runs": 0, "runs": 0, "empty_time_windows_dropped": 0,
+        "tie_windows_dropped": 0, "short_runs": 0, "runs": 0, "empty_time_windows_dropped": 0, "unlabelled_windows_dropped": 0,
         "supplied_vedba_used": False, "effective_sensor_flags": flags,
         "static_acceleration_computed": static_used, "vedba_computed": flags["include_vedba"],
-        "timestamp_policy": "uniform_within_second", "sample_count_histogram": {},
+        "timestamp_policy": config.get("timestamp_policy"), "sample_count_histogram": {},
         "decimation": "optional original-ordinal row thinning by nominal sampling_hz/target_hz; no resampling, interpolation or verified physical target rate",
         "processing_scope": "New processing remains within each assigned continuous run. Windows and static means use assumed reconstructed elapsed time; sample-index SG has variable physical support. Source repeats are retained and flagged, never removed solely for repetition."}
     Xs, ys, metas = [], [], []
-    for geometry in _reconstructed_geometry(rows, config, check_cancel):
+    for geometry in _reconstructed_geometry(rows, config, check_cancel, training=training):
         for key, value in geometry["diagnostics"].items():
             diagnostic[key] += value
         if not len(geometry["labels"]):
@@ -355,6 +382,8 @@ def _extract_reconstructed_features(rows, config, check_cancel=None):
         vals = run.iloc[retained]
         base_names = ["acc_x", "acc_y", "acc_z"] + (["mag_x", "mag_y", "mag_z"] if flags["include_magnetometer"] else [])
         base = vals[base_names].to_numpy(dtype=float)
+        raw_motion = f.get("motion") == "motion_v1" and f.get("motion_source", "filtered") == "raw"
+        raw_acc = base[:, :3].copy() if raw_motion else None
         sg = int(f["smoothing_samples"])
         if sg > 1:
             base = savgol_filter(base, sg, int(f["smoothing_polyorder"]), axis=0, mode="interp")
@@ -418,6 +447,20 @@ def _extract_reconstructed_features(rows, config, check_cancel=None):
                 acc, base[:,3:6], signal["vedba"], geometry["window_starts"], geometry["window_ends"])
             features.update(extra)
             left, right = np.minimum(left, context_left), np.maximum(right, context_right)
+        if f.get("motion", "off") == "motion_v1":
+            motion_acc, motion_static = acc, static
+            if raw_motion:
+                # Keep the established 104 filtered predictors exactly as they
+                # are; only the additional motion branch bypasses new SG.
+                raw_prefix = np.vstack([np.zeros((1,3)), np.cumsum(raw_acc, axis=0)])
+                motion_acc = raw_acc
+                motion_static = (raw_prefix[static_right]-raw_prefix[static_left]) / (static_right-static_left)[:, None]
+            extra, motion_meta, motion_left, motion_right = build_motion_features(
+                retained_times, vals["_sample_end_ns"].to_numpy(dtype=np.int64),
+                motion_acc, motion_static, geometry["window_starts"], geometry["window_ends"], check_cancel)
+            features.update(extra)
+            context_meta.update(motion_meta)
+            left, right = np.minimum(left, motion_left), np.maximum(right, motion_right)
         if static_used:
             # Every context VeDBA sample includes its own static estimate.
             # Static bounds are monotone along a run, so endpoint expansion
@@ -439,18 +482,33 @@ def _extract_reconstructed_features(rows, config, check_cancel=None):
             "bout_ids": bout_ids, "label": labels, "window_seconds": f["window_seconds"],
             "samples_per_window": sizes, "raw_samples_per_window": raw_ends-raw_starts,
             "window_start_ns": geometry["window_starts"], "window_end_ns": geometry["window_ends"],
-            "timestamp_policy": "uniform_within_second"})
+            "timestamp_policy": config.get("timestamp_policy")})
+        anchor = int(run["_segment_start_ns"].iloc[0])
+        meta["augmented_phase"] = (geometry["window_starts"]-anchor) % round(float(f["stride_seconds"])*1e9) != 0
         if multitemporal:
             for key, value in context_meta.items():
                 meta[key] = value
             meta["multitemporal"] = "context_v1"
+        if f.get("motion") == "motion_v1":
+            meta["motion_source"] = f.get("motion_source", "filtered")
         Xs.append(pd.DataFrame(features)); ys.append(labels); metas.append(meta)
     X = pd.concat(Xs, ignore_index=True)[names] if Xs else pd.DataFrame(columns=names, dtype=float)
     X = X.replace([np.inf, -np.inf], np.nan)
     meta = pd.concat(metas, ignore_index=True) if metas else pd.DataFrame()
     y = np.concatenate(ys).astype(str) if ys else np.array([], dtype=str)
     diagnostic.update(windows=len(X), nan_features=int(X.isna().sum().sum()))
+    if config.get("timestamp_policy") == "exact_elapsed":
+        diagnostic["processing_scope"] = "New processing remains within each assigned continuous run. Windows and static means use recorded elapsed time; sample-index SG retains its documented variable physical support. Unlabelled rows can contribute signal context but never a supervised target."
+    diagnostic["augmented_training_windows"] = int(meta.get("augmented_phase", pd.Series(dtype=bool)).sum())
     if multitemporal:
-        diagnostic["multitemporal"] = context_diagnostics(meta)
+        diagnostic["multitemporal"] = context_diagnostics(meta, config)
+    if f.get("motion", "off") == "motion_v1":
+        diagnostic["motion"] = {"mode": "motion_v1", "additional_feature_count": 36,
+            "total_feature_count": len(spec), "scales_seconds": [1,3,10],
+            "input_signal": f.get("motion_source", "filtered"),
+            "smoothing_samples": 1 if f.get("motion_source") == "raw" else int(f["smoothing_samples"]),
+            "spectral_scales_seconds": [3,10], "minimum_coverage_fraction": .8,
+            "availability": {str(width): int(meta.get(f"motion_{width}s_available", pd.Series(dtype=bool)).sum()) for width in (1,3,10)},
+            "interpretation": "Sensor-frame motion and stability; spectral peaks describe the exported dynamic magnitude, not a calibrated anatomical gait frequency."}
     return FeatureBatch(X, y, meta, diagnostic)
 

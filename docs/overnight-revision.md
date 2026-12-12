@@ -347,3 +347,42 @@ The proofread and revision manuscript files and `additional_file_1_XGB(1).docx`
 provide historical context, not performance targets. Pitch/roll, redesigned
 heading-invariant features and additional classifier families are outside this
 focused overnight plan.
+
+## Next experiments with the continuous revised data
+
+Use the separate **Next experiments** section below the existing additional
+context test. **Start the seven fixed tests** performs import, workbook validation,
+source audit and queue preparation in the background. The source card identifies
+the revised files, and progress names the current import phase or test, outer
+fold and tuning trial. A repeated click reuses the active preparation or saved
+compatible queue. One model worker runs at a time, so existing active work can
+finish first. The browser may close while the local launcher remains open.
+
+The fixed source is `example_data/revision-dataset/*.txt` with
+`example_data/explanation_revision_data.xlsx`; manual TXT+XLSX or ZIP upload is
+available in the same section. OTHER/7 and unlabelled/0 rows supply neighboring
+sensor context only, never targets. Float-formatted integer codes are validated
+exactly, and DT1–DT7 are the animal groups across all source files.
+
+The seven tests use 49, 104 and 140 features, then isolate mild weighting,
+rare-class temporal phases, Running/Trotting pooling, and unsmoothed motion
+features. Pooling is compared to seven-class predictions collapsed into the
+same six labels, not to seven-class Macro F1. The raw-movement test compares
+against the otherwise identical 140-feature motion stage. It answers the new
+Savitzky–Golay peak-attenuation hypothesis without changing the 104 established
+features. The 0.1-second output sensitivity remains withdrawn.
+
+There are 24 inner tuning trials per fold, three inner animal folds and seven
+outer held-out animals per test: 3,577 planned fits in total. The 12-hour soft
+session budget and pause/resume controls apply. Each complete stage saves
+publication tables and signed multiscale permutation importance. The next-test
+comparison report links matched changes, exact class/animal metrics and measured
+importance figures. Partial results remain explicit.
+
+Before updating the numerical code, finish current numerical work and close its
+launcher. Resume checks cannot silently mix software versions. Relaunch the
+updated branch and use the new panel for these revised-input experiments;
+previous saved reports and the original revision package remain available.
+
+Read [the complete scientific specification](context-next-tests.md) and
+[the paper-figure captions and source evidence](figures/README.md).

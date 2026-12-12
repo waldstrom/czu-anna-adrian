@@ -9,11 +9,12 @@ const vm=require('node:vm');
 const root=path.resolve(__dirname,'..');
 const html=fs.readFileSync(path.join(root,'validation_studio/static/overnight.html'),'utf8');
 const script=fs.readFileSync(path.join(root,'validation_studio/static/overnight.js'),'utf8');
-const studyId='a'.repeat(32),runId='b'.repeat(32),oldId='c'.repeat(32),childId='e'.repeat(32);
+const studyId='a'.repeat(32),runId='b'.repeat(32),oldId='c'.repeat(32),childId='e'.repeat(32),labId='f'.repeat(32),revisionId='1'.repeat(32);
 const clone=value=>JSON.parse(JSON.stringify(value));
 const study={id:studyId,filename:'XGB_all_logger.csv',demo:false,created_at:'2026-12-11T18:00:00Z'};
 const stages=[{id:'primary',label:'Primary 1-second validation',reason:'Independent animal validation.',required:true,status:'pending'},{id:'no_mag',label:'Remove magnetometer',reason:'Sensor contribution.',required:true,status:'pending'}];
 const run=(status='running')=>({id:runId,dataset_id:studyId,filename:study.filename,kind:'overnight',status,created_at:'2026-12-11T19:00:00Z',result:{kind:'overnight',stages:clone(stages)},progress:{completed:0,total:2,message:'Starting the primary analysis'}});
+const nextRun=(status='queued')=>({id:labId,dataset_id:revisionId,filename:'Revised continuous recordings.csv',kind:'revision_lab',status,created_at:'2026-12-12T20:00:00Z',result:{kind:'revision_lab',stages:['local','context','motion','weighted','rare-phase','pooled','raw-motion'].map((id,i)=>({id,label:id,features:[49,104,140,140,140,140,140][i],classes:i===5?6:7,status:'pending'}))},progress:{message:'Queued after the current worker',completed:0,total:6}});
 const fixture=extra=>({datasets:[clone(study),{id:'d'.repeat(32),filename:'Synthetic',demo:true,created_at:'2026-12-11T20:00:00Z'}],runs:[],default_hours:12,threads:16,study_available:true,plan:{ok:true,stages:clone(stages),assumptions:['Reconstructed times are disclosed.']},...extra});
 const settle=async()=>{for(let i=0;i<30;i++)await new Promise(resolve=>setImmediate(resolve));};
 
@@ -23,8 +24,9 @@ async function load(f,query='') {
   elements.primary.dataset.action='start';elements.stop.dataset.action='pause';
   elements['choose-file'].dataset.action='upload';elements['new-run'].dataset.action='new-run';
   for(const action of ['add','pause','resume','cancel'])elements['temporal-'+action].dataset.action='temporal-'+action;
+  for(const action of ['start','pause','resume','cancel','upload'])elements['lab-'+action].dataset.action='lab-'+action;
   const document={getElementById:id=>{assert(elements[id],`Missing HTML element: ${id}`);return elements[id];},addEventListener:(name,fn)=>events[name]=fn};
-  const context={document,URLSearchParams,FormData,Date,console,location:{search:query},history:{replaceState(){}},setTimeout:()=>1,clearTimeout:()=>{},addEventListener(){}};
+  const context={document,URLSearchParams,FormData,Date,console,location:{search:query},history:{replaceState(){}},setTimeout:()=>1,clearTimeout:()=>{},addEventListener(name,fn){events['window:'+name]=fn;}};
   context.window=context;
   context.fetch=async(url,options={})=>{
     const method=options.method||'GET',body=typeof options.body==='string'?JSON.parse(options.body):options.body;
@@ -32,6 +34,16 @@ async function load(f,query='') {
     let value,status=200;
     if(url==='/api/bootstrap'){value={session_token:'session',service:{instance_id:'test-instance',version:'test'}};if(f.bootstrapError){status=500;value={detail:'Bootstrap failure'};}}
     else if(url==='/api/overnight')value={...f,active_run:f.runs.find(r=>['running','queued','pausing'].includes(r.status))||null};
+    else if(url==='/api/revision-lab')value={source:f.labSource||{available:true,source_kind:'repository_revision',file_count:15,total_bytes:600000000},run:f.lab||null,preparation:f.preparation||null};
+    else if(url==='/api/revision-lab/start'){
+      if(f.labStartError){status=409;value={detail:f.labStartError};}
+      else if(f.preparationOnStart){f.preparation={id:'prep',status:'running',progress:{stage:'import',message:'Importing DT2',completed:2,total:15,rows:50000}};value={preparation:f.preparation};}
+      else{f.lab=f.lab?.compatibility?.can_create_new?nextRun():f.lab||nextRun();value={run:f.lab};}
+    }
+    else if(url==='/api/revision-data/upload'){f.preparation={id:'upload-prep',status:'running',progress:{stage:'import',message:'Auditing uploaded recordings',completed:1,total:15}};value={preparation:f.preparation};}
+    else if(url===`/api/runs/${labId}/pause`){f.lab.status='pausing';value=f.lab;}
+    else if(url===`/api/runs/${labId}/resume`){f.lab.status='queued';value=f.lab;}
+    else if(url===`/api/runs/${labId}/cancel`){f.lab.status='cancelled';value=f.lab;}
     else if(url===`/api/datasets/${studyId}/overnight-plan`)value=f.plan;
     else if(url==='/api/study-data/import'){f.datasets=[clone(study)];value=study;}
     else if(url==='/api/overnight/start'){
@@ -54,7 +66,8 @@ async function load(f,query='') {
   };
   vm.createContext(context);vm.runInContext(script,context,{filename:'overnight.js'});await settle();
   const click=async id=>{const element=elements[id];assert(element,`Unknown button ${id}`);events.click({target:element});await settle();};
-  return {f,context,elements,requests,click,state:()=>context.OvernightStudio.getState()};
+  const focus=async()=>{events['window:focus']();await settle();};
+  return {f,context,elements,requests,click,focus,state:()=>context.OvernightStudio.getState()};
 }
 
 (async()=>{
@@ -223,9 +236,101 @@ async function load(f,query='') {
   assert.match(escaped.elements['plan-warning'].innerHTML,/&lt;script&gt;/);
   pass('Imported filenames and backend messages are escaped before rendering');
 
+  const labPage=await load(fixture({runs:[run('completed')],child:{id:childId,parent_run_id:runId,kind:'multitemporal',status:'running',progress:{message:'xgboost: outer fold 4, trial 16/20'}}}));
+  assert.equal(labPage.elements['lab-start'].disabled,false);
+  assert.match(labPage.elements['lab-stages'].innerHTML,/49 features · 7 classes/);
+  assert.match(labPage.elements['lab-stages'].innerHTML,/140 features · 6 classes/);
+  assert.match(labPage.elements['lab-stages'].innerHTML,/0.25-second training offsets/);
+  assert.match(labPage.elements['lab-stages'].innerHTML,/six-class space/);
+  await labPage.click('lab-start');
+  assert.equal(labPage.state().lab.status,'queued');
+  assert.deepEqual(labPage.requests.find(r=>r.url==='/api/revision-lab/start').body,{parent_run_id:runId});
+  assert.equal(labPage.state().run.status,'completed');assert.equal(labPage.state().child.status,'running');
+  await labPage.click('lab-start');assert.equal(labPage.requests.filter(r=>r.url==='/api/revision-lab/start').length,1);
+  await labPage.click('lab-pause');assert.equal(labPage.state().lab.status,'pausing');
+  labPage.f.lab.status='paused';await labPage.focus();await labPage.click('lab-resume');assert.equal(labPage.state().lab.status,'queued');
+  await labPage.click('lab-cancel');assert.equal(labPage.state().lab.status,'cancelled');
+  assert.equal(labPage.requests.filter(r=>r.url===`/api/runs/${runId}/cancel`||r.url===`/api/runs/${childId}/cancel`).length,0);
+  assert(labPage.requests.filter(r=>r.method==='POST').every(r=>r.headers['x-studio-token']==='session'));
+  assert(html.indexOf('id="revision-lab-panel"')>html.indexOf('id="temporal-panel"'));
+  pass('Seven fixed next tests queue once; class spaces are explicit and pause/resume/stop affect only the new run');
+
+  const preparing=await load(fixture({preparationOnStart:true}));await preparing.click('lab-start');
+  assert.equal(preparing.state().lab,null);assert.equal(preparing.state().labPreparation.status,'running');
+  assert.match(preparing.elements['lab-start'].innerHTML,/Preparing the revised recordings/);
+  assert.equal(preparing.elements['lab-progress-message'].textContent,'Importing DT2');
+  assert.equal(preparing.elements['lab-progress'].value,2/15);
+  assert.equal(preparing.elements['lab-start'].disabled,true);assert.equal(preparing.elements['lab-upload'].disabled,true);
+  await preparing.click('lab-start');assert.equal(preparing.requests.filter(r=>r.url==='/api/revision-lab/start').length,1);
+  pass('Background preparation has honest import progress and prevents duplicate starts or uploads');
+
+  const cachedSource=await load(fixture({labSource:{available:true,source_kind:'repository_revision',dataset_id:revisionId,file_count:15},preparation:{id:'old-prep',status:'completed',source_kind:'repository_revision',dataset_id:revisionId}}));
+  await cachedSource.click('lab-start');
+  assert.deepEqual(cachedSource.requests.find(r=>r.url==='/api/revision-lab/start').body,{});
+  pass('Repository start verifies the current raw source rather than pinning a cached dataset ID');
+
+  const uploaded=await load(fixture({labSource:{available:false,message:'No revised source'}}));
+  assert.equal(uploaded.elements['lab-start'].dataset.action,'lab-upload');
+  await uploaded.click('lab-start');assert.equal(uploaded.elements['revision-files'].clicked,true);
+  uploaded.elements['revision-files'].listeners.change({target:{files:[new Blob(['data']),new Blob(['mapping'])]}});await settle();
+  const uploadRequest=uploaded.requests.find(r=>r.url==='/api/revision-data/upload');
+  assert(uploadRequest);assert.equal(uploadRequest.body.getAll('files').length,2);
+  assert.equal(uploaded.requests.filter(r=>r.url==='/api/revision-lab/start').length,0);
+  uploaded.f.preparation={id:'upload-prep',status:'completed',dataset_id:revisionId,progress:{message:'Data audit complete'}};
+  uploaded.f.labSource={available:true,source_kind:'uploaded_revision',dataset_id:revisionId,file_count:15};
+  await uploaded.focus();assert.equal(uploaded.state().labDatasetId,revisionId);
+  await uploaded.click('lab-start');assert.deepEqual(uploaded.requests.find(r=>r.url==='/api/revision-lab/start').body,{dataset_id:revisionId});
+  pass('Multipart TXT/workbook import stays separate from fitting and the audited uploaded dataset is selected for the fixed tests');
+
+  const labSaved=nextRun('paused');labSaved.result.stages[0].status='completed';labSaved.result.stages[0].report_html='stages/local/publication/report.html';
+  labSaved.result.next_tests_packet={report_html:'next_tests/index.html',per_class_csv:'next_tests/per_class.csv',per_animal_csv:'next_tests/per_animal.csv',comparisons_json:'next_tests/paired_comparisons.json'};
+  labSaved.progress={message:'xgboost: outer fold 4, trial 16/24',completed:3.5,total:7};
+  const labEvidence=await load(fixture({lab:labSaved}));
+  assert.match(labEvidence.elements['lab-stages'].innerHTML,/\/view\/stages\/local\/publication\/report.html/);
+  assert.match(labEvidence.elements['lab-outputs'].innerHTML,/\/view\/next_tests\/index.html/);
+  assert.match(labEvidence.elements['lab-outputs'].innerHTML,/\/files\/next_tests\/per_class.csv/);
+  assert.match(labEvidence.elements['lab-outputs'].innerHTML,/\/download/);
+  assert.equal(labEvidence.elements['lab-progress-message'].textContent,'xgboost: outer fold 4, trial 16/24');
+  assert.equal(labEvidence.elements['lab-progress-count'].textContent,'1 / 7 stages complete');
+  assert.equal(labEvidence.elements['lab-resume'].hidden,false);
+  pass('Saved next-test stages, per-class results and fold/trial progress remain visible on pause');
+
+  const incompatible=nextRun('paused');incompatible.id='2'.repeat(32);
+  incompatible.compatibility={compatible:false,can_create_new:true,reason:'The numerical analysis version changed. Earlier files remain saved.'};
+  incompatible.result.stages[0].status='completed';incompatible.result.stages[0].report_html='stages/local/publication/report.html';
+  const updatedLab=await load(fixture({lab:incompatible}));
+  assert.equal(updatedLab.elements['lab-start'].disabled,false);
+  assert.match(updatedLab.elements['lab-start'].innerHTML,/Prepare new compatible tests/);
+  assert.equal(updatedLab.elements['lab-resume'].disabled,true);
+  assert.match(updatedLab.elements['lab-help'].textContent,/numerical analysis version changed/);
+  assert(updatedLab.elements['lab-stages'].innerHTML.includes(`/api/runs/${incompatible.id}/view/stages/local/publication/report.html`));
+  await updatedLab.click('lab-resume');assert.equal(updatedLab.requests.filter(r=>r.url.endsWith('/resume')).length,0);
+  await updatedLab.click('lab-start');assert.equal(updatedLab.state().lab.id,labId);assert.equal(updatedLab.state().lab.status,'queued');
+  pass('An incompatible saved sequence exposes preserved reports and one enabled new-test action instead of a rejected resume');
+
+  const labRejected=await load(fixture({labStartError:'<img src=x onerror=bad()> source changed'}));await labRejected.click('lab-start');
+  assert.equal(labRejected.state().lab,null);assert.equal(labRejected.state().error,'');
+  assert.equal(labRejected.elements['lab-error'].textContent,'<img src=x onerror=bad()> source changed');
+  assert.equal(labRejected.elements['lab-start'].disabled,false);
+  const revisionsOnly=await load(fixture({datasets:[{id:revisionId,filename:'Revised.csv',profile:{profile_id:'red-deer-continuous-revision-v1'}}]}));
+  assert.equal(revisionsOnly.state().dataset,null);
+  assert.equal(revisionsOnly.requests.filter(r=>r.url.includes(`/api/datasets/${revisionId}/overnight-plan`)).length,0);
+  pass('Next-test errors remain local and inert; revised input never silently replaces the original overnight dataset');
+
   // Exercise the advanced workspace's actual selection handler in isolation.
   // An overnight result must redirect before any legacy state/renderer is used.
   const advanced=fs.readFileSync(path.join(root,'validation_studio/static/app.js'),'utf8');
+  const countHelper=advanced.slice(advanced.indexOf('  function compactCount('),advanced.indexOf('  const score ='));
+  const confusionRenderer=advanced.slice(advanced.indexOf('  function renderConfusion('),advanced.indexOf('  function delta('));
+  const formatting=advanced.split('\n').filter(line=>['const esc =','const numeric =','const fmt =','const modelLabel =','const asList ='].some(token=>line.includes(token))).join('\n');
+  const chartContext={};vm.createContext(chartContext);vm.runInContext(formatting+'\n'+countHelper+'\n'+confusionRenderer,chartContext);
+  for(const [input,expected] of [[36,'36'],[41236,'41.2K'],[999999,'1.0M'],[1234567,'1.2M'],[null,'—']])assert.equal(chartContext.compactCount(input),expected);
+  const exactConfusion={labels:['Running','Trotting'],matrix:[[41236,17],[999,2000000]]};
+  const svg=chartContext.renderConfusion(exactConfusion,'xgboost');
+  assert.match(svg,/>41\.2K<\/text>/);assert.match(svg,/>2\.0M<\/text>/);
+  assert(svg.includes(Number(41236).toLocaleString()),'Tooltip must retain the exact localized count');
+  assert.equal(exactConfusion.matrix[0][0],41236);
+  pass('Advanced confusion labels use compact K/M counts; exact tooltips and input counts are retained');
   const declarations=advanced.split('\n').filter(line=>line.includes('const overnightRun =')||line.includes('function redirectOvernightRun(')||line.includes('async function openRun(')).join('\n');
   assert.equal(declarations.split('\n').length,3);
   const routed=[],routingContext={api:async()=>({id:runId,kind:'overnight',status:'completed'}),safeId:encodeURIComponent,

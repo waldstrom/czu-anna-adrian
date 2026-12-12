@@ -1,0 +1,168 @@
+"""Compact motion and sensor-direction features on recorded elapsed time.
+
+No behavior labels, animal identifiers or coverage values enter these predictors.
+The fixed windows are centered offline. Spectral summaries use explicit 10-Hz
+linear interpolation inside a continuous raw partition, never across a gap.
+They describe the exported timestamped signal, not a verified gait frequency.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+MOTION_WIDTHS = (1, 3, 10)
+MOTION_STATISTICS = (
+    "acc_magnitude_iqr", "acc_burst_p95", "acc_magnitude_range", "acc_magnitude_cv",
+    "dynamic_rms", "dynamic_crest", "jerk_rms", "jerk_p95",
+    "direction_turn_mean", "direction_turn_p95",
+)
+PERIODIC_STATISTICS = ("periodicity_strength", "dominant_frequency")
+STATIC_STATISTICS = ("static_direction_dispersion", "static_vector_rms")
+
+
+def motion_feature_spec(config):
+    mode = config["features"].get("motion", "off")
+    source = config["features"].get("motion_source", "filtered")
+    if source not in {"filtered", "raw"}:
+        raise ValueError("features.motion_source must be filtered or raw.")
+    if mode == "off":
+        if source == "raw":
+            raise ValueError("Raw motion_source requires motion_v1.")
+        return []
+    if mode != "motion_v1":
+        raise ValueError("features.motion must be off or motion_v1.")
+    if config.get("timestamp_policy") != "exact_elapsed" or config["features"].get("multitemporal") != "context_v1":
+        raise ValueError("motion_v1 requires exact_elapsed timestamps and context_v1.")
+    if source == "raw" and config.get("input_stage") != "raw":
+        raise ValueError("Raw motion_source requires input_stage=raw; prior preprocessing cannot be reversed.")
+    acceleration = "recorded pre-SG acceleration" if source == "raw" else "filtered acceleration"
+    static_seconds = float(config["features"]["static_window_seconds"])
+    formulas = {
+        "acc_magnitude_iqr": f"sample 75th minus 25th percentile of norm({acceleration})",
+        "acc_burst_p95": f"sample 95th percentile minus median of norm({acceleration})",
+        "acc_magnitude_range": f"maximum minus minimum of norm({acceleration})",
+        "acc_magnitude_cv": "population SD of acceleration magnitude divided by its mean; undefined for zero mean",
+        "dynamic_rms": f"root mean square of norm({acceleration} minus its partition-local {static_seconds:g}-s static estimate)",
+        "dynamic_crest": "maximum dynamic acceleration magnitude divided by its RMS; undefined for zero RMS",
+        "jerk_rms": f"RMS of norm(adjacent {acceleration} difference) / actual timestamp difference in seconds",
+        "jerk_p95": "sample 95th percentile of actual-time acceleration-vector difference rate",
+        "direction_turn_mean": "mean adjacent static-acceleration vector angle / actual elapsed seconds",
+        "direction_turn_p95": "sample 95th percentile of adjacent static-acceleration vector angle / actual elapsed seconds",
+        "periodicity_strength": "largest Hann-tapered non-DC periodogram power in 0.3 to min(4,0.45/p95_native_dt) Hz divided by total non-DC power",
+        "dominant_frequency": "frequency of that band maximum; explicit 10-Hz within-run linear interpolation and FFT bin resolution",
+        "static_direction_dispersion": "one minus length of mean unit static-acceleration vector; undefined zero-norm directions omitted",
+        "static_vector_rms": "square root of sum of population variances of the three static-acceleration axes",
+    }
+    result = []
+    for width in MOTION_WIDTHS:
+        for statistic in MOTION_STATISTICS + (PERIODIC_STATISTICS if width > 1 else STATIC_STATISTICS):
+            periodic = statistic in PERIODIC_STATISTICS
+            unit = ("Hz" if statistic == "dominant_frequency" else "degrees/second" if statistic.startswith("direction") else
+                    "dimensionless" if statistic in {"dynamic_crest", "acc_magnitude_cv", "periodicity_strength", "static_direction_dispersion"} else
+                    "acceleration units/second" if statistic.startswith("jerk") else "acceleration units")
+            result.append({"feature": f"motion_{width}s__{statistic}", "source": "motion_"+statistic,
+                "family": "posture" if statistic.startswith(("direction", "static")) else "acceleration", "units": unit,
+                "formula": formulas[statistic], "window_seconds": width, "center_window_seconds": 1.,
+                "motion": "motion_v1", "samples_per_window": "actual recorded samples",
+                "motion_source": source, "acceleration_input": acceleration,
+                "smoothing_samples": 1 if source == "raw" else config["features"]["smoothing_samples"],
+                "static_window_seconds": static_seconds,
+                "minimum_coverage_fraction": .8, "minimum_samples_for_statistic": 24 if periodic and width == 3 else 80 if periodic else 2,
+                "missing_rule": "NaN below 80% physical-window coverage, insufficient samples, zero denominators or unusable directions. Periodicity requires >=80% of the uniform grid and nonzero tapered power.",
+                "derivation": "Sensor-only centered offline context. Actual timestamp differences for jerk/direction rate. Static directions are sensor frame, not anatomically calibrated posture. Labels, identity and coverage are never predictors.",
+                "frequency_basis": "Explicit within-run 10-Hz linear interpolation, with no extrapolation or gap crossing; tapered FFT only at3/10s, not1s." if periodic else "Recorded elapsed time; sample-distribution summaries are not duration-weighted quantiles."})
+    return result
+
+
+def build_motion_features(times, sample_ends, acc, static, window_starts, window_ends, check_cancel=None):
+    times = np.asarray(times, dtype=np.int64)
+    sample_ends = np.asarray(sample_ends, dtype=np.int64)
+    relative = (times-times[0]).astype(float)/1e9
+    delta = np.diff(relative)
+    if len(delta) and (delta <= 0).any():
+        raise ValueError("Motion features require strictly increasing recorded sample times within a run.")
+    magnitude = np.linalg.norm(acc, axis=1)
+    dynamic = np.linalg.norm(acc-static, axis=1)
+    jerk = np.r_[np.nan, np.linalg.norm(np.diff(acc, axis=0), axis=1)/delta]
+    lengths = np.linalg.norm(static, axis=1)
+    static_units = np.divide(static, lengths[:,None], out=np.full_like(static, np.nan), where=lengths[:,None]>1e-12)
+    products = lengths[1:]*lengths[:-1]
+    dots = np.sum(static[1:]*static[:-1], axis=1)
+    cosines = np.divide(dots, products, out=np.full(len(delta), np.nan), where=products > 1e-12)
+    turning = np.r_[np.nan, np.degrees(np.arccos(np.clip(cosines, -1, 1)))/delta]
+    uniform_times = np.arange(0., relative[-1]+1e-10, .1)
+    uniform_dynamic = np.interp(uniform_times, relative, dynamic)
+    freq_max = min(4., .45/float(np.percentile(delta, 95))) if len(delta) else 0.
+    center = window_starts+(window_ends-window_starts)//2
+    feature, metadata = {}, {}
+    support_left = np.searchsorted(times, window_starts, side="left")
+    support_right = np.minimum(len(times)-1, np.searchsorted(times, window_ends, side="left")-1)
+    for width in MOTION_WIDTHS:
+        if check_cancel:
+            check_cancel()
+        wanted_left, wanted_right = center-int(width*5e8), center+int(width*5e8)
+        clipped_left = np.maximum(wanted_left, times[0])
+        clipped_right = np.minimum(wanted_right, sample_ends[-1])
+        coverage = np.maximum(0, clipped_right-clipped_left)/(width*1e9)
+        left = np.searchsorted(times, clipped_left, side="left")
+        right = np.searchsorted(times, clipped_right, side="left")
+        count = right-left
+        valid = (coverage >= .8) & (count >= 2)
+        stats = MOTION_STATISTICS + (PERIODIC_STATISTICS if width > 1 else STATIC_STATISTICS)
+        values = {name: np.full(len(center), np.nan) for name in stats}
+        for size in np.unique(count[valid]):
+            chosen = np.flatnonzero(valid & (count == size))
+            for offset in range(0, len(chosen), 4096):
+                if check_cancel:
+                    check_cancel()
+                ix = chosen[offset:offset+4096]
+                positions = left[ix,None] + np.arange(size)
+                mag, dyn, j, turn = magnitude[positions], dynamic[positions], jerk[positions], turning[positions]
+                q25, q50, q75, q95 = np.percentile(mag, [25,50,75,95], axis=1)
+                means = np.mean(mag, axis=1)
+                rms = np.sqrt(np.mean(dyn*dyn, axis=1))
+                values["acc_magnitude_iqr"][ix] = q75-q25
+                values["acc_burst_p95"][ix] = q95-q50
+                values["acc_magnitude_range"][ix] = np.ptp(mag, axis=1)
+                values["acc_magnitude_cv"][ix] = np.divide(np.std(mag, axis=1), means, out=np.full(len(ix), np.nan), where=means>1e-12)
+                values["dynamic_rms"][ix] = rms
+                values["dynamic_crest"][ix] = np.divide(np.max(dyn, axis=1), rms, out=np.full(len(ix), np.nan), where=rms>1e-12)
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    values["jerk_rms"][ix] = np.sqrt(np.nanmean(j*j, axis=1))
+                    values["jerk_p95"][ix] = np.nanpercentile(j, 95, axis=1)
+                    values["direction_turn_mean"][ix] = np.nanmean(turn, axis=1)
+                    values["direction_turn_p95"][ix] = np.nanpercentile(turn, 95, axis=1)
+                    if width == 1:
+                        values["static_direction_dispersion"][ix] = 1-np.linalg.norm(np.nanmean(static_units[positions], axis=1), axis=1)
+                        values["static_vector_rms"][ix] = np.sqrt(np.sum(np.var(static[positions], axis=1), axis=1))
+        if width > 1:
+            uleft = np.searchsorted(uniform_times, (wanted_left-times[0])/1e9, side="left")
+            uright = np.searchsorted(uniform_times, (wanted_right-times[0])/1e9, side="left")
+            ucount = uright-uleft
+            spectral_valid = valid & (ucount >= round(.8*width*10))
+            for size in np.unique(ucount[spectral_valid]):
+                selected = np.flatnonzero(spectral_valid & (ucount == size))
+                frequencies = np.fft.rfftfreq(int(size), .1)
+                band = (frequencies >= .3) & (frequencies <= freq_max)
+                if not band.any():
+                    continue
+                for offset in range(0, len(selected), 4096):
+                    if check_cancel:
+                        check_cancel()
+                    ix = selected[offset:offset+4096]
+                    x = uniform_dynamic[uleft[ix,None]+np.arange(size)]
+                    x = (x-np.mean(x, axis=1, keepdims=True))*np.hanning(int(size))
+                    power = np.abs(np.fft.rfft(x, axis=1))**2
+                    total = np.sum(power[:,1:], axis=1)
+                    peaks = np.argmax(power[:,band], axis=1)
+                    maximum = power[:,band][np.arange(len(ix)), peaks]
+                    nonzero = total > 1e-18
+                    values["periodicity_strength"][ix[nonzero]] = maximum[nonzero]/total[nonzero]
+                    values["dominant_frequency"][ix[nonzero]] = frequencies[band][peaks[nonzero]]
+        feature.update({f"motion_{width}s__{key}": value for key,value in values.items()})
+        metadata[f"motion_{width}s_fraction"] = coverage
+        metadata[f"motion_{width}s_available"] = valid
+        support_left = np.minimum(support_left, np.maximum(0,left-1))
+        support_right = np.maximum(support_right, np.minimum(len(times)-1,right))
+    return feature, metadata, support_left, support_right

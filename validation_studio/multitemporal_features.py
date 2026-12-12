@@ -39,8 +39,8 @@ def context_config_errors(config: dict) -> list[str]:
     if mode == "off":
         return []
     errors = []
-    if config.get("timestamp_policy") != "uniform_within_second":
-        errors.append("context_v1 requires uniform_within_second timing; exact and ordered-sample clocks are not supported by this preset.")
+    if config.get("timestamp_policy") not in {"uniform_within_second", "exact_elapsed"}:
+        errors.append("context_v1 requires uniform_within_second or exact_elapsed timing; sample-count clocks are not supported by this preset.")
     if config.get("validation", {}).get("strategy") != "leave_one_animal_out":
         errors.append("context_v1 requires leave_one_animal_out validation with animal-grouped inner folds; temporal validation is not supported.")
     if f.get("feature_set") != "combined" or not f.get("include_magnetometer", True) or not f.get("include_vedba", True) or f.get("include_pose", False):
@@ -91,9 +91,9 @@ def context_feature_spec(config: dict) -> list[dict]:
         return {"feature": name, "source": "multitemporal_" + statistic, "family": family,
             "units": units, "formula": formula, "multitemporal": "context_v1", "window_seconds": width,
             "center_window_seconds": 1.0, "stride_seconds": 1.0,
-            "samples_per_window": "variable; duration-weighted reconstructed sample intervals",
+            "samples_per_window": "variable; duration-weighted elapsed-time sample intervals",
             "minimum_samples_for_statistic": 1, "acquisition_hz": config["sampling_hz"], "processed_hz": f["target_hz"],
-            "frequency_basis": "No verified physical sample rate or spectral-frequency feature; equal source-second duration weighting on an assumed clock.",
+            "frequency_basis": ("Recorded subsecond timestamps; sample intervals end at the next recorded sample, with a disclosed final-sample interval estimate. No spectral feature is part of context_v1." if config.get("timestamp_policy") == "exact_elapsed" else "No verified physical sample rate or spectral-frequency feature; equal source-second duration weighting on an assumed clock."),
             "smoothing_samples": f["smoothing_samples"], "smoothing_polyorder": f["smoothing_polyorder"],
             "smoothing_time_basis": "unchanged baseline sample-index SG; variable physical duration",
             "static_window_seconds": f["static_window_seconds"] if family == "VeDBA" else 0,
@@ -299,7 +299,7 @@ def build_context_features(sample_starts, sample_ends, acceleration, magnetometr
     return features, metadata, support_first, support_last
 
 
-def context_diagnostics(meta) -> dict:
+def context_diagnostics(meta, config=None) -> dict:
     """Coverage audit, deliberately separate from the feature matrix."""
     coverage = {}
     for width in CONTEXT_SECONDS:
@@ -309,9 +309,13 @@ def context_diagnostics(meta) -> dict:
             "clipped_windows": int((values < width).sum()) if values is not None else 0,
             "minimum_seconds": float(values.min()) if values is not None and len(values) else None,
             "mean_seconds": float(values.mean()) if values is not None and len(values) else None}
+    recorded_time = (config or {}).get("timestamp_policy") == "exact_elapsed"
+    if config is None and "timestamp_policy" in meta:
+        recorded_time = bool(len(meta) and meta["timestamp_policy"].eq("exact_elapsed").all())
     return {"mode": "context_v1", "additional_feature_count": 55, "total_feature_count": 104,
         "context_seconds": list(CONTEXT_SECONDS), "coverage": coverage, "offline_centered": True,
-        "weighting": "Reconstructed interval overlap duration; each complete source second totals one second, independently of row count. Population standard deviations (ddof=0).",
+        "weighting": ("Recorded sample-interval overlap duration. Each interval ends at the next recorded sample; the final sample uses the continuous segment's median spacing, or the nominal interval for a singleton. Population standard deviations (ddof=0)." if recorded_time else
+                      "Reconstructed interval overlap duration; each complete source second totals one second, independently of row count. Population standard deviations (ddof=0)."),
         "support": "Context and all contributing baseline SG/static support are clipped within the assigned continuous raw run. Mixed-label neighbors contribute sensors; labels and bouts never define context.",
         "direction_rule": "Sensor-vector directions only; norm <= 1e-12 is undefined for directions/angles. No calibrated anatomical posture or true heading.",
         "eligibility": "All baseline-eligible one-second centers are retained; boundary coverage and support are metadata only, never predictors."}

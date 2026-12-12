@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import zipfile
 
@@ -30,7 +31,7 @@ from .author_metadata import parse_metadata, template
 from .runtime import digest, now, read_json, write_json, visible_artifact
 
 ACTIVE = {"queued", "running", "cancelling", "pausing"}
-PERSISTENT_KINDS = {"overnight", "multitemporal"}
+PERSISTENT_KINDS = {"overnight", "multitemporal", "revision_lab"}
 MAX_UPLOAD = 512 * 1024 * 1024
 
 
@@ -103,8 +104,10 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     startup_hash = base64.b64encode(hashlib.sha256(startup_script.encode()).digest()).decode()
     root = Path(data_dir or os.environ.get("CZU_STUDIO_DATA", ".validation_studio")).resolve()
     datasets, runs = root / "datasets", root / "runs"
+    preparations = root / "revision_preparations"
     datasets.mkdir(parents=True, exist_ok=True)
     runs.mkdir(parents=True, exist_ok=True)
+    preparations.mkdir(parents=True, exist_ok=True)
     token = secrets.token_urlsafe(32)
     processes: dict[str, subprocess.Popen] = {}
     # Remember workers inherited from an earlier service only after observing
@@ -114,6 +117,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     inherited_state_lock = threading.Lock()
     job_lock = threading.Lock()
     service_stopping = threading.Event()
+    preparation_threads: dict[str, threading.Thread] = {}
 
     def launch_worker(directory: Path):
         value = read_json(directory / "status.json", {})
@@ -283,12 +287,19 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                            if value.get("kind") in PERSISTENT_KINDS else
                            "A previous service stopped before completion. Start a new run; no automatic resumption was attempted."))
                 write_json(status_file, value)
+        for status_file in preparations.glob("*/status.json"):
+            value = read_json(status_file, {})
+            if value.get("status") in {"queued", "running"} and not external_overnight_alive(status_file.parent):
+                value.update(status="interrupted", updated_at=now(), error="Preparation stopped with the service. Start the next tests again; previous runs and source files are preserved.")
+                write_json(status_file, value)
         service_stopping.clear()
         queue_thread = threading.Thread(target=start_queued, name="overnight-queue", daemon=True)
         queue_thread.start()
         yield
         service_stopping.set()
         queue_thread.join(timeout=2)
+        for thread in list(preparation_threads.values()):
+            thread.join(timeout=2)
         for identifier, process in list(processes.items()):
             if process.poll() is None:
                 terminate(identifier, "interrupted")
@@ -393,6 +404,294 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         write_json(directory / "dataset.json", result)
         return result
 
+    def latest_preparation():
+        values = [read_json(path, {}) for path in preparations.glob("*/status.json")]
+        return max(values, key=lambda item: item.get("created_at", "")) if values else None
+
+    def revision_datasets():
+        from .revision_data import PROFILE_ID
+        values = [read_json(path, {}) for path in datasets.glob("*/dataset.json")]
+        return sorted([value for value in values if value.get("profile", {}).get("profile_id") == PROFILE_ID],
+                      key=lambda item: item.get("created_at", ""), reverse=True)
+
+    def revision_source():
+        from .revision_data import discover_revision_inputs
+        found = discover_revision_inputs()
+        registered = revision_datasets()
+        latest = registered[0] if registered else None
+        result = {"available": bool(found["available"] or latest),
+                  "source_kind": "repository_revision" if found["available"] else "uploaded_revision",
+                  "file_count": found["file_count"], "total_bytes": found["total_bytes"], "files": found["files"],
+                  "dataset_id": latest["id"] if latest else None,
+                  "message": ("Revised logger TXT files and behavior codes are available. OTHER/0 supplies context only."
+                              if found["available"] else "The uploaded revised dataset is available." if latest else
+                              "Upload the revised TXT files with their explanation XLSX, or a ZIP containing both.")}
+        if latest:
+            result.update(labelled_rows=latest["profile"].get("labelled_rows"),
+                          unlabelled_rows=latest["profile"].get("unlabelled_rows"),
+                          rows=latest["profile"].get("row_count"))
+            if not found["available"] or latest.get("revision_source", {}).get("kind") == "uploaded":
+                files = latest.get("source_provenance", {}).get("files", [])
+                result.update(source_kind="uploaded_revision", file_count=len(files),
+                              total_bytes=sum(item.get("bytes", 0) for item in files),
+                              files=[{"name": item["filename"], "bytes": item["bytes"]} for item in files],
+                              message="The uploaded revised dataset is available with unlabelled context retained.")
+        return result
+
+    def register_revision(directory, imported, source, source_signature):
+        import pandas as pd
+        path = directory / "input.csv"
+        profile = imported["profile"]
+        preview = pd.read_csv(path, dtype=str, keep_default_na=False, nrows=8).to_dict("records")
+        audit_directory = directory / "source_audit"
+        audit_directory.mkdir()
+        audit_files = []
+        for name, original in imported["sidecars"].items():
+            original = Path(original)
+            destination = audit_directory / original.name
+            original.replace(destination)
+            audit_files.append({"filename": destination.name, "kind": name,
+                                "bytes": destination.stat().st_size, "sha256": digest(destination),
+                                "url": f"/api/datasets/{directory.name}/source-audit/{destination.name}"})
+        profile["audit_files"] = audit_files
+        profile["source_audit_summary"] = {"rows": imported["audit"]["rows"],
+            "labelled_rows": imported["audit"]["labelled_rows"], "unlabelled_rows": imported["audit"]["unlabelled_rows"],
+            "timing": imported["audit"]["timing"], "overlaps": imported["audit"]["overlaps"]}
+        result = {"id": directory.name, "filename": "Revised_continuous_logger_data.csv", "demo": False,
+            "created_at": now(), "sha256": imported["audit"]["source"]["sha256"], "bytes": path.stat().st_size,
+            "inspection": {"columns": profile["columns"], "preview": preview, "row_count": imported["audit"]["rows"],
+                           "suggested_mapping": profile["config"]["columns"],
+                           "file_info": {"delimiter": ",", "encoding": "utf-8"}},
+            "profile": profile, "source_provenance": imported["provenance"],
+            "revision_source": source, "revision_source_signature": source_signature}
+        write_json(directory / "study_profile.json", profile)
+        write_json(directory / "dataset.json", result)
+        return result
+
+    def source_signature(source, progress):
+        from . import revision_data
+        from .overnight import fingerprint
+        paths = [Path(path) for path in source.get("paths", [])]
+        workbook = source.get("workbook_path")
+        if workbook and Path(workbook) not in paths:
+            paths.append(Path(workbook))
+        records = []
+        for index, path in enumerate(paths):
+            progress({"stage": "source_verification", "message": f"Verifying revised source {index + 1} / {len(paths)}: {path.name}.",
+                      "completed": index, "total": len(paths)})
+            if not path.is_file():
+                raise ValueError(f"The recorded revised source is missing: {path.name}. Restore or upload the original source before reusing its import.")
+            before = path.stat()
+            sha = digest(path)
+            after = path.stat()
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError(f"Source changed while being verified: {path.name}.")
+            records.append({"name": path.name, "sha256": sha, "bytes": after.st_size})
+        if not records:
+            raise ValueError("No revised source files are registered.")
+        return fingerprint({"files": sorted(records, key=lambda item: item["name"]),
+                            "importer": digest(Path(revision_data.__file__)), "profile_id": revision_data.PROFILE_ID})
+
+    def run_preparation(directory):
+        from .overnight import run_lock
+        from .revision_data import import_revision_dataset
+        from .revision_lab import build_plan, initialize_run
+        created_dataset = None
+        try:
+            with run_lock(directory):
+                request = read_json(directory / "request.json", {})
+                state = read_json(directory / "status.json", {})
+                state.update(status="running", updated_at=now(), error=None)
+                write_json(directory / "status.json", state)
+                last_write, last_phase = 0., None
+
+                def progress(update):
+                    nonlocal last_write, last_phase
+                    if service_stopping.is_set():
+                        raise RuntimeError("The service stopped during source preparation. Start the next tests again to continue safely.")
+                    elapsed = time.monotonic()
+                    phase = (update.get("stage"), update.get("file_index"))
+                    if phase != last_phase or update.get("completed") == update.get("total") or elapsed - last_write >= 1:
+                        state.update(progress=update, updated_at=now())
+                        write_json(directory / "status.json", state)
+                        last_write, last_phase = elapsed, phase
+
+                source = request["source"]
+                selected = read_json(entity(datasets, request["dataset_id"]) / "dataset.json", {}) if request.get("dataset_id") else None
+                if selected:
+                    source = selected.get("revision_source") or {}
+                signature = source_signature(source, progress)
+                if selected and signature != selected.get("revision_source_signature"):
+                    raise ValueError("The revised raw source or importer changed after this dataset was registered. Import the current source again; the earlier dataset and runs remain preserved.")
+                if selected is None:
+                    selected = next((value for value in revision_datasets() if value.get("revision_source_signature") == signature
+                                     and (datasets / value["id"] / "input.csv").is_file()
+                                     and digest(datasets / value["id"] / "input.csv") == value.get("sha256")), None)
+                if selected is None:
+                    created_dataset = datasets / uuid.uuid4().hex
+                    created_dataset.mkdir()
+                    imported = import_revision_dataset(source["paths"], created_dataset / "input.csv",
+                        source.get("workbook_path"), progress=progress)
+                    if source_signature(source, progress) != signature:
+                        raise ValueError("The revised raw source changed during preparation. Its partial import was discarded; start again after the source files finish updating.")
+                    selected = register_revision(created_dataset, imported, source, signature)
+                elif digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
+                    raise ValueError("The registered revised CSV changed. Its preserved source must be imported again.")
+                state["dataset_id"] = selected["id"]
+                progress({"stage": "preflight", "message": "Revised source is registered. Checking the seven-animal validation design.", "completed": 0, "total": 1})
+                # Resolve an import-only upload versus a concurrent Start click
+                # under the same lock as begin_preparation. A late click either
+                # upgrades this preparation or starts a new verified preparation;
+                # it cannot be accepted and then silently missed.
+                with job_lock:
+                    request = read_json(directory / "request.json", request)
+                    state["auto_start"] = bool(request.get("auto_start"))
+                    if not state["auto_start"]:
+                        state.update(status="completed", updated_at=now(), finished_at=now(),
+                            progress={"stage": "prepared", "message": "Revised data are imported with unlabelled context retained. Start the fixed next-step tests when ready.", "completed": 1, "total": 1})
+                        write_json(directory / "status.json", state)
+                        return
+                if request.get("auto_start"):
+                    plan = build_plan(datasets / selected["id"] / "input.csv", selected,
+                                      parent_run_id=request.get("parent_run_id"))
+                    if service_stopping.is_set():
+                        raise RuntimeError("The service stopped after source preparation. Start the next tests again; the imported dataset is saved.")
+                    with job_lock:
+                        prior = next((read_json(path, {}) for path in runs.glob("*/status.json")
+                                      if read_json(path, {}).get("kind") == "revision_lab"
+                                      and read_json(path, {}).get("plan_id") == plan["plan_id"]), None)
+                        if prior is None:
+                            run_directory = runs / uuid.uuid4().hex
+                            prior = initialize_run(run_directory, datasets / selected["id"] / "input.csv", selected, plan)
+                        state["run_id"] = prior["id"]
+                        if prior.get("status") == "queued" and not worker_busy():
+                            launch_worker(runs / prior["id"])
+                    message = "The fixed next-step tests are saved and queued; completed earlier analyses are preserved."
+                state.update(status="completed", updated_at=now(), finished_at=now(),
+                    progress={"stage": "prepared", "message": message, "completed": 1, "total": 1})
+                write_json(directory / "status.json", state)
+        except Exception as exc:
+            if created_dataset and not (created_dataset / "dataset.json").is_file():
+                shutil.rmtree(created_dataset, ignore_errors=True)
+            state = read_json(directory / "status.json", {})
+            state.update(status="interrupted" if service_stopping.is_set() else "failed", error=str(exc), updated_at=now(), finished_at=now())
+            write_json(directory / "status.json", state)
+
+    def begin_preparation(source, *, dataset_id=None, parent_run_id=None, auto_start=False, directory=None):
+        # Called under job_lock: duplicate clicks cannot start duplicate import
+        # threads. The long read/hash/preflight happens outside the HTTP request.
+        active_preparation = latest_preparation()
+        if active_preparation and active_preparation.get("status") in {"queued", "running"}:
+            request_path = preparations / active_preparation["id"] / "request.json"
+            prior = read_json(request_path, {})
+            if dataset_id and dataset_id not in {prior.get("dataset_id"), active_preparation.get("dataset_id")}:
+                raise HTTPException(409, "Another revised dataset is being prepared. Wait for that import before selecting a different dataset.")
+            if auto_start:
+                prior["auto_start"] = True
+                prior["parent_run_id"] = parent_run_id
+                write_json(request_path, prior)
+            return {"preparation": {**active_preparation, "auto_start": bool(prior.get("auto_start"))}}
+        directory = directory or preparations / uuid.uuid4().hex
+        directory.mkdir(parents=True, exist_ok=True)
+        state = {"id": directory.name, "status": "queued", "created_at": now(), "updated_at": now(),
+                 "dataset_id": dataset_id, "run_id": None, "error": None,
+                 "source_kind": "uploaded_revision" if source.get("kind") == "uploaded" else "repository_revision",
+                 "auto_start": bool(auto_start),
+                 "progress": {"stage": "queued", "message": "Preparing the revised source in the background.", "completed": 0, "total": 1}}
+        write_json(directory / "request.json", {"source": source, "dataset_id": dataset_id,
+            "parent_run_id": parent_run_id, "auto_start": auto_start})
+        write_json(directory / "status.json", state)
+        thread = threading.Thread(target=run_preparation, args=(directory,), name="revision-source-" + directory.name[:8], daemon=True)
+        preparation_threads[directory.name] = thread
+        thread.start()
+        return {"preparation": state}
+
+    @app.get("/api/revision-lab")
+    def revision_lab_home():
+        from .revision_lab import analysis_identity
+        values = [read_json(path, {}) for path in runs.glob("*/status.json")]
+        latest = max([value for value in values if value.get("kind") == "revision_lab"],
+                     key=lambda item: item.get("created_at", ""), default=None)
+        run = run_state(latest["id"]) if latest else None
+        if run:
+            saved = read_json(runs / run["id"] / "request.json", {}).get("plan", {}).get("analysis_identity")
+            compatible = saved == analysis_identity()
+            run["compatibility"] = {"compatible": compatible, "can_create_new": not compatible and run["status"] not in ACTIVE,
+                                    "reason": None if compatible else "The saved next-test queue uses earlier numerical code. Prepare a compatible fixed queue while preserving its files."}
+        return {"source": revision_source(), "run": run, "preparation": latest_preparation()}
+
+    @app.post("/api/revision-lab/start")
+    def start_revision_lab(payload: dict = Body(default=None)):
+        from .revision_data import discover_revision_inputs, PROFILE_ID
+        payload = payload or {}
+        if set(payload) - {"dataset_id", "parent_run_id"}:
+            raise HTTPException(422, "The next-step tests have fixed settings; only a revised dataset and optional previous run can be selected.")
+        parent_run_id = payload.get("parent_run_id")
+        if parent_run_id:
+            entity(runs, parent_run_id)
+        with job_lock:
+            dataset_id = payload.get("dataset_id")
+            if dataset_id:
+                value = read_json(entity(datasets, dataset_id) / "dataset.json", {})
+                if value.get("profile", {}).get("profile_id") != PROFILE_ID:
+                    raise HTTPException(422, "Select the revised TXT dataset. The older bout-only CSV is preserved for its original analyses.")
+                source = value.get("revision_source", {})
+            else:
+                found = discover_revision_inputs()
+                if found["available"]:
+                    source = {"kind": "repository", "paths": found["paths"], "workbook_path": found["workbook_path"]}
+                else:
+                    uploaded = revision_datasets()
+                    if not uploaded:
+                        raise HTTPException(404, "The revised TXT dataset is absent. Upload its TXT files and explanation workbook, or a ZIP containing both.")
+                    dataset_id, source = uploaded[0]["id"], uploaded[0].get("revision_source", {})
+            return begin_preparation(source, dataset_id=dataset_id, parent_run_id=parent_run_id, auto_start=True)
+
+    @app.post("/api/revision-data/upload")
+    async def upload_revision_data(files: list[UploadFile] = File(...)):
+        from .revision_data import MAX_SOURCE_BYTES
+        directory = preparations / uuid.uuid4().hex
+        raw = directory / "sources"
+        raw.mkdir(parents=True)
+        selected, names, size = [], set(), 0
+        try:
+            for file in files:
+                name = Path((file.filename or "").replace("\\", "/")).name
+                if not name or Path(name).suffix.casefold() not in {".txt", ".xlsx", ".zip"}:
+                    raise HTTPException(422, "Choose logger TXT files and their XLSX explanation, or one ZIP containing both.")
+                if name.casefold() in names:
+                    raise HTTPException(422, "Uploaded filenames must be unique, including case-insensitive Windows names.")
+                names.add(name.casefold())
+                destination = raw / name
+                with destination.open("xb") as stream:
+                    while chunk := await file.read(1024 * 1024):
+                        size += len(chunk)
+                        if size > MAX_SOURCE_BYTES:
+                            raise HTTPException(413, "The revised input upload exceeds 8 GB.")
+                        stream.write(chunk)
+                if destination.stat().st_size == 0:
+                    raise HTTPException(422, "An uploaded source file is empty.")
+                selected.append(destination)
+            archives = [path for path in selected if path.suffix.casefold() == ".zip"]
+            if archives and len(selected) != 1:
+                raise HTTPException(422, "Upload one complete ZIP, or the individual TXT/XLSX files, without mixing the two routes.")
+            worksheets = [path for path in selected if path.suffix.casefold() == ".xlsx"]
+            if not archives and len(worksheets) != 1:
+                raise HTTPException(422, "Select the explanation XLSX together with the logger TXT files.")
+            source = {"kind": "uploaded", "paths": [str(path.resolve()) for path in selected if path.suffix.casefold() != ".xlsx"],
+                      "workbook_path": str(worksheets[0].resolve()) if worksheets else None}
+            with job_lock:
+                active_preparation = latest_preparation()
+                if active_preparation and active_preparation.get("status") in {"queued", "running"}:
+                    raise HTTPException(409, "Another revised dataset is being prepared. Wait for that import before uploading another one.")
+                return begin_preparation(source, auto_start=False, directory=directory)
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        finally:
+            for file in files:
+                await file.close()
+
     @app.post("/api/datasets")
     async def upload(file: UploadFile = File(...)):
         name = Path((file.filename or "data.csv").replace("\\", "/")).name
@@ -433,20 +732,32 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.get("/api/study-data")
     def repository_study_data():
         from .study_data import inspect_archive
+        # The ordinary overnight plan keeps its original evidence source. The
+        # revised continuous data has its own fixed, compatible experiment lane.
+        revision = revision_source()
         source = Path(__file__).resolve().parent.parent / "example_data" / "merge_train_data_ID.zip"
         if not source.is_file():
             return {"available": False, "path": "example_data/merge_train_data_ID.zip",
+                    "revision": revision, "preferred_revision_workflow": "/api/revision-lab" if revision["available"] else None,
                     "message": "The study archive is absent in this checkout. Download the branch's example data or upload the ZIP/CSV."}
         try:
             inventory = inspect_archive(source)
         except (ValueError, OSError) as exc:
             return {"available": False, "path": "example_data/merge_train_data_ID.zip", "message": str(exc)}
         return {"available": True, "path": "example_data/merge_train_data_ID.zip", "inventory": inventory,
+                "revision": revision, "preferred_revision_workflow": "/api/revision-lab" if revision["available"] else None,
                 "suggested_csv_member": inventory.get("suggested_csv_member"),
                 "message": "Import only the combined CSV. Individual DT suffixes define validation groups; logger prefixes identify reused hardware. Timing is audited without changing the source rows."}
 
     @app.post("/api/study-data/import")
     def import_repository_study_data(payload: dict = Body(default=None)):
+        if (payload or {}).get("source") == "revision":
+            from .revision_data import discover_revision_inputs
+            found = discover_revision_inputs()
+            if not found["available"]:
+                raise HTTPException(404, "The revised TXT exports and explanation workbook are absent; upload them in the next-test panel.")
+            with job_lock:
+                return begin_preparation({"kind": "repository", "paths": found["paths"], "workbook_path": found["workbook_path"]})
         from .study_data import extract_archive_csv
         source = Path(__file__).resolve().parent.parent / "example_data" / "merge_train_data_ID.zip"
         if not source.is_file():
@@ -578,7 +889,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         sources = [read_json(p, {}) for p in datasets.glob("*/dataset.json")]
         sources.sort(key=lambda d: d.get("created_at", ""), reverse=True)
         return {"default_hours": DEFAULT_HOURS, "threads": automatic_threads(),
-                "datasets": [{k: d.get(k) for k in ("id", "filename", "demo", "created_at", "sha256")} for d in sources],
+                "datasets": [{**{k: d.get(k) for k in ("id", "filename", "demo", "created_at", "sha256")},
+                              "profile": {"profile_id": d.get("profile", {}).get("profile_id")}}
+                             for d in sources],
                 "runs": values, "active_run": next((v for v in values if v.get("status") in ACTIVE), None),
                 "study_available": (Path(__file__).resolve().parent.parent / "example_data" / "merge_train_data_ID.zip").is_file()}
 
@@ -707,11 +1020,14 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 if request.get("kind") == "multitemporal":
                     from .multitemporal import verify_request as verify_child
                     verify_child(directory, request)
+                elif request.get("kind") == "revision_lab":
+                    from .revision_lab import verify_request as verify_revision
+                    verify_revision(directory, request)
                 else:
                     verify_request(request)
                 with run_lock(directory):
                     pass
-                request["hours"] = (DEFAULT_HOURS if request.get("kind") == "multitemporal" else
+                request["hours"] = (DEFAULT_HOURS if request.get("kind") in {"multitemporal", "revision_lab"} else
                                     checked_hours((payload or {}).get("hours", DEFAULT_HOURS)))
             except (ValueError, OSError) as exc:
                 raise HTTPException(409, str(exc)) from exc

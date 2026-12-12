@@ -2,7 +2,9 @@
 
 This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. The launcher now opens **Overnight revision**, a fixed priority queue with one main **Start / resume** action, saved fold checkpoints, publication reports, and a focused manuscript-revision package. The eight-step advanced workspace remains available for custom analyses and editorial decisions.
 
-**The identified training archive is available with an explicitly disclosed timing reconstruction.** For the seven DT individuals, the authorized `uniform_within_second` policy places each second's records at evenly spaced offsets using that second's actual row count. Repeated observations and conflicting labels remain in the data and are flagged by original CSV line number. This is an approximate reconstructed timeline, not evidence of measured subsecond timing or a verified uniform 10-Hz acquisition stream. Historical random-split scores remain historical until the revised analysis is completed and reviewed.
+**Two source generations remain explicit.** The new **Next experiments** panel imports the revised continuous TXT recordings with their measured fractional timestamps, `Marked event` labels and unlabelled sensor context. The original revision and its saved analyses retain the earlier archive and timing policy.
+
+**The original training archive uses an explicitly disclosed timing reconstruction.** For the seven DT individuals, the authorized `uniform_within_second` policy places each second's records at evenly spaced offsets using that second's actual row count. Repeated observations and conflicting labels remain in the data and are flagged by original CSV line number. This is an approximate reconstructed timeline, not evidence of measured subsecond timing or a verified uniform 10-Hz acquisition stream. Historical random-split scores remain historical until the revised analysis is completed and reviewed.
 
 ## Start the Validation Studio
 
@@ -53,8 +55,11 @@ differences, class/animal metrics and context coverage; the original primary
 analysis remains the primary result.
 
 This is an exploratory offline sensitivity motivated by the initial reports.
-There is no measured performance improvement for this vector yet. The fixed
-comparison requires 854 model fits; completion time depends on the workstation.
+The supplied completed context report shows descriptive overall gains but weaker
+Running recognition; it predates the revised continuous input. See the
+[evidence and next tests](docs/context-next-tests.md) for the measured values
+and comparison limits. The fixed legacy comparison requires 854 model fits;
+completion time depends on the workstation.
 Finish a currently running overnight analysis before updating its numerical code,
 then restart the launcher to load this addition.
 
@@ -70,6 +75,42 @@ python -m validation_studio.overnight --resume overnight --hours 12
 The packet is saved at `overnight/artifacts/revision/index.html`. Use a new output directory for a new input or analysis version.
 
 ![Validation Studio with the identified study data and disclosed timing policy](docs/images/studio-study-timing-audit.png)
+
+## Next experiments on the revised continuous recordings
+
+The separate **Next experiments** panel below the temporal-context test runs
+**seven fixed XGBoost comparisons**. Click **Start the seven fixed tests** to import
+all TXT files in `example_data/revision-dataset` and validate the adjacent
+`example_data/explanation_revision_data.xlsx`. Import, preflight and queueing
+continue in the local service if the browser closes. Keep the launcher running.
+A file-upload alternative accepts multiple TXT recordings plus their mapping
+workbook, or a ZIP containing both.
+
+`Marked event` codes such as `5.000000` are parsed as integer 5 (Resting).
+Other/code 7 becomes unlabelled 0: its sensor measurements supply context, but
+it is never a supervised target or model feature. Multiple files for one DT
+animal stay in the same held-out group. Original timestamps, repetitions,
+source file/line identities and clock boundaries remain auditable.
+
+The fixed sequence compares 49 local features, 104 context features, 140
+movement/context features, mild class weights, additional rare-class training
+phases, a six-class Running/Trotting pooling sensitivity, and a raw-movement
+smoothing sensitivity. The last stage changes only the source of the 36 added
+movement features; the original 104 filtered features remain identical. Every
+stage uses seven outer animal holdouts, three inner folds and 24 tuning trials.
+Evaluation keeps one-second windows. All results, including deteriorations,
+are retained, with matched comparisons, signed held-out feature importance and
+PDF/SVG/PNG figures.
+
+The **3,577 planned model fits** plus feature extraction and importance are a
+work estimate, not a guarantee of completion overnight. A soft 12-hour session
+pauses before the next outer fold and can resume. Completed stages already have
+usable reports. The existing revision package and its selected primary analysis
+remain separate. Finish active numerical work before updating this numerical
+implementation, then restart the launcher; old saved reports remain readable.
+
+[Scientific specification and interpretation](docs/context-next-tests.md) ·
+[Paper figures and exact source values](docs/figures/README.md)
 
 ## Prepare the study CSV
 
@@ -134,6 +175,7 @@ Use a configuration exported from the interface so the column mapping and input 
 | Document | Purpose |
 |---|---|
 | [Validation checks](docs/validation-checks.md) | Recorded engine, service and browser verification |
+| [Continuous-context next experiments](docs/context-next-tests.md) | Revised TXT import, seven fixed comparisons, rare classes, pooling, smoothing and measured importance |
 | [Multitemporal feature specification](docs/multitemporal-features.md) | Fixed 104-feature XGBoost sensitivity, literature, formulas and matched validation |
 | [Validation Studio guide](docs/validation-studio.md) | Input mapping, validation modes, temporal settings, output files and interpretation |
 | [Reviewer figure/table catalog](docs/reviewer-output-catalog.md) | Automatic outputs, source data, reviewer IDs and prerequisites |

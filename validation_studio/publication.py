@@ -20,6 +20,7 @@ from sklearn.metrics import precision_recall_curve, roc_curve
 
 from .publication_support import (COLORS, STYLE, UNCERTAINTY, PublicationBundle,
     clean, display, number, numeric, read_csv, read_json, sha)
+from .context_figures import compact_count
 
 
 def _flatten(value, prefix=""):
@@ -60,7 +61,7 @@ def _classes(result):
     return output
 
 
-def _heatmap(ax, matrix, rows, columns, title, *, percent=False, cmap="Blues", annotate=True):
+def _heatmap(ax, matrix, rows, columns, title, *, percent=False, counts=False, cmap="Blues", annotate=True):
     data = np.asarray([[number(x) for x in row] for row in matrix], dtype=float)
     palette = plt.get_cmap(cmap).copy()
     palette.set_bad("#e7e9eb")
@@ -77,7 +78,8 @@ def _heatmap(ax, matrix, rows, columns, title, *, percent=False, cmap="Blues", a
         for i in range(len(rows)):
             for j in range(len(columns)):
                 value = data[i, j]
-                label = "NA" if not np.isfinite(value) else f"{value:.1f}" if percent else f"{value:.3g}"
+                label = ("NA" if not np.isfinite(value) else f"{value:.1f}" if percent
+                         else compact_count(value) if counts else f"{value:.3g}")
                 ax.text(j, i, label, ha="center", va="center", fontsize=7,
                         color="white" if np.isfinite(value) and value > threshold and cmap == "Blues" else "#243b45")
     return view
@@ -364,11 +366,11 @@ def _metric_outputs(bundle, result, config, predictions):
         for i,(model,record) in enumerate(available):
             cm=record["pooled"]["confusion_matrix"];counts=np.asarray(cm["matrix"],float);den=counts.sum(axis=1,keepdims=True)
             pct=np.divide(counts*100,den,out=np.full_like(counts,np.nan),where=den>0)
-            _heatmap(axes[i,0],counts,cm["labels"],cm["labels"],f"{model}: counts")
+            _heatmap(axes[i,0],counts,cm["labels"],cm["labels"],f"{model}: counts",counts=True)
             _heatmap(axes[i,1],pct,cm["labels"],cm["labels"],f"{model}: row percent",percent=True)
             for ax in axes[i]: ax.set_xlabel("Predicted class");ax.set_ylabel("True class")
         fig.tight_layout(rect=(0,.04,1,1))
-        bundle.figure("F04","Out-of-fold confusion matrices",fig,"Exact count and row-normalized confusion matrices for the selected models on their held-out observations. Scores are conditional on the recorded Other and transition-window policies. Row percentages are not precision.",category="main",reviewers=[10,13,18,21,22,26],sources=["metrics_summary.json"],tables=["ST15"])
+        bundle.figure("F04","Out-of-fold confusion matrices",fig,"Count and row-normalized confusion matrices for the selected models on their held-out observations. Figure counts use compact one-decimal K/M labels at 1,000 and above; exact numeric counts remain in ST15. Row percentages use one decimal and are not precision. Scores are conditional on the recorded Other and transition-window policies.",category="main",reviewers=[10,13,18,21,22,26],sources=["metrics_summary.json"],tables=["ST15"])
     if not class_frame.empty:
         labels=list(dict.fromkeys(class_frame["label"]));fig,axes=plt.subplots(1,3,figsize=(14,max(5,len(labels)*.42)),sharey=True)
         for ax,metric in zip(axes,["precision","recall","f1"]):
@@ -465,7 +467,13 @@ def _paired_outputs(bundle, comparisons):
 
 def _importance_outputs(bundle, raw, normalized):
     caption="Joint sensor-family permutation on held-out feature rows; the score is the signed drop in class recall. The normalized display clips negative mean drops to zero before dividing by the positive within-fold/class total; all-zero totals remain undefined. This is the new documented permutation analysis, not a verified reconstruction of the historical SHAP figure."
-    bundle.table("ST10","Signed sensor-family permutation results",raw,caption,reviewers=[16,23,24],sources=["importance_raw.csv"],status="generated" if not raw.empty else "pending",reason="Enable and complete importance analysis to obtain measured results.")
+    sensor_raw=raw.loc[raw["scope"].fillna("").isin(["sensor_family", ""])].copy() if "scope" in raw else raw
+    multiscale_raw=raw.loc[~raw["scope"].fillna("").isin(["sensor_family", ""])].copy() if "scope" in raw else pd.DataFrame()
+    bundle.table("ST10","Signed sensor-family permutation results",sensor_raw,caption,reviewers=[16,23,24],sources=["importance_raw.csv"],status="generated" if not sensor_raw.empty else "pending",reason="Enable and complete importance analysis to obtain measured results.")
+    if not multiscale_raw.empty:
+        bundle.table("ST10d","Signed temporal-scale and individual-feature permutation effects",multiscale_raw,
+            "Recorded held-out permutations with their explicit scope. Temporal-scale groups jointly permute their columns on all held-out observations. Individual features use the recorded fixed uniform held-out subsample, capped by configuration. Signed Macro F1, class recall and class F1 decreases retain negative values. Actual n_evaluated, sampling, support and full_heldout_class_support distinguish sample coverage; undefined class rates remain missing. Repeated Macro F1 values on class rows describe the same perturbation, not separate experiments. Group definitions overlap and effects must not be summed. Correlated substitutes and disrupted temporal structure limit interpretation; these are model-reliance measurements, not causal effects.",
+            reviewers=[16,23,24],sources=["importance_raw.csv"])
     bundle.table("ST10b","Per-fold normalized importance shares",normalized,caption,reviewers=[16,23,24],sources=["importance_normalised.csv"],status="generated" if not normalized.empty else "pending")
     if normalized.empty or not {"model","family","class","mean_recall_drop","positive_share_percent"}.issubset(normalized):
         bundle.pending_figure("F03","Sensor-family importance (replacement for original Fig. 3)","No completed importance analysis is available. Importance is optional and cannot be inferred from model accuracy.",category="main",reviewers=[16,23,24]);return

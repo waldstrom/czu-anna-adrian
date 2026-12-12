@@ -26,8 +26,18 @@
     {id:'blocked_15s',label:'Check temporal separation',reason:'Prespecified 15-second and 60-second blocked sensitivities with exclusion gaps.',required:true},
     {id:'secondary',label:'Complete the remaining sensitivity checks',reason:'2- and 3-second output epochs, followed by acceleration axes only.',required:false}
   ];
+  const LAB_STAGES = [
+    {id:'local',label:'Local reference on the revised data',features:49,classes:7,reason:'A fresh reference on the same continuous input.'},
+    {id:'context',label:'Full recording context',features:104,classes:7,reason:'3-, 10- and 30-second context, including unlabelled neighbors.'},
+    {id:'motion',label:'Movement and sensor-direction features',features:140,classes:7,reason:'Add bursts, change rates, stability and periodicity.'},
+    {id:'weighted',label:'Mild class weights',features:140,classes:7,reason:'A capped weight estimated from training data only.'},
+    {id:'rare-phase',label:'More training alignments for rare behaviors',features:140,classes:7,reason:'Running/Trotting at 0.25-second training offsets. Test output stays at 1 second.'},
+    {id:'pooled',label:'Running + Trotting pooled',features:140,classes:6,reason:'A separate Fast locomotion class, compared in the same six-class space.'},
+    {id:'raw-motion',label:'Raw movement peaks',features:140,classes:7,reason:'Compute only the 36 new motion features from unsmoothed acceleration; compare with the filtered motion test.'}
+  ];
   const emptyOutputsHTML = $('outputs').innerHTML;
-  const state = {token:'',service:null,overview:null,dataset:null,plan:null,run:null,child:null,activeRun:null,busy:'Connecting to Studio',error:'',notice:'',hours:12,poll:null,refreshing:false,suppressAutoRun:false,selectedRunId:null};
+  const state = {token:'',service:null,overview:null,dataset:null,plan:null,run:null,child:null,activeRun:null,busy:'Connecting to Studio',error:'',notice:'',hours:12,poll:null,refreshing:false,suppressAutoRun:false,selectedRunId:null,
+    lab:null,labSource:null,labPreparation:null,labDatasetId:null,labLoaded:false,labBusy:'',labError:''};
 
   async function api(path, {method='GET',body,form=false}={}) {
     const headers = {};
@@ -103,7 +113,7 @@
     primary.innerHTML=(state.busy?'<span class="spinner" aria-hidden="true"></span>':'')+esc(label);
     $('action-help').textContent=help;
     $('active-notice').hidden=!running || ownRunning;
-    if (running && !ownRunning) $('active-notice').innerHTML=`<strong>Your existing run is still active.</strong><br>${esc(running.filename || 'Existing analysis')} · ${esc(running.progress?.message || statuses[running.status] || running.status)}<br><a href="/index.html#run">Open the advanced workspace</a>`;
+    if (running && !ownRunning) $('active-notice').innerHTML=`<strong>Your existing run is still active.</strong><br>${esc(running.filename || 'Existing analysis')} · ${esc(running.progress?.message || statuses[running.status] || running.status)}<br>${running.kind==='revision_lab'?'<a href="#revision-lab-panel">View the next experiments below</a>':'<a href="/index.html#run">Open the advanced workspace</a>'}`;
     $('stop').hidden=!ownRunning;
     $('stop').disabled=!!state.busy || state.run?.status==='pausing';
     $('stop').textContent=state.run?.status==='pausing'?(finishing?'Pause requested; finishing this step':'Pause requested; finishing this fold'):(finishing?'Pause after the current step':'Pause after the current fold');
@@ -205,7 +215,7 @@
   }
 
   function renderHistory() {
-    const runs=list(state.overview?.runs).filter(run=>run.kind!=='multitemporal');
+    const runs=list(state.overview?.runs).filter(run=>!['multitemporal','revision_lab'].includes(run.kind));
     $('history-count').textContent=runs.length?`(${runs.length})`:'';
     $('history-content').innerHTML=runs.length?runs.slice(0,12).map(run=>`<div class="history-row"><div><strong>${overnight(run)?'Overnight revision':'Advanced analysis'}</strong><p class="filename">${esc(run.filename || 'Saved study data')}</p><p>${esc(stamp(run.created_at))}${run.demo?' · Synthetic demonstration':''}</p></div><div class="history-meta">${pill(run.status)}${overnight(run)&&identifier(run.id)?`<button class="button secondary" data-action="view-run" data-run="${run.id}"${state.busy?' disabled':''}>${state.run?.id===run.id?'Selected':'View'}</button>`:'<a href="/index.html#run">Advanced ↗</a>'}</div></div>`).join(''):'<p class="muted">No saved runs yet. Your first overnight run will appear here.</p>';
   }
@@ -239,12 +249,80 @@
     if(child&&!active(child)&&child.status!=='waiting'&&identifier(child.id))output+=`<p><a href="/api/runs/${child.id}/download">Download ${complete(child)?'additional results':'saved additional evidence'} (.zip) ↓</a></p>`;
     $('temporal-outputs').innerHTML=output;
   }
+  function renderLab() {
+    const run=state.lab,prep=state.labPreparation,source=state.labSource;
+    const preparing=!!prep&&['queued','running'].includes(prep.status);
+    const selected=state.labDatasetId || (source?.source_kind==='uploaded_revision'?source.dataset_id:null);
+    const differentSource=identifier(selected)&&!!run&&run.dataset_id!==selected;
+    const ongoing=active(run)||run?.status==='waiting';
+    const newCompatible=!!run?.compatibility?.can_create_new&&!ongoing;
+    const start=$('lab-start');
+    const ready=!!state.service&&state.labLoaded;
+    $('lab-error').hidden=!state.labError;
+    $('lab-error').textContent=state.labError;
+    $('lab-status').className=`pill ${preparing?'preparing':run?.status||'neutral'}`;
+    $('lab-status').textContent=preparing?'Preparing data':run?(statuses[run.status]||run.status):'7 fixed tests';
+    const fileCount=Number(source?.file_count),bytes=Number(source?.total_bytes);
+    const sourceDetail=[fileCount>0?`${fileCount.toLocaleString()} source files`:null,bytes>0?`${(bytes/1024/1024).toFixed(0)} MB`:null].filter(Boolean).join(' · ');
+    $('lab-source').innerHTML=!state.labLoaded?'<strong>Checking the revised data…</strong><span>The TXT recordings and their explanation workbook are imported together.</span>':
+      source?.available||identifier(selected)?`<strong>${source?.source_kind==='uploaded_revision'?'Uploaded continuous recordings':'Revised continuous recordings'}</strong><span>${esc(sourceDetail || source?.message || 'The revised dataset is available.')} Millisecond timestamps; OTHER / 0 is context only.</span>`:
+      '<strong>Revised recordings needed</strong><span>Select all TXT parts and the explanation XLSX together, or one ZIP containing both. Every part stays attached to its animal.</span>';
+    let label='Start the seven fixed tests',help='One click imports and checks the revised data, then queues all seven tests. Keep the launcher open and prevent sleep.',disabled=false;
+    if(state.labBusy){label=state.labBusy+'…';help='The request is being saved. Completed work remains available.';disabled=true;}
+    else if(!ready){label='Checking the next tests…';disabled=true;help='Reconnect to Studio if the local service is unavailable.';}
+    else if(preparing){label='Preparing the revised recordings…';disabled=true;help='Import and audit continue in the local service. You can close this tab; keep the launcher open.';}
+    else if(ongoing){label=run.status==='queued'||run.status==='waiting'?'Next tests are queued':run.status==='pausing'?'Pausing after the current fold':'Next experiments are running';disabled=true;help=run.status==='queued'||run.status==='waiting'?'The saved sequence starts when the current worker is free. Keep the launcher running.':'Completed folds are saved. You can close this browser tab; keep the launcher running.';}
+    else if(newCompatible&&!differentSource){label='Prepare new compatible tests';help=run.compatibility.reason||'The saved tests use earlier analysis code. Prepare a new fixed sequence; previous results remain saved.';}
+    else if(run&&!differentSource){label=complete(run)?'All seven tests are complete':'The test sequence is saved';disabled=true;help=complete(run)?'Open the comparison and stage reports below. Check both improvements and deteriorations.':'Resume the saved sequence below. Completed folds are reused.';}
+    else if(!source?.available&&!identifier(selected)){label='Choose the revised recordings';help='Upload the TXT files and explanation workbook together, or one ZIP. Scientific settings are fixed.';}
+    else if(prep?.status==='completed'&&!run){help='The revised data are checked. Start the fixed sequence when you are ready.';}
+    start.disabled=disabled;
+    start.dataset.action=!source?.available&&!identifier(selected)&&ready&&!preparing&&!run?'lab-upload':'lab-start';
+    start.innerHTML=(state.labBusy||preparing?'<span class="spinner" aria-hidden="true"></span>':'')+esc(label);
+    $('lab-help').textContent=help;
+    const progress=preparing?prep.progress||{}:run?.progress||{};
+    $('lab-progress-region').hidden=!preparing&&!run&&!prep;
+    const stages=list(run?.result?.stages || run?.stages || run?.plan?.stages);
+    const finished=stages.filter(stage=>stage.status==='completed').length;
+    $('lab-progress-title').textContent=preparing?'Importing and checking data':run?(statuses[run.status]||run.status):prep?(statuses[prep.status]||prep.status):'';
+    $('lab-progress-count').textContent=preparing&&Number(progress.total)>0?`${Number(progress.completed||0).toLocaleString()} / ${Number(progress.total).toLocaleString()}`:run?`${finished} / ${LAB_STAGES.length} stages complete`:'';
+    const total=Number(progress.total),done=Number(progress.completed||0);
+    const fraction=total>0&&Number.isFinite(total)&&Number.isFinite(done)?done/total:run?finished/LAB_STAGES.length:0;
+    $('lab-progress').value=complete(run)&&!preparing?1:Math.max(0,Math.min(1,fraction));
+    $('lab-progress').ariaLabel=preparing?'Revised recording import progress':'Current next-experiment step progress';
+    $('lab-progress-message').textContent=(preparing?prep.error:run?.error)||progress.message||prep?.error||'Preparing the fixed comparison.';
+    $('lab-elapsed').textContent=run?`Started ${stamp(run.created_at)}${run.updated_at?' · Updated '+stamp(run.updated_at):''}`:Number(progress.rows)>0?`${Number(progress.rows).toLocaleString()} source rows processed`:'';
+    $('lab-pause').hidden=!ongoing||run?.status==='cancelling';
+    $('lab-pause').disabled=!!state.labBusy||run?.status==='pausing';
+    $('lab-pause').textContent=run?.status==='pausing'?'Pause requested; finishing this fold':'Pause after this fold';
+    $('lab-resume').hidden=!run||!['paused','budget_paused','failed','needs_attention','interrupted','cancelled','blocked'].includes(run.status);
+    $('lab-resume').disabled=!!state.labBusy||preparing||differentSource||run?.compatibility?.compatible===false;
+    $('lab-cancel').hidden=!run||!['waiting','queued','running','pausing','paused','budget_paused','blocked'].includes(run.status);
+    $('lab-cancel').disabled=!!state.labBusy;
+    $('lab-upload').disabled=!!state.labBusy||preparing||ongoing||!ready;
+    $('lab-stage-count').textContent=run?`${finished} / ${LAB_STAGES.length} complete`:'';
+    const shown=stages.length?stages:LAB_STAGES;
+    $('lab-stages').innerHTML=shown.map(stage=>{
+      const reference=LAB_STAGES.find(item=>item.id===stage.id)||{};
+      const status=stage.status||(run?'pending':'ready');
+      const report=stage.status==='completed'?artifactUrl(stage.report_html || (stage.publication?.report_html?`${stage.artifacts_path || 'stages/'+stage.id}/${stage.publication.report_html}`:''),true,run):'';
+      return `<li class="lab-stage" data-status="${esc(status)}"><div><h4>${esc(reference.label || stage.label || stage.id)}</h4><p>${esc(stage.features ?? reference.features)} features · ${esc(stage.classes ?? reference.classes)} classes</p><p>${esc(reference.reason||'')}</p>${pill(status)}${report?`<p><a href="${esc(report)}" target="_blank" rel="noopener">Figures, importance and report ↗</a></p>`:''}${stage.error||stage.publication_error?`<p class="stage-error">${esc(description(stage.error||stage.publication_error))}</p>`:''}</div></li>`;
+    }).join('');
+    const packet=run?.result?.next_tests_packet || run?.result?.revision_lab_packet || run?.result?.packet || {};
+    const report=artifactUrl(packet.report_html,true,run);
+    let output=report?`<p><a href="${esc(report)}" target="_blank" rel="noopener"><strong>Open the seven-test comparison ↗</strong></a></p>`:'';
+    for(const [key,title] of [['per_class_csv','Per-class results'],['per_animal_csv','Results for each animal'],['comparisons_json','Matched comparisons'],['manuscript_md','Manuscript draft']]){
+      const url=artifactUrl(packet[key],false,run);if(url)output+=`<p><a href="${esc(url)}" download>${esc(title)} ↓</a></p>`;
+    }
+    if(run&&!ongoing&&identifier(run.id))output+=`<a class="button secondary" href="/api/runs/${run.id}/download">Download ${complete(run)?'next-test results':'saved next-test evidence'} (.zip) ↓</a>`;
+    $('lab-outputs').innerHTML=output;
+  }
   function render() {
     $('error').hidden=!state.error;
     $('error').innerHTML=state.error?`${esc(state.error)}${!state.service||!state.overview?'<br><button class="button secondary small-button" data-action="reconnect">Reconnect to Studio</button>':''}`:'';
     $('notice').hidden=!state.notice;
     $('notice').textContent=state.notice;
-    renderControls();renderStages();renderOutputs();renderAssumptions();renderHistory();renderTemporal();
+    renderControls();renderStages();renderOutputs();renderAssumptions();renderHistory();renderTemporal();renderLab();
   }
 
   function applyOverview(value,{initial=false}={}) {
@@ -257,7 +335,7 @@
       if (saved) {state.run=saved;state.selectedRunId=saved.id;}
     }
     if (!state.dataset) {
-      const candidates=list(value.datasets).filter(d=>!d.demo && !d.synthetic).sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+      const candidates=list(value.datasets).filter(d=>!d.demo && !d.synthetic && d.profile?.profile_id!=='red-deer-continuous-revision-v1').sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
       state.dataset=state.run ? candidates.find(d=>d.id===state.run.dataset_id) || null : candidates[0] || null;
     }
   }
@@ -278,8 +356,21 @@
         if (overnight(value)) state.run=value;
         state.child=(await api(`/api/runs/${state.run.id}/multitemporal`)).run || null;
       }
+      await refreshLab();
       if (initial) await loadPlan();
     } finally {state.refreshing=false;}
+  }
+
+  async function refreshLab() {
+    try {
+      const value=await api('/api/revision-lab');
+      state.lab=value.run||null;state.labSource=value.source||{};state.labPreparation=value.preparation||null;state.labLoaded=true;
+      if(value.preparation?.source_kind==='uploaded_revision'&&identifier(value.preparation.dataset_id)&&value.preparation.status==='completed')state.labDatasetId=value.preparation.dataset_id;
+      else if(value.source?.source_kind==='uploaded_revision'&&identifier(value.source.dataset_id))state.labDatasetId=value.source.dataset_id;
+      else state.labDatasetId=null;
+      if(state.labError.startsWith('Cannot check the next experiments:'))state.labError='';
+      if(['failed','interrupted'].includes(value.preparation?.status))state.labError=value.preparation.error||'The revised-data preparation stopped. Check the source files, then retry.';
+    }catch(error){state.labError='Cannot check the next experiments: '+error.message;}
   }
 
   async function connect() {
@@ -415,6 +506,39 @@
     finally{state.busy=null;render();}
   }
 
+  async function labAction(action) {
+    if(state.labBusy||!state.service||!state.labLoaded)return;
+    if(action!=='start'&&!identifier(state.lab?.id))return;
+    if(action==='start'&&(active(state.lab)||['queued','running'].includes(state.labPreparation?.status)))return;
+    state.labBusy=action==='start'?'Saving the next experiments':action==='resume'?'Resuming the next experiments':action==='pause'?'Requesting a pause':'Stopping the next experiments';
+    state.labError='';renderLab();
+    try {
+      if(action==='start'){
+        const body={};const selected=state.labDatasetId||(state.labSource?.source_kind==='uploaded_revision'?state.labSource.dataset_id:null);
+        if(identifier(selected))body.dataset_id=selected;
+        if(identifier(state.run?.id)&&overnight(state.run))body.parent_run_id=state.run.id;
+        const value=await api('/api/revision-lab/start',{method:'POST',body});
+        if(value.run)state.lab=value.run;
+        if(value.preparation)state.labPreparation=value.preparation;
+      }else state.lab=await api(`/api/runs/${state.lab.id}/${action}`,{method:'POST',body:{}});
+      await refreshLab();
+    }catch(error){state.labError=error.message;}
+    finally{state.labBusy='';render();}
+  }
+
+  async function uploadRevision(files) {
+    if(!files?.length||state.labBusy||active(state.lab)||['queued','running'].includes(state.labPreparation?.status))return;
+    state.labBusy='Uploading the continuous recordings';state.labError='';renderLab();
+    try {
+      const body=new FormData();for(const file of files)body.append('files',file);
+      const value=await api('/api/revision-data/upload',{method:'POST',body,form:true});
+      if(value.preparation)state.labPreparation=value.preparation;
+      if(value.dataset&&identifier(value.dataset.id))state.labDatasetId=value.dataset.id;
+      await refreshLab();
+    }catch(error){state.labError=error.message;}
+    finally{state.labBusy='';$('revision-files').value='';renderLab();}
+  }
+
   document.addEventListener('click',event=>{
     const button=event.target.closest('[data-action]');
     if (!button || button.disabled) return;
@@ -430,10 +554,16 @@
     else if (action==='temporal-pause') void temporalAction('pause');
     else if (action==='temporal-resume') void temporalAction('resume');
     else if (action==='temporal-cancel') void temporalAction('cancel');
+    else if (action==='lab-start') void labAction('start');
+    else if (action==='lab-pause') void labAction('pause');
+    else if (action==='lab-resume') void labAction('resume');
+    else if (action==='lab-cancel') void labAction('cancel');
+    else if (action==='lab-upload'&&!state.labBusy) $('revision-files').click();
   });
   $('dataset-file').addEventListener('change',event=>void upload(event.target.files[0]));
+  $('revision-files').addEventListener('change',event=>void uploadRevision(event.target.files));
   window.addEventListener('focus',()=>{if(!state.busy&&state.service&&state.overview)void refresh().then(render).catch(error=>{state.error=error.message;render();});});
   // Read-only state is useful for support and browser regressions; no action hook.
-  window.OvernightStudio={getState:()=>JSON.parse(JSON.stringify({ready:!!state.service&&!!state.overview,busy:state.busy,dataset:state.dataset,plan:state.plan,run:state.run,child:state.child,activeRun:state.activeRun,error:state.error}))};
+  window.OvernightStudio={getState:()=>JSON.parse(JSON.stringify({ready:!!state.service&&!!state.overview,busy:state.busy,dataset:state.dataset,plan:state.plan,run:state.run,child:state.child,activeRun:state.activeRun,error:state.error,lab:state.lab,labSource:state.labSource,labPreparation:state.labPreparation,labDatasetId:state.labDatasetId,labBusy:state.labBusy,labError:state.labError}))};
   void connect();
 })();

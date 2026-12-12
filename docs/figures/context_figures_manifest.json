@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "evidence": "context_evidence.json",
+  "figures": [
+    {
+      "id": "CM01_multitemporal_mechanism",
+      "title": "A multiscale representation for one-second predictions",
+      "caption": "Illustrative mechanism of the completed context_v1 representation: the original 49 local statistics plus 15 context summaries at each of 3, 10 and 30 seconds and ten short\u2013long contrasts, giving 104 candidate features. The one-second target is unchanged. Colored widths are total centered durations. The trace is an illustration, not a recorded animal signal. Actual context is bounded by recording and validation partitions; neither behavioral class nor bout identity is a predictor. Future-facing context makes this an offline representation.",
+      "sources": [
+        "docs/multitemporal-features.md",
+        "docs/multitemporal-feature-definitions.csv"
+      ],
+      "files": {
+        "pdf": "CM01_multitemporal_mechanism.pdf",
+        "svg": "CM01_multitemporal_mechanism.svg",
+        "png": "CM01_multitemporal_mechanism.png"
+      }
+    },
+    {
+      "id": "CM02_continuous_context_policy",
+      "title": "Continuous context with independent animal validation",
+      "caption": "Proposed revised-input policy, shown schematically. Label 0, including Other, contributes valid neighboring sensor observations to features but never supplies a supervised target class. The trace and annotation positions are illustrative. Context crosses annotation transitions, while animal, session, recording-gap and validation boundaries remain intact. The entire held-out animal is excluded from model fitting and hyperparameter selection; its own sensor stream supplies its test features. Every inner training/validation partition applies the same separation. This figure describes the revised pipeline, not the older result set plotted in CM03\u2013CM05.",
+      "sources": [
+        "docs/context-next-tests.md"
+      ],
+      "files": {
+        "pdf": "CM02_continuous_context_policy.pdf",
+        "svg": "CM02_continuous_context_policy.svg",
+        "png": "CM02_continuous_context_policy.png"
+      }
+    },
+    {
+      "id": "CM03_observed_context_comparison",
+      "title": "Observed changes in aggregate and class performance",
+      "caption": "The supplied local-feature report (49 candidates) and later context report (104 candidates) show accuracy 0.640813 and 0.741239, and Macro F1 0.565641 and 0.630756, respectively. Points in panel C show class recall; context recall is annotated. The earlier PDF gives class recalls rounded to one decimal percentage point. Both reports describe held-out-animal evaluation with 107,014 one-second windows, but the fresh matched-reference child report and paired uncertainty are not supplied, so these are descriptive changes rather than a paired effect estimate. Gains are not universal: Running recall falls from 18.5% to 13.1%. The older reports use the previous input and reconstructed clock; these are not results from the revised continuous millisecond input.",
+      "sources": [
+        "multitemp-context - Red deer validation_ reviewer figures and tables.htm",
+        "Deer_Validierung_Vergleich_2026-12-12.pdf"
+      ],
+      "files": {
+        "pdf": "CM03_observed_context_comparison.pdf",
+        "svg": "CM03_observed_context_comparison.svg",
+        "png": "CM03_observed_context_comparison.png"
+      }
+    },
+    {
+      "id": "CM04_running_diagnosis",
+      "title": "Running confusion and concentration among animals",
+      "caption": "Latest supplied context report, with exact one-second held-out counts. Of 275 true Running windows, 155 are predicted Trotting, 56 Walking and 36 Running. DT1 contributes 187 of 275 Running windows (68.0%); when DT1 is held out, the other animals supply only 88 Running evaluation-window equivalents. Denser training windows can vary temporal alignment but do not add independent animals or new behavior bouts. The figure motivates a training-only dense-window test and a separate Trotting/Running pooled-label test. It does not predict their benefit.",
+      "sources": [
+        "multitemp-context - Red deer validation_ reviewer figures and tables.htm"
+      ],
+      "files": {
+        "pdf": "CM04_running_diagnosis.pdf",
+        "svg": "CM04_running_diagnosis.svg",
+        "png": "CM04_running_diagnosis.png"
+      }
+    },
+    {
+      "id": "CM05_context_confusion",
+      "title": "Latest context model confusion matrices",
+      "caption": "XGBoost out-of-fold predictions from the supplied multitemporal report. Left: counts with compact one-decimal K/M labels. Right: percentage within each true behavior, shown to one decimal; these are recalls by prediction destination, not precision. Numeric counts are unchanged in context_confusion_exact.csv. Color scales differ between panels: counts use their observed maximum and row percentages use 0\u2013100. Labels and data correspond to the previous seven-class input, not the planned revised-data experiments.",
+      "sources": [
+        "multitemp-context - Red deer validation_ reviewer figures and tables.htm"
+      ],
+      "files": {
+        "pdf": "CM05_context_confusion.pdf",
+        "svg": "CM05_context_confusion.svg",
+        "png": "CM05_context_confusion.png"
+      }
+    },
+    {
+      "id": "CM06_recorded_context_example",
+      "title": "Recorded continuous sensor context at a label transition",
+      "caption": "A real DT2 excerpt from the revised input, not a synthetic trace. The Sleeping annotation begins at 19:15:44.000 on 13 August 2024. Raw x/y/z acceleration is plotted with its recorded millisecond timing and exported units. The illustrated target is the one-second interval four seconds after annotation onset. Its centered 3-, 10- and 30-second context is available on both sides; longer context includes measurements labeled 0. Label 0 is not inferred to be any behavior, and no predictions or model-derived feature values are shown. The plotting interval is a documented illustrative selection, not a representative or randomly sampled recording. The 701-row source excerpt and extraction metadata are archived with the figure; the plotted view uses -20 to +25 seconds around the annotation transition.",
+      "sources": [
+        "https://github.com/waldstrom/czu-anna-adrian/blob/e50f7fb24717853120f2717c2a7efae3054a4e06/example_data/revision-dataset/168_DT2.txt",
+        "recorded_DT2_context_excerpt.csv",
+        "recorded_DT2_context_provenance.json"
+      ],
+      "files": {
+        "pdf": "CM06_recorded_context_example.pdf",
+        "svg": "CM06_recorded_context_example.svg",
+        "png": "CM06_recorded_context_example.png"
+      }
+    },
+    {
+      "id": "CM07_smoothing_peak_diagnostic",
+      "title": "Short peaks and SG filtering",
+      "caption": "Theoretical response of the five-point quadratic SG filter at assumed uniform 10 Hz. An isolated one-sample impulse retains 48.57% at its center. This is not recorded Running data or proof of a classification effect. Actual filter duration depends on measured cadence. The raw-motion test changes only the 36 movement predictors, retaining the original 104.",
+      "sources": [
+        "https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.savgol_coeffs.html",
+        "https://doi.org/10.1021/acsmeasuresciau.1c00054"
+      ],
+      "files": {
+        "pdf": "CM07_smoothing_peak_diagnostic.pdf",
+        "svg": "CM07_smoothing_peak_diagnostic.svg",
+        "png": "CM07_smoothing_peak_diagnostic.png"
+      }
+    }
+  ],
+  "limits": [
+    "Latest attachment contains context-stage publication report only, not local-reference child report or paired comparison output. Comparison to earlier baseline is descriptive, although n_windows and class support match.",
+    "Previous PDF metric values are rounded; source reports from earlier context provide six-decimal aggregate values, but paired uncertainty cannot be reconstructed from PDF.",
+    "Latest context stage still uses reconstructed within-second clocks and old excluded-Other input; it does not measure new continuous millisecond dataset performance.",
+    "The HTM tables of construction/isolation diagnostics are preview-truncated at500rows; no assertion of complete diagnostic review.",
+    "Further exploratory choices after reviewing LOAO scores do not constitute an independent confirmatory test."
+  ],
+  "provenance": {
+    "prepared_on": "2026-12-12",
+    "study_sources": [
+      "multitemp-context - Red deer validation_ reviewer figures and tables.htm",
+      "Deer_Validierung_Vergleich_2026-12-12.pdf"
+    ],
+    "sha256": {
+      "multitemp-context - Red deer validation_ reviewer figures and tables.htm": "dc802ce3b58a968495e91746db00bca17cf976733ef316ef15f729841ad965e8",
+      "Deer_Validierung_Vergleich_2026-12-12.pdf": "5818821734421a5c95744a4157a1da03c5f9ef7fd2f6cc2e7531ae4a0953d552"
+    },
+    "extraction": "Current report: HTML preview tables T01/ST06/ST07/ST07b/ST15; earlier rounded recalls: page 2 of the supplied comparison PDF, visually checked. Earlier full-precision aggregate values are also documented in docs/multitemporal-features.md from the earlier supplied reports.",
+    "analysis_scope": "The current report evaluates context_v1, with 7 animal holdouts, 3 inner splits and 20 trials. It predates the new continuous raw TXT importer. The fresh matched local-reference report and paired intervals were not supplied.",
+    "non_evidence": "CM01 and CM02 use explicitly illustrative signals and interval geometry. No sensor trace or importance value was fabricated."
+  }
+}

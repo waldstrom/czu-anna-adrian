@@ -36,6 +36,7 @@ from sklearn.preprocessing import LabelEncoder
 
 from .features import FeatureBatch, extract_features, feature_spec, effective_sensor_flags
 from .multitemporal_features import context_config_errors
+from .motion_features import motion_feature_spec
 from .metrics import evaluate, cluster_bootstrap, paired_comparison, finite
 
 
@@ -54,10 +55,12 @@ def default_config() -> dict:
              "acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z", "supplied_vedba"]},
         "sampling_hz": 10.0, "expected_animals": 7, "input_stage": "preprocessed", "other_policy": "keep",
         "timestamp_format": None, "timestamp_policy": "exact", "animal_id_policy": "literal",
+        "unlabelled_policy": "legacy", "label_pooling": "off",
+        "training": {"rare_phase_augmentation": False, "class_weight": "off"},
         "features": {"window_seconds": 1.0, "stride_seconds": 1.0, "target_hz": 10.0,
              "smoothing_samples": 5, "smoothing_polyorder": 2, "static_window_seconds": 2.0,
              "feature_set": "combined", "include_pose": False, "include_magnetometer": True,
-             "include_vedba": True, "transition_policy": "drop", "multitemporal": "off"},
+             "include_vedba": True, "transition_policy": "drop", "multitemporal": "off", "motion": "off", "motion_source": "filtered"},
         "validation": {"strategy": "leave_one_animal_out", "n_splits": 7, "inner_splits": 3,
              "block_seconds": 15.0, "gap_seconds": 3.0, "seed": 42},
         "models": ["xgboost", "random_forest"], "tuning": {"trials": 20, "metric": "macro_f1", "threads": 2},
@@ -168,7 +171,7 @@ def _validation_output_lock(out):
 def _checkpoint_source_fingerprint():
     """Numerical implementation and package versions required for safe reuse."""
     root = Path(__file__).resolve().parent
-    modules = ["engine.py", "features.py", "multitemporal_features.py", "metrics.py", "study_data.py", "__init__.py"]
+    modules = ["engine.py", "features.py", "multitemporal_features.py", "motion_features.py", "importance.py", "metrics.py", "study_data.py", "__init__.py"]
     packages = {}
     for name in ["numpy", "pandas", "scipy", "scikit-learn", "xgboost", "xgboost-cpu", "optuna", "joblib"]:
         try:
@@ -338,7 +341,7 @@ def _config_errors(config):
         if not condition:
             errors.append({"code": "configuration", "message": message})
     try:
-        for section in ["columns", "features", "validation", "tuning", "importance", "uncertainty", "deployment", "metadata"]:
+        for section in ["columns", "features", "validation", "tuning", "training", "importance", "uncertainty", "deployment", "metadata"]:
             if not isinstance(config.get(section), dict):
                 raise ValueError(section + " must be an object.")
         f, v, t = config["features"], config["validation"], config["tuning"]
@@ -369,7 +372,7 @@ def _config_errors(config):
             check(abs(hz / target - round(hz / target)) < 1e-7, "Acquisition rate must be an integer multiple of target_hz for point subsampling.")
         for key in ["window_seconds", "stride_seconds", "static_window_seconds"]:
             check(float(f[key]) > 0, key + " must be positive.")
-            if config.get("timestamp_policy") != "uniform_within_second" and (key != "static_window_seconds" or f.get("include_vedba", True) or f["include_pose"]):
+            if config.get("timestamp_policy") not in {"uniform_within_second", "exact_elapsed"} and (key != "static_window_seconds" or f.get("include_vedba", True) or f["include_pose"]):
                 check(abs(float(f[key]) * target - round(float(f[key]) * target)) < 1e-7 and round(float(f[key]) * target) >= 1,
                       key + " must contain an integer number of retained samples (at least one) when its derivation is enabled.")
         check(float(f["stride_seconds"]) >= float(f["window_seconds"]),
@@ -379,7 +382,22 @@ def _config_errors(config):
         check(poly >= 0 and (sg == 1 or poly < sg), "Smoothing polynomial order must be smaller than the smoothing window.")
         check(config["input_stage"] in {"raw", "preprocessed"}, "input_stage must be raw or preprocessed.")
         check(config["other_policy"] in {"keep", "exclude"}, "other_policy must be keep or exclude.")
-        check(config.get("timestamp_policy", "exact") in {"exact", "ordered_samples_within_second", "uniform_within_second"}, "Unknown timestamp_policy.")
+        check(config.get("timestamp_policy", "exact") in {"exact", "exact_elapsed", "ordered_samples_within_second", "uniform_within_second"}, "Unknown timestamp_policy.")
+        check(config.get("unlabelled_policy", "legacy") in {"legacy", "context_only"}, "Unknown unlabelled_policy.")
+        check(config.get("label_pooling", "off") in {"off", "locomotion"}, "Unknown label_pooling.")
+        check(config["training"].get("class_weight", "off") in {"off", "mild"}, "Unknown training.class_weight.")
+        check(isinstance(config["training"].get("rare_phase_augmentation"), bool), "training.rare_phase_augmentation must be boolean.")
+        if config.get("unlabelled_policy") == "context_only" or config["training"].get("rare_phase_augmentation") or config.get("label_pooling") == "locomotion":
+            check(config.get("timestamp_policy") == "exact_elapsed" and v["strategy"] == "leave_one_animal_out",
+                  "Continuous unlabelled context, rare phase augmentation and pooling require exact_elapsed animal holdouts.")
+            check(float(f["window_seconds"]) == 1 and float(f["stride_seconds"]) == 1,
+                  "Continuous-context experiments retain one-second non-overlapping evaluation targets.")
+        check(t.get("search_space", "standard") in {"standard", "expanded"}, "Unknown tuning.search_space.")
+        check(config["importance"].get("detail", "sensor_family") in {"sensor_family", "multiscale"}, "Unknown importance.detail.")
+        try:
+            motion_feature_spec(config)
+        except ValueError as exc:
+            check(False, str(exc))
         check(config.get("animal_id_policy", "literal") in {"literal", "logger_individual_suffix"}, "Unknown animal_id_policy.")
         check(f["feature_set"] in {"combined", "acceleration", "invariant"}, "Unknown feature_set.")
         check(f["transition_policy"] in {"drop", "majority"}, "Unknown transition_policy.")
@@ -594,34 +612,50 @@ def _prepare(path, supplied, for_inference=False):
         return frame, result
     frame = frame.sort_values(["_animal", "_session", "_timestamp"], kind="stable").reset_index(drop=True)
     frame["_time_ns"] = frame["_timestamp"].astype("int64")
-    delta = frame.groupby(["_animal", "_session"], sort=False)["_time_ns"].diff() / 1e9
+    time_values = frame["_time_ns"].to_numpy(dtype=np.int64)
+    same_recording = frame["_animal"].eq(frame["_animal"].shift()) & frame["_session"].eq(frame["_session"].shift())
+    delta = pd.Series(np.r_[0, np.diff(time_values)]/1e9, index=frame.index).where(same_recording)
     expected = 1.0 / float(config["sampling_hz"])
     positive = delta[delta > 0]
     uniform_time = config.get("timestamp_policy") == "uniform_within_second"
+    exact_elapsed = config.get("timestamp_policy") == "exact_elapsed"
     if len(positive):
         observed = float(positive.median())
         result["summary"]["reconstructed_median_interval_seconds" if uniform_time else "observed_median_hz"] = observed if uniform_time else 1.0 / observed
         if not uniform_time and abs(observed - expected) > expected * .1:
-            errors.append({"code": "sampling_rate", "message": f"Median timestamp spacing implies {1/observed:.6g} Hz, inconsistent with the specified {config['sampling_hz']} Hz."})
+            (notices if exact_elapsed else errors).append({"code": "sampling_rate", "message": f"Median timestamp spacing implies {1/observed:.6g} Hz, different from nominal {config['sampling_hz']} Hz. " +
+                ("All recorded samples and elapsed times are retained; nominal Hz is not used to invent sample times." if exact_elapsed else "Resolve the specified sampling rate before fixed-rate extraction.")})
     gaps = (frame.groupby(["_animal", "_session"], sort=False)["_source_second_ns"].diff() > 1_000_000_000
             if uniform_time else delta > expected * 1.5)
     irregular = (pd.Series(False, index=frame.index) if uniform_time else
                  delta.notna() & ~gaps & ((delta - expected).abs() > expected * .2))
     if irregular.any():
-        errors.append({"code": "irregular_sampling", "message": f"{int(irregular.sum())} within-recording intervals differ by over 20% from the specified sampling period. Resolve timing before fixed-rate feature extraction."})
+        (notices if exact_elapsed else errors).append({"code": "irregular_sampling", "message": f"{int(irregular.sum())} within-recording intervals differ by over 20% from the nominal sampling period. " +
+            ("Elapsed-time feature extraction retains these recorded timestamps without replacing them." if exact_elapsed else "Resolve timing before fixed-rate feature extraction.")})
     if gaps.any():
         notices.append({"code": "recording_gaps", "message": f"{int(gaps.sum())} recording gaps were found. They create separate signal segments and no feature/filter crosses them."})
     boundary = delta.isna() | gaps
     frame["_segment"] = boundary.cumsum().astype(int)
     frame["_ordinal"] = frame.groupby("_segment", sort=False).cumcount()
     frame["_segment_start_ns"] = frame.groupby("_segment", sort=False)["_time_ns"].transform("min")
+    if exact_elapsed:
+        # Intervals end at the next real sample. Only each segment's final
+        # sample needs a duration estimate; use its median observed spacing,
+        # falling back to the declared nominal period for singleton segments.
+        within_delta = pd.Series(np.r_[0, np.diff(time_values)], index=frame.index).where(~boundary)
+        typical = within_delta.groupby(frame["_segment"], sort=False).transform("median").fillna(expected*1e9)
+        end_values = np.r_[time_values[1:], 0]
+        final_sample = frame["_segment"].ne(frame["_segment"].shift(-1)).to_numpy()
+        end_values[final_sample] = time_values[final_sample] + np.rint(typical.to_numpy()[final_sample]).astype(np.int64)
+        frame["_sample_end_ns"] = end_values
     bout_start = boundary | frame["_label"].ne(frame["_label"].shift())
     frame["_bout"] = "bout-" + bout_start.cumsum().astype(str)
     # Block IDs use observed recording segments, avoiding falsely continuous
     # intervals through gaps or across explicit deployments.
     elapsed = (frame["_time_ns"] - frame.groupby("_segment")["_time_ns"].transform("min")) / 1e9
     frame["_block"] = frame["_segment"].astype(str) + ":" + np.floor(elapsed / float(config["validation"]["block_seconds"])).astype(int).astype(str)
-    frame["_sample_duration_seconds"] = 1.0 / frame["_bucket_count"] if uniform_time else expected
+    frame["_sample_duration_seconds"] = (1.0 / frame["_bucket_count"] if uniform_time else
+        (frame["_sample_end_ns"]-frame["_time_ns"])/1e9 if exact_elapsed else expected)
     coverage = frame.groupby(["_animal", "_label"], sort=True).agg(samples=("_row_id", "size"), bouts=("_bout", "nunique"),
                                                                  seconds=("_sample_duration_seconds", "sum")).reset_index()
     result["coverage"] = coverage.rename(columns={"_animal": "animal_id", "_label": "label"}).to_dict("records")
@@ -631,13 +665,19 @@ def _prepare(path, supplied, for_inference=False):
     for label, group in frame.groupby("_label", sort=True):
         result["classes"].append({"label": label, "samples": len(group), "seconds": float(group["_sample_duration_seconds"].sum()),
             "bouts": int(group["_bout"].nunique()), "animals": int(group["_animal"].nunique())})
-    excluded = frame["_label"].str.casefold().eq("other") if config["other_policy"] == "exclude" else np.zeros(len(frame), dtype=bool)
+    excluded = ~_target_mask(frame["_label"], config)
     result["summary"].update(session_count=int(frame["_segment"].nunique()), labelled_hours=float(frame["_sample_duration_seconds"].sum())/3600,
         modelling_hours=float(frame.loc[~excluded, "_sample_duration_seconds"].sum())/3600, excluded_other_rows=int(excluded.sum()),
         nominal_sample_hours=len(frame)/float(config["sampling_hz"])/3600,
-        duration_basis="reconstructed 1/n share of each observed source second" if uniform_time else "row count divided by configured sampling_hz",
+        duration_basis=("reconstructed 1/n share of each observed source second" if uniform_time else
+                        "recorded intervals to next sample; final sample per segment uses its median spacing (nominal period for singleton)" if exact_elapsed else
+                        "row count divided by configured sampling_hz"),
         timestamp_policy=config.get("timestamp_policy", "exact"),
-        gaps=int(gaps.sum()), modelled_classes=sorted(frame.loc[~excluded, "_label"].unique().tolist()))
+        gaps=int(gaps.sum()), modelled_classes=sorted(set(_pooled_labels(frame.loc[~excluded, "_label"].to_numpy(), config))),
+        unlabelled_context_rows=int(excluded.sum()) if config.get("unlabelled_policy") == "context_only" else 0)
+    if config.get("unlabelled_policy") == "context_only":
+        result["summary"]["recorded_hours"] = float(frame["_sample_duration_seconds"].sum())/3600
+        result["summary"]["labelled_hours"] = float(frame.loc[~excluded, "_sample_duration_seconds"].sum())/3600
     result["bout_definition"] = "A bout count is a contiguous run of one annotation label within an animal/recording segment, separated by label changes or recording gaps. These are annotation runs, not verified independent biological replicates."
     result["temporal_block_definition"] = {
         "block_seconds": float(config["validation"]["block_seconds"]),
@@ -655,7 +695,9 @@ def _prepare(path, supplied, for_inference=False):
         notices.append({"code": "upstream_preprocessing", "message": "Input is marked preprocessed. Earlier smoothing/calibration may already share signal across boundaries and cannot be undone here; new processing is partition-local, but raw acquisition and full leakage-free provenance are not established."})
     elif any("sm" in str(mapping[k]).lower() for k in ["acc_x", "acc_y", "acc_z"]):
         notices.append({"code": "raw_provenance", "message": "Acceleration headers suggest prior smoothing. Verify raw provenance before interpreting a raw-acquisition experiment."})
-    if config["other_policy"] == "exclude":
+    if config.get("unlabelled_policy") == "context_only":
+        notices.append({"code": "unlabelled_context", "message": "OTHER and code0 are unlabelled raw signal context only. Any target window containing such a row is ineligible for training, tuning or evaluation. Context can extend across annotation boundaries; complete animals remain separate in every inner and outer split. Scores concern annotated behaviors and do not validate unknown-behavior rejection."})
+    elif config["other_policy"] == "exclude":
         notices.append({"code": "conditional_label_set", "message": "Other is excluded before feature extraction. Scores are conditional on modelled behaviours; the classifier has no validated rejection option."})
     if float(config["features"]["target_hz"]) < float(config["sampling_hz"]):
         notices.append({"code": "decimation", "message": "Lower-rate inputs use point subsampling before new filtering. No high-rate anti-alias filter is applied; aliasing and real sensor/firmware behaviour remain limitations, and battery life is not measured."})
@@ -674,7 +716,23 @@ def audit_dataset(path, config=None) -> dict:
     return _prepare(path, config)[1]
 
 
+def _target_mask(labels, config):
+    values = pd.Series(labels, copy=False).astype(str).str.strip().str.casefold()
+    if config.get("unlabelled_policy") == "context_only":
+        return ~(values.isin(["other", "not labelled", "unlabelled"]) | values.str.fullmatch(r"0(?:\.0+)?"))
+    if config["other_policy"] == "exclude":
+        return ~values.eq("other")
+    return pd.Series(True, index=values.index)
+
+
+def _pooled_labels(labels, config):
+    values = np.asarray(labels, dtype=str)
+    return np.where(np.isin(values, ["Running", "Trotting"]), "Fast locomotion", values) if config.get("label_pooling") == "locomotion" else values
+
+
 def _eligible(frame, config):
+    if config.get("unlabelled_policy") == "context_only":
+        return frame.copy()
     if config["other_policy"] == "exclude":
         return frame.loc[~frame["_label"].str.casefold().eq("other")].copy()
     return frame.copy()
@@ -789,7 +847,7 @@ def _verify_feature_isolation(rows, batch, config):
             raise DatasetValidationError("A feature/filter support endpoint is outside its assigned raw partition.")
         contiguous = (right >= left) & (segments[left] == segments[right]) & (ordinals[right]-ordinals[left] == right-left)
         if exact_window:
-            if config.get("timestamp_policy") == "uniform_within_second":
+            if config.get("timestamp_policy") in {"uniform_within_second", "exact_elapsed"}:
                 contiguous &= right-left+1 == batch.meta["raw_samples_per_window"].to_numpy()
                 times = ordered["_time_ns"].to_numpy()
                 contiguous &= times[left] >= batch.meta["window_start_ns"].to_numpy()
@@ -847,13 +905,20 @@ def _folds(frame, config, inner=False):
 
 def _fold_summary(item, config=None, inner=False):
     fold, train, test, gap = item
+    raw_train_classes, raw_test_classes = set(train["_label"]), set(test["_label"])
+    train_classes, test_classes = raw_train_classes, raw_test_classes
+    if config is not None:
+        train_classes = set(_pooled_labels(train.loc[_target_mask(train["_label"], config), "_label"], config))
+        test_classes = set(_pooled_labels(test.loc[_target_mask(test["_label"], config), "_label"], config))
     result = {"fold": fold, "train_animals": sorted(train["_animal"].unique().tolist()),
         "test_animals": sorted(test["_animal"].unique().tolist()), "train_rows": len(train), "test_rows": len(test),
-        "gap_rows": len(gap), "train_classes": sorted(train["_label"].unique().tolist()),
-        "test_classes": sorted(test["_label"].unique().tolist()), "train_row_hash": _row_digest(train), "test_row_hash": _row_digest(test),
+        "gap_rows": len(gap), "train_classes": sorted(train_classes),
+        "test_classes": sorted(test_classes), "train_row_hash": _row_digest(train), "test_row_hash": _row_digest(test),
         "train_time_block_count": int(train["_block"].nunique()), "test_time_block_count": int(test["_block"].nunique()),
-        "missing_training_classes": sorted(set(test["_label"]) - set(train["_label"])),
+        "missing_training_classes": sorted(test_classes - train_classes),
         "same_animals_in_train_test": sorted(set(train["_animal"]) & set(test["_animal"]))}
+    if raw_train_classes != train_classes or raw_test_classes != test_classes:
+        result.update(raw_annotation_train_classes=sorted(raw_train_classes), raw_annotation_test_classes=sorted(raw_test_classes))
     if config is not None:
         result["isolation"] = _split_isolation(item, config, inner=inner)
     return result
@@ -885,13 +950,23 @@ def preview_splits(path, config=None) -> dict:
     return _jsonable(result)
 
 
-def _suggest_params(trial, model_name):
+def _suggest_params(trial, model_name, config=None):
     if model_name == "random_forest":
         return {"n_estimators": trial.suggest_int("n_estimators", 100, 400, step=50),
                 "max_depth": trial.suggest_categorical("max_depth", [None, 4, 8, 12, 20]),
                 "min_samples_leaf": trial.suggest_int("min_samples_leaf", 1, 10),
                 "max_features": trial.suggest_float("max_features", .3, 1.0),
                 "class_weight": trial.suggest_categorical("class_weight", [None, "balanced", "balanced_subsample"])}
+    if (config or {}).get("tuning", {}).get("search_space") == "expanded":
+        return {"n_estimators": trial.suggest_int("n_estimators", 200, 1000, step=100),
+                "max_depth": trial.suggest_int("max_depth", 2, 8),
+                "learning_rate": trial.suggest_float("learning_rate", .02, .2, log=True),
+                "subsample": trial.suggest_float("subsample", .65, 1.),
+                "colsample_bytree": trial.suggest_float("colsample_bytree", .5, 1.),
+                "min_child_weight": trial.suggest_float("min_child_weight", .5, 20., log=True),
+                "reg_alpha": trial.suggest_float("reg_alpha", 1e-5, 5., log=True),
+                "reg_lambda": trial.suggest_float("reg_lambda", .1, 30., log=True),
+                "gamma": trial.suggest_float("gamma", 0., 5.)}
     return {"n_estimators": trial.suggest_int("n_estimators", 100, 500, step=50),
             "max_depth": trial.suggest_int("max_depth", 2, 8),
             "learning_rate": trial.suggest_float("learning_rate", .015, .25, log=True),
@@ -901,6 +976,27 @@ def _suggest_params(trial, model_name):
             "reg_alpha": trial.suggest_float("reg_alpha", 0, 2.0),
             "reg_lambda": trial.suggest_float("reg_lambda", .01, 10.0, log=True),
             "gamma": trial.suggest_float("gamma", 0, 2.0)}
+
+
+def _training_weights(batch, config):
+    policy = config.get("training", {})
+    augmented = batch.meta.get("augmented_phase", pd.Series(False, index=np.arange(len(batch.y)))).to_numpy(dtype=bool)
+    original = pd.Series(batch.y[~augmented]).value_counts()
+    expanded = pd.Series(batch.y).value_counts()
+    if not len(original):
+        raise DatasetValidationError("No original one-second targets remain for training.")
+    multipliers = {label: min(2., np.sqrt(float(original.max())/count)) if policy.get("class_weight") == "mild" else 1.
+                   for label,count in original.items()}
+    normalizer = sum(original[label]*weight for label,weight in multipliers.items())/int(original.sum())
+    weights = np.array([multipliers[label]/normalizer*original[label]/expanded[label] for label in batch.y])
+    audit = {"original_targets": int(original.sum()), "expanded_targets": len(batch.y),
+             "original_class_counts": {str(k):int(v) for k,v in original.items()},
+             "expanded_class_counts": {str(k):int(v) for k,v in expanded.items()},
+             "class_multiplier_before_normalization": multipliers,
+             "effective_class_mass": {str(label):float(weights[np.asarray(batch.y)==label].sum()) for label in original.index},
+             "policy": policy.get("class_weight", "off"),
+             "augmentation": "Rare extra phases share each class's original target mass; class weighting is calculated from unaugmented training targets only."}
+    return weights, audit
 
 
 def _fit(batch, model_name, params, config, seed):
@@ -925,9 +1021,13 @@ def _fit(batch, model_name, params, config, seed):
                      {"objective": "multi:softprob", "num_class": len(encoder.classes_), "eval_metric": "mlogloss"})
         model = XGBClassifier(**params, random_state=seed, n_jobs=int(config["tuning"]["threads"]),
             tree_method="hist", **objective)
-    model.fit(X, y)
+    weights, training_audit = _training_weights(batch, config)
+    if config.get("training", {}).get("class_weight", "off") != "off" or batch.meta.get("augmented_phase", pd.Series(dtype=bool)).any():
+        model.fit(X, y, sample_weight=weights)
+    else:
+        model.fit(X, y)
     return {"model": model, "imputer": imputer, "feature_names": names, "label_encoder": encoder,
-            "dropped_all_missing_features": [c for c in batch.X if c not in names]}
+            "dropped_all_missing_features": [c for c in batch.X if c not in names], "training_balance": training_audit}
 
 
 def _predict(bundle, X, all_classes):
@@ -942,7 +1042,10 @@ def _predict(bundle, X, all_classes):
     return prediction, probabilities
 
 
-def _importance(bundle, batch, all_classes, config, fold, name, check):
+def _importance(bundle, batch, all_classes, config, fold, name, check, progress=None):
+    if config["importance"].get("detail") == "multiscale":
+        from .importance import heldout_multiscale_importance
+        return heldout_multiscale_importance(bundle, batch, all_classes, config, fold, name, check, _predict, feature_spec(config), progress)
     rng = np.random.default_rng(int(config["validation"]["seed"]) + fold)
     maximum = int(config["importance"]["max_samples"])
     ix = np.arange(len(batch.X))
@@ -1037,7 +1140,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             raise RuntimeError("XGBoost is not installed. Install the Validation Studio requirements.") from exc
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     rows = _eligible(frame, config)
-    classes = sorted(rows["_label"].unique().tolist())
+    classes = sorted(set(_pooled_labels(rows.loc[_target_mask(rows["_label"], config), "_label"].to_numpy(), config)))
     outer = _folds(rows, config)
     split_summaries = [_fold_summary(fold, config) for fold in outer]
     # Validate all inner split plans before spending time on any fitting.
@@ -1128,7 +1231,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             emit("fold_reused", f"Reused verified fold {fold}/{len(outer)}; no model was refitted", fold, len(outer), fold=fold)
             continue
         pre_start = time.perf_counter()
-        train, test = extract_features(train_rows, config, check), extract_features(test_rows, config, check)
+        train, test = extract_features(train_rows, config, check, training=True), extract_features(test_rows, config, check)
         if train.X.empty or test.X.empty:
             raise DatasetValidationError(f"Fold {fold} has no usable training/test windows. Inspect gaps, labels, filter length and window duration.")
         fold_isolation = {"fold": fold, "raw_split": _split_isolation((fold, train_rows, test_rows, embargo), config),
@@ -1140,7 +1243,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         for inner_fold, inner_train, inner_test, inner_gap in inner_plan:
             if not (set(inner_train["_row_id"]) | set(inner_test["_row_id"]) | set(inner_gap["_row_id"])) <= parent_ids:
                 raise DatasetValidationError("An inner partition contains raw rows outside its outer-training partition.")
-            a, b = extract_features(inner_train, config, check), extract_features(inner_test, config, check)
+            a, b = extract_features(inner_train, config, check, training=True), extract_features(inner_test, config, check)
             if a.X.empty or b.X.empty:
                 raise DatasetValidationError(f"Outer fold {fold}, inner fold {inner_fold} has no usable windows. Change the prespecified split/window policy or provide longer recordings.")
             fold_isolation["inner"].append({"fold": inner_fold, "within_outer_training": True,
@@ -1157,7 +1260,8 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         summary.update(train_windows=len(train.X), test_windows=len(test.X),
             train_class_windows={str(k): int(v) for k, v in pd.Series(train.y).value_counts().items()},
             test_class_windows={str(k): int(v) for k, v in pd.Series(test.y).value_counts().items()},
-            retained_train_seconds=len(train.X) * float(config["features"]["window_seconds"]),
+            retained_train_seconds=int((~train.meta.get("augmented_phase", pd.Series(False, index=np.arange(len(train.X))))).sum()) * float(config["features"]["window_seconds"]),
+            augmented_training_windows=int(train.meta.get("augmented_phase", pd.Series(dtype=bool)).sum()),
             retained_test_seconds=len(test.X) * float(config["features"]["window_seconds"]),
             inner_folds=[_fold_summary(item, config, inner=True) for item in inner_plan])
         for model_index, name in enumerate(config["models"]):
@@ -1166,7 +1270,8 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             def objective(trial):
                 nonlocal completed_trials
                 check()
-                params = _suggest_params(trial, name)
+                params = (_suggest_params(trial, name, config) if config["tuning"].get("search_space") == "expanded"
+                          else _suggest_params(trial, name))
                 scores = []
                 for inner_fold, a, b in inner_batches:
                     check()
@@ -1198,6 +1303,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             fold_metrics.append({"model": name, "fold": fold, "selected_params": study.best_params,
                 "inner_score": study.best_value, "metrics": measured,
                 "missing_training_classes": sorted(set(classes) - set(train.y)),
+                "training_balance": fitted["training_balance"],
                 "dropped_all_missing_features": fitted["dropped_all_missing_features"]})
             pred = test.meta.copy()
             pred["model"] = name; pred["fold"] = fold; pred["prediction"] = predicted
@@ -1210,7 +1316,9 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 "feature_definitions": feature_spec(config)}, out / "models" / f"{name}_fold_{fold:02d}.joblib")
             if config["importance"]["enabled"]:
                 emit("importance", f"Calculating held-out sensor-family importance for {name}, fold {fold}", fold-1, len(outer))
-                importance_rows.extend(_importance(fitted, test, classes, config, fold, name, check))
+                importance_rows.extend(_importance(fitted, test, classes, config, fold, name, check,
+                    lambda done,total,group: emit("importance", f"{name}: outer fold {fold}, importance {done}/{total}: {group}",
+                        fold-1+done/max(1,total), len(outer), model=name, fold=fold)))
             timing_rows.append({"model": name, "fold": fold, "raw_train_rows": len(train_rows), "raw_test_rows": len(test_rows),
                 "train_windows": len(train.X), "test_windows": len(test.X), "preprocessing_seconds_shared": feature_seconds,
                 "tuning_seconds": tune_seconds, "fit_seconds": fit_seconds, "inference_seconds": inference_seconds,
@@ -1266,11 +1374,11 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
     if config["deployment"]["fit_final"]:
         emit("deployment", "Tuning a separate all-data deployment fit; outer scores are already fixed", completed_trials, total_trials)
         feature_start = time.perf_counter()
-        all_batch = extract_features(rows, config, check)
+        all_batch = extract_features(rows, config, check, training=True)
         isolation_evidence["deployment_features"] = _verify_feature_isolation(rows, all_batch, config)
         deployment_inner = []
         for inner_fold, a, b, gap in _folds(rows, config, inner=True):
-            aa, bb = extract_features(a, config, check), extract_features(b, config, check)
+            aa, bb = extract_features(a, config, check, training=True), extract_features(b, config, check)
             if aa.X.empty or bb.X.empty:
                 raise DatasetValidationError("The separate all-data fit has an empty inner fold; no final model was created.")
             isolation_evidence["deployment_inner"].append({"fold": inner_fold,
@@ -1286,7 +1394,8 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             tune_start = time.perf_counter()
             def final_objective(trial):
                 nonlocal completed_trials
-                params = _suggest_params(trial, name)
+                params = (_suggest_params(trial, name, config) if config["tuning"].get("search_space") == "expanded"
+                          else _suggest_params(trial, name))
                 scores = []
                 for inner_fold, aa, bb in deployment_inner:
                     check()
@@ -1326,7 +1435,18 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
     if importance_rows:
         importance = pd.DataFrame(importance_rows)
         importance.to_csv(out / "importance_raw.csv", index=False)
-        means = importance.groupby(["model", "fold", "class", "family"], as_index=False).agg(
+        if "scope" in importance:
+            importance.groupby(["model", "fold", "scope", "family", "class"], as_index=False).agg(
+                mean_recall_drop=("recall_drop", "mean"), sd_recall_drop=("recall_drop", "std"),
+                mean_f1_drop=("f1_drop", "mean"), sd_f1_drop=("f1_drop", "std"),
+                mean_macro_f1_drop=("macro_f1_drop", "mean"), sd_macro_f1_drop=("macro_f1_drop", "std"),
+                support=("support", "first"), n_evaluated=("n_evaluated", "first"),
+                full_heldout_class_support=("full_heldout_class_support", "first"), sampling=("sampling", "first")
+            ).to_csv(out / "importance_summary.csv", index=False)
+            legacy_importance = importance.loc[importance["scope"] == "sensor_family"]
+        else:
+            legacy_importance = importance
+        means = legacy_importance.groupby(["model", "fold", "class", "family"], as_index=False).agg(
             mean_recall_drop=("recall_drop", "mean"), sd_recall_drop=("recall_drop", "std"), support=("support", "first"))
         positive = means["mean_recall_drop"].clip(lower=0)
         denominator = positive.groupby([means["model"], means["fold"], means["class"]]).transform("sum")
@@ -1351,8 +1471,23 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             "Subsecond times are assumed t+rank/n within each animal/session/source second, using all exported rows in original within-bucket order. Source backsteps are stably sorted afterwards. All repetitions and their labels remain; exact source lines and overlap flags are disclosed in timestamp_reconstruction_audit.json and its CSVs. No automatic deduplication occurs.",
             "Reported reconstructed durations sum 1/n seconds per source row. The nominal sampling_hz and target_hz settings do not verify physical sample rate; the latter specifies an optional row-thinning ratio. Sample-index SG has variable physical duration; static estimation and feature windows use the assumed reconstructed clock.",
             "Entire source-second buckets are atomic across raw train/test/validation/embargo assignments. Feature eligibility may still exclude incomplete or mixed-label windows, and configured temporal embargoes may exclude boundary buckets; these are reported separately from repetition retention."])
+    if config.get("timestamp_policy") == "exact_elapsed":
+        limitations.append("Recorded subsecond times are retained without reconstruction. Each raw sample interval ends at the next recorded timestamp; the final sample in a continuous segment uses its median spacing, or the nominal period for a singleton. Local statistics and static means summarize recorded samples; context_v1 moments use actual interval durations. Clock precision alone does not certify physical acquisition rate or raw sensor provenance.")
+    if config["features"].get("motion") == "motion_v1":
+        limitations.append("motion_v1 adds 36 fixed movement and sensor-direction statistics to the 104-feature context representation. Jerk and turning use actual timestamp differences. Spectral summaries at 3 and 10 seconds use explicit within-run 10-Hz interpolation, at least 80% coverage and a native-spacing frequency cap. Undefined features remain missing; frequency peaks describe dynamic acceleration magnitude and are not validated anatomical stride frequencies.")
+        limitations.append("The 36 motion features use recorded acceleration before the new Savitzky-Golay filter, with a separate partition-local static estimate. The original 104 local/context predictors remain filtered. This isolates sensitivity to filtering the added motion branch; previously applied sensor or export filtering cannot be reversed." if config["features"].get("motion_source") == "raw" else
+            "The 36 motion features use the same newly filtered acceleration as the local/context representation. A separate fixed raw-motion sensitivity is needed to assess whether this filtering suppresses useful brief motion peaks; filtering effects are not inferred from class scores alone.")
+    if config.get("training", {}).get("class_weight") == "mild":
+        limitations.append("Mild class weights use sqrt(largest original training-class support / this class's original support), capped at 2 before normalization. Each fit estimates weights only from its own unaugmented training targets. Total effective training mass is preserved; class weights do not add biological replication.")
+    if config.get("training", {}).get("rare_phase_augmentation"):
+        limitations.append("Rare phase augmentation adds at most three overlapping one-second Running/Trotting training targets per eligible original epoch, at 0.25-second offsets. Each extra target must retain original-label purity and shares its class's original weight mass. Inner validation and outer test remain on the unchanged one-second grid. Additional views are correlated observations, not new independent bouts or animals.")
+    if config.get("label_pooling") == "locomotion":
+        limitations.append("Running and Trotting are mapped to Fast locomotion only after original seven-class target eligibility is established. This is a six-class task, with the same eligible test centers. Compare against baseline predictions mapped into the same six labels; a higher six-class Macro F1 alone does not show a better classifier.")
     if importance_rows:
-        limitations.append("Importance permutes sensor families jointly across held-out feature rows. Correlated inputs and out-of-distribution combinations limit interpretation. Raw signed recall changes are retained; plotted shares clip negatives to zero and are undefined if no positive total. These are model reliance diagnostics, not causal contributions or independent uncertainty estimates.")
+        if config["importance"].get("detail") == "multiscale":
+            limitations.append("Signed permutation changes in Macro F1, class F1 and recall are retained. Sensor-family and context-scale groups are permuted jointly on every held-out row. Individual-feature diagnostics use a fixed uniform subsample when necessary, with observed class support and undefined metrics for absent classes. Correlated inputs, temporal dependence and out-of-distribution combinations limit interpretation; these are model reliance diagnostics, not causal contributions or independent uncertainty estimates. The legacy normalized sensor-family table is a separate positive-share display, not the signed importance result.")
+        else:
+            limitations.append("Importance permutes sensor families jointly across held-out feature rows. Correlated inputs and out-of-distribution combinations limit interpretation. Raw signed recall changes are retained; plotted shares clip negatives to zero and are undefined if no positive total. These are model reliance diagnostics, not causal contributions or independent uncertainty estimates.")
     _write_json(out / "pipeline_manifest.json", {"input_sha256": audit["file_info"]["sha256"],
         "split_manifest_sha256": _sha(out / "split_manifest.csv"), "config_sha256": _sha(out / "config.json"),
         "raw_row_ids": "zero-based CSV data-row positions, excluding header; never a predictor",

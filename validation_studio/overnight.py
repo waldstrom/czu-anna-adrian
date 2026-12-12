@@ -72,7 +72,7 @@ def fixed_config(profile=None, *, threads=None):
     if profile and profile.get("recognized"):
         suggested = profile.get("config") or profile.get("suggested_config") or {}
         for key in ("columns", "animal_id_policy", "expected_animals", "sampling_hz", "timestamp_format",
-                    "timestamp_policy", "input_stage", "metadata"):
+                    "timestamp_policy", "unlabelled_policy", "input_stage", "metadata"):
             if key in suggested:
                 config[key] = deepcopy(suggested[key])
     config["other_policy"] = "exclude"

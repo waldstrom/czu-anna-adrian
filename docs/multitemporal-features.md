@@ -6,8 +6,11 @@ sensor context. It retains the seven behavior classes and the paper's classifier
 The complete candidate vector has **104 columns: the existing 49 local features
 and 55 additional context features**. This is a fixed exploratory test motivated
 by the already examined validation reports. It is not an independently
-preregistered confirmation, and no improvement has yet been measured for this
-feature vector on the study data.
+preregistered confirmation. The subsequently supplied context report shows
+accuracy 0.741239 and Macro F1 0.630756 on the earlier study input; its comparison
+with the earlier baseline is descriptive. See
+[the latest diagnosis and fixed next tests](context-next-tests.md) for the
+recorded class-specific results and the revised continuous-input experiment.
 
 The [104-row feature dictionary](multitemporal-feature-definitions.csv) is
 generated from the implemented feature specification. Each completed analysis

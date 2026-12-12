@@ -49,6 +49,25 @@
           <div id="temporal-outputs" class="temporal-outputs"></div>
           <p class="small muted">Exploratory comparison with fixed settings. Both results are kept; the original revision remains unchanged. Centered context is intended for offline analysis.</p>
         </section>
+        <section id="revision-lab-panel" class="revision-lab-panel" aria-labelledby="lab-title">
+          <div class="card-top"><span class="eyebrow">Next experiments</span><span id="lab-status" class="pill neutral">7 fixed tests</span></div>
+          <h3 id="lab-title">Make use of the full recording</h3>
+          <p>Test richer movement features, rare-behavior training and a separate Running + Trotting class. Keep XGBoost and 1-second predictions.</p>
+          <div id="lab-source" class="lab-source"><strong>Checking the revised data…</strong><span>The TXT recordings and their explanation workbook are imported together.</span></div>
+          <div id="lab-error" class="error lab-error" role="alert" hidden></div>
+          <button id="lab-start" class="button primary" data-action="lab-start" disabled>Checking the next tests…</button>
+          <p id="lab-help" class="small muted">One fixed sequence. The tests wait for the current worker to finish.</p>
+          <div id="lab-progress-region" class="lab-progress" aria-live="polite" hidden>
+            <div class="progress-caption"><strong id="lab-progress-title"></strong><span id="lab-progress-count"></span></div>
+            <progress id="lab-progress" max="1" value="0" aria-label="Next experiment progress"></progress>
+            <p id="lab-progress-message"></p><p id="lab-elapsed" class="small muted"></p>
+          </div>
+          <div class="lab-actions"><button id="lab-pause" class="button secondary small-button" data-action="lab-pause" hidden>Pause after this fold</button><button id="lab-resume" class="button secondary small-button" data-action="lab-resume" hidden>Resume next tests</button><button id="lab-cancel" class="button text-button small-button" data-action="lab-cancel" hidden>Stop next tests</button></div>
+          <details class="lab-design"><summary>Seven tests, in this order <span id="lab-stage-count"></span></summary><ol id="lab-stages" class="lab-stage-list"></ol><p class="small muted">Every comparison holds out the same animals. The pooled test is compared in the same six-class label space. All results are retained.</p><p class="small muted">24 tuning trials per outer fold in every test; 12-hour session with a pause before the next fold. A running fold may finish later. Resume keeps saved folds.</p><p class="small muted">An outer fold tests one unseen animal. Inner folds tune settings using only the other animals.</p></details>
+          <div id="lab-outputs" class="lab-outputs"></div>
+          <div class="lab-data-actions"><button id="lab-upload" class="button text-button small-button" data-action="lab-upload">Use revised TXT files + workbook, or ZIP</button></div>
+          <p class="small muted">OTHER / 0 supplies sensor context only. Supervised targets remain labelled behaviors. Importance and paper figures are saved with each completed test.</p>
+        </section>
       </section>
       <div class="evidence-column">
         <section class="card queue-panel" aria-labelledby="queue-title"><div class="card-top"><span class="eyebrow">Priority order</span><span id="queue-count" class="pill neutral">Fixed revision plan</span></div><h2 id="queue-title">The biggest reviewer wins first</h2><p class="section-intro">The original feature family and a 1-second output epoch anchor the comparison. Lower-priority checks never determine which primary result is reported.</p><ol id="stages" class="stage-list"><li class="loading">Loading the fixed analysis plan…</li></ol><div id="plan-warning" class="plan-warning" hidden></div></section>
@@ -60,6 +79,7 @@
     <footer><span id="version">Deer Validation Studio · local workspace</span><a href="/diagnostics" target="_blank" rel="noopener">Startup diagnostics ↗</a></footer>
   </main>
   <input id="dataset-file" type="file" accept=".csv,.zip,text/csv,application/zip" hidden>
+  <input id="revision-files" type="file" accept=".txt,.xlsx,.zip,text/plain,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
   <noscript><div class="noscript">Enable JavaScript to start or monitor the overnight workflow. Your existing analyses remain stored locally. <a href="/diagnostics">Open startup diagnostics</a>.</div></noscript>
 </body>
 </html>
