@@ -1,0 +1,51 @@
+grouping,method,row_group,column_group,mean_abs_r
+time,pooled,1 s,1 s,0.17408873426870733
+time,pooled,1 s,3 s,0.2062682474829931
+time,pooled,1 s,10 s,0.18455053537414978
+time,pooled,1 s,30 s,0.1704051212244897
+time,pooled,1 s,Contrasts,0.09354106204081644
+time,pooled,3 s,1 s,0.20626824748299308
+time,pooled,3 s,3 s,0.40710502761904743
+time,pooled,3 s,10 s,0.38341882977777775
+time,pooled,3 s,30 s,0.3169819822222224
+time,pooled,3 s,Contrasts,0.1649463453333334
+time,pooled,10 s,1 s,0.1845505353741499
+time,pooled,10 s,3 s,0.3834188297777782
+time,pooled,10 s,10 s,0.3894061409523809
+time,pooled,10 s,30 s,0.3656470146666664
+time,pooled,10 s,Contrasts,0.17206633733333335
+time,pooled,30 s,1 s,0.1704051212244898
+time,pooled,30 s,3 s,0.3169819822222223
+time,pooled,30 s,10 s,0.3656470146666666
+time,pooled,30 s,30 s,0.3729661723809526
+time,pooled,30 s,Contrasts,0.18264238200000008
+time,pooled,Contrasts,1 s,0.0935410620408163
+time,pooled,Contrasts,3 s,0.1649463453333333
+time,pooled,Contrasts,10 s,0.17206633733333337
+time,pooled,Contrasts,30 s,0.18264238200000005
+time,pooled,Contrasts,Contrasts,0.4519789533333335
+time,within_animal,1 s,1 s,0.14947936181972737
+time,within_animal,1 s,3 s,0.1810191537414967
+time,within_animal,1 s,10 s,0.1547395368707484
+time,within_animal,1 s,30 s,0.13386481428571423
+time,within_animal,1 s,Contrasts,0.08677789387755104
+time,within_animal,3 s,1 s,0.18101915374149688
+time,within_animal,3 s,3 s,0.3940526752380952
+time,within_animal,3 s,10 s,0.3660735902222224
+time,within_animal,3 s,30 s,0.29184748044444453
+time,within_animal,3 s,Contrasts,0.1611468353333333
+time,within_animal,10 s,1 s,0.15473953687074815
+time,within_animal,10 s,3 s,0.36607359022222224
+time,within_animal,10 s,10 s,0.37538086380952396
+time,within_animal,10 s,30 s,0.34484883511111114
+time,within_animal,10 s,Contrasts,0.16390684
+time,within_animal,30 s,1 s,0.13386481428571423
+time,within_animal,30 s,3 s,0.29184748044444436
+time,within_animal,30 s,10 s,0.3448488351111107
+time,within_animal,30 s,30 s,0.35553666380952403
+time,within_animal,30 s,Contrasts,0.17981716666666664
+time,within_animal,Contrasts,1 s,0.08677789387755099
+time,within_animal,Contrasts,3 s,0.16114683533333335
+time,within_animal,Contrasts,10 s,0.16390683999999994
+time,within_animal,Contrasts,30 s,0.17981716666666667
+time,within_animal,Contrasts,Contrasts,0.4571930533333334

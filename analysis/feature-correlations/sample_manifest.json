@@ -1,0 +1,92 @@
+{
+  "source_ref": "e50f7fb24717853120f2717c2a7efae3054a4e06",
+  "source": "revision-dataset TXT",
+  "design": "One deterministic contiguous 60,000-line block per animal, not proportional to recording length or randomized; original-axis measurements; actual fractional timestamps deliberately discarded to reproduce uniform-within-second clock; original row order; gaps/backwards seconds/invalid rows split runs; 19-second run-edge exclusion; no behavior-class filtering or imputation. Independent numerical reproduction of context_v1 formulas, not the Python validation pipeline. Pairwise complete Pearson; within-animal pooled pairwise covariance. Lower triangles in original feature order (row-major, diagonal included).",
+  "total": 40300,
+  "blocks": [
+    {
+      "file": "032_DT1",
+      "animal": "032_DT1",
+      "valid": 60000,
+      "bad": 0,
+      "runs": 1,
+      "windows": 6058,
+      "first": "28/02/2019 15:23:20.200",
+      "start_line": 15001,
+      "end_line": 75000,
+      "last_timestamp": "28/02/2019 17:04:55.600"
+    },
+    {
+      "file": "168_DT2",
+      "animal": "168_DT2",
+      "valid": 60000,
+      "bad": 0,
+      "runs": 1,
+      "windows": 5707,
+      "first": "13/08/2024 22:21:43.100",
+      "start_line": 120001,
+      "end_line": 180000,
+      "last_timestamp": "13/08/2024 23:57:27.000"
+    },
+    {
+      "file": "172_DT3",
+      "animal": "172_DT3",
+      "valid": 60000,
+      "bad": 0,
+      "runs": 1,
+      "windows": 5707,
+      "first": "13/08/2024 22:17:16.600",
+      "start_line": 17001,
+      "end_line": 77000,
+      "last_timestamp": "13/08/2024 23:53:00.500"
+    },
+    {
+      "file": "182_DT4",
+      "animal": "182_DT4",
+      "valid": 60000,
+      "bad": 0,
+      "runs": 1,
+      "windows": 5707,
+      "first": "13/08/2024 23:00:59.100",
+      "start_line": 130001,
+      "end_line": 190000,
+      "last_timestamp": "14/08/2024 00:36:43.300"
+    },
+    {
+      "file": "168_DT5_3",
+      "animal": "168_DT5",
+      "valid": 60000,
+      "bad": 0,
+      "runs": 1,
+      "windows": 5707,
+      "first": "17/08/2024 15:25:57.636",
+      "start_line": 170001,
+      "end_line": 230000,
+      "last_timestamp": "17/08/2024 17:01:41.909"
+    },
+    {
+      "file": "172_DT6_2",
+      "animal": "172_DT6",
+      "valid": 60000,
+      "bad": 0,
+      "runs": 1,
+      "windows": 5707,
+      "first": "17/08/2024 16:40:01.636",
+      "start_line": 95001,
+      "end_line": 155000,
+      "last_timestamp": "17/08/2024 18:15:45.600"
+    },
+    {
+      "file": "182_DT7_2",
+      "animal": "182_DT7",
+      "valid": 60000,
+      "bad": 0,
+      "runs": 1,
+      "windows": 5707,
+      "first": "17/08/2024 16:34:51.545",
+      "start_line": 90001,
+      "end_line": 150000,
+      "last_timestamp": "17/08/2024 18:10:35.500"
+    }
+  ]
+}
