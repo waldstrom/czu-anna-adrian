@@ -31,7 +31,7 @@ from .author_metadata import parse_metadata, template
 from .runtime import digest, now, read_json, write_json, visible_artifact
 
 ACTIVE = {"queued", "running", "cancelling", "pausing"}
-PERSISTENT_KINDS = {"overnight", "multitemporal", "revision_lab"}
+PERSISTENT_KINDS = {"overnight", "multitemporal", "revision_lab", "workbench"}
 MAX_UPLOAD = 512 * 1024 * 1024
 
 
@@ -90,7 +90,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     static = Path(__file__).parent / "static"
     required_assets = ("index.html", "startup.js", "app.js", "styles.css",
-                       "overnight.html", "overnight.js", "overnight.css")
+                       "overnight.html", "overnight.js", "overnight.css", "workbench.js", "workbench.css")
     missing = [name for name in required_assets if not (static / name).is_file()]
     if missing:
         raise RuntimeError("The Validation Studio checkout is incomplete. Missing interface files: "
@@ -339,7 +339,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             if review_path.exists():
                 for body in re.findall(r"<script(?:\s[^>]*)?>([\s\S]*?)</script>", review_path.read_text(encoding="utf-8")):
                     script_policy += " 'sha256-" + base64.b64encode(hashlib.sha256(body.encode()).digest()).decode() + "'"
-        response.headers["Content-Security-Policy"] = f"default-src 'self'; script-src {script_policy}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        frame_policy = "'self'" if re.fullmatch(r"/api/runs/[0-9a-f]{32}/view/.+\.html", request.url.path) else "'none'"
+        response.headers["Content-Security-Policy"] = f"default-src 'self'; script-src {script_policy}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors {frame_policy}"
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -500,6 +501,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         try:
             with run_lock(directory):
                 request = read_json(directory / "request.json", {})
+                workflow = request.get("workflow", "revision_lab")
+                if workflow == "workbench":
+                    from .workbench import build_plan, initialize_run
                 state = read_json(directory / "status.json", {})
                 state.update(status="running", updated_at=now(), error=None)
                 write_json(directory / "status.json", state)
@@ -518,25 +522,30 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
                 source = request["source"]
                 selected = read_json(entity(datasets, request["dataset_id"]) / "dataset.json", {}) if request.get("dataset_id") else None
-                if selected:
-                    source = selected.get("revision_source") or {}
-                signature = source_signature(source, progress)
-                if selected and signature != selected.get("revision_source_signature"):
-                    raise ValueError("The revised raw source or importer changed after this dataset was registered. Import the current source again; the earlier dataset and runs remain preserved.")
-                if selected is None:
-                    selected = next((value for value in revision_datasets() if value.get("revision_source_signature") == signature
-                                     and (datasets / value["id"] / "input.csv").is_file()
-                                     and digest(datasets / value["id"] / "input.csv") == value.get("sha256")), None)
-                if selected is None:
-                    created_dataset = datasets / uuid.uuid4().hex
-                    created_dataset.mkdir()
-                    imported = import_revision_dataset(source["paths"], created_dataset / "input.csv",
-                        source.get("workbook_path"), progress=progress)
-                    if source_signature(source, progress) != signature:
-                        raise ValueError("The revised raw source changed during preparation. Its partial import was discarded; start again after the source files finish updating.")
-                    selected = register_revision(created_dataset, imported, source, signature)
-                elif digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
-                    raise ValueError("The registered revised CSV changed. Its preserved source must be imported again.")
+                generic_registered = workflow == "workbench" and selected and not selected.get("revision_source")
+                if generic_registered:
+                    if digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
+                        raise ValueError("The registered source CSV changed. Upload it again before preparing new experiments.")
+                else:
+                    if selected:
+                        source = selected.get("revision_source") or {}
+                    signature = source_signature(source, progress)
+                    if selected and signature != selected.get("revision_source_signature"):
+                        raise ValueError("The revised raw source or importer changed after this dataset was registered. Import the current source again; the earlier dataset and runs remain preserved.")
+                    if selected is None:
+                        selected = next((value for value in revision_datasets() if value.get("revision_source_signature") == signature
+                                         and (datasets / value["id"] / "input.csv").is_file()
+                                         and digest(datasets / value["id"] / "input.csv") == value.get("sha256")), None)
+                    if selected is None:
+                        created_dataset = datasets / uuid.uuid4().hex
+                        created_dataset.mkdir()
+                        imported = import_revision_dataset(source["paths"], created_dataset / "input.csv",
+                            source.get("workbook_path"), progress=progress)
+                        if source_signature(source, progress) != signature:
+                            raise ValueError("The revised raw source changed during preparation. Its partial import was discarded; start again after the source files finish updating.")
+                        selected = register_revision(created_dataset, imported, source, signature)
+                    elif digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
+                        raise ValueError("The registered revised CSV changed. Its preserved source must be imported again.")
                 state["dataset_id"] = selected["id"]
                 progress({"stage": "preflight", "message": "Revised source is registered. Checking the seven-animal validation design.", "completed": 0, "total": 1})
                 # Resolve an import-only upload versus a concurrent Start click
@@ -552,17 +561,29 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                         write_json(directory / "status.json", state)
                         return
                 if request.get("auto_start"):
-                    plan = build_plan(datasets / selected["id"] / "input.csv", selected,
-                                      parent_run_id=request.get("parent_run_id"))
+                    workflow = request.get("workflow", "revision_lab")
+                    state["workflow"] = workflow
+                    if workflow == "workbench":
+                        from .workbench import build_plan, initialize_run
+                    arguments = {"parent_run_id": request.get("parent_run_id")}
+                    if workflow == "workbench":
+                        arguments["options"] = request.get("options", {})
+                    plan = build_plan(datasets / selected["id"] / "input.csv", selected, **arguments)
                     if service_stopping.is_set():
                         raise RuntimeError("The service stopped after source preparation. Start the next tests again; the imported dataset is saved.")
                     with job_lock:
-                        prior = next((read_json(path, {}) for path in runs.glob("*/status.json")
-                                      if read_json(path, {}).get("kind") == "revision_lab"
-                                      and read_json(path, {}).get("plan_id") == plan["plan_id"]), None)
+                        candidates = [read_json(path, {}) for path in runs.glob("*/status.json")
+                                      if read_json(path, {}).get("kind") == workflow]
+                        options = request.get("options", {})
+                        request_id = options.get("request_id")
+                        prior = next((value for value in candidates if request_id and
+                                      read_json(runs / value["id"] / "request.json", {}).get("request_id") == request_id), None)
+                        if prior is None and not options.get("fresh_run"):
+                            prior = next((value for value in candidates if value.get("plan_id") == plan["plan_id"]), None)
                         if prior is None:
                             run_directory = runs / uuid.uuid4().hex
-                            prior = initialize_run(run_directory, datasets / selected["id"] / "input.csv", selected, plan)
+                            arguments = {"request_id": request_id} if workflow == "workbench" else {}
+                            prior = initialize_run(run_directory, datasets / selected["id"] / "input.csv", selected, plan, **arguments)
                         state["run_id"] = prior["id"]
                         if prior.get("status") == "queued" and not worker_busy():
                             launch_worker(runs / prior["id"])
@@ -577,7 +598,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             state.update(status="interrupted" if service_stopping.is_set() else "failed", error=str(exc), updated_at=now(), finished_at=now())
             write_json(directory / "status.json", state)
 
-    def begin_preparation(source, *, dataset_id=None, parent_run_id=None, auto_start=False, directory=None):
+    def begin_preparation(source, *, dataset_id=None, parent_run_id=None, auto_start=False, directory=None, workflow="revision_lab", options=None):
         # Called under job_lock: duplicate clicks cannot start duplicate import
         # threads. The long read/hash/preflight happens outside the HTTP request.
         active_preparation = latest_preparation()
@@ -587,19 +608,23 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             if dataset_id and dataset_id not in {prior.get("dataset_id"), active_preparation.get("dataset_id")}:
                 raise HTTPException(409, "Another revised dataset is being prepared. Wait for that import before selecting a different dataset.")
             if auto_start:
+                if prior.get("auto_start") and (prior.get("workflow", "revision_lab") != workflow or prior.get("options", {}) != (options or {})):
+                    raise HTTPException(409, "Another experiment plan is being prepared. Wait for it to finish before starting different settings.")
                 prior["auto_start"] = True
                 prior["parent_run_id"] = parent_run_id
+                prior["workflow"] = workflow
+                prior["options"] = options or {}
                 write_json(request_path, prior)
             return {"preparation": {**active_preparation, "auto_start": bool(prior.get("auto_start"))}}
         directory = directory or preparations / uuid.uuid4().hex
         directory.mkdir(parents=True, exist_ok=True)
         state = {"id": directory.name, "status": "queued", "created_at": now(), "updated_at": now(),
                  "dataset_id": dataset_id, "run_id": None, "error": None,
-                 "source_kind": "uploaded_revision" if source.get("kind") == "uploaded" else "repository_revision",
-                 "auto_start": bool(auto_start),
+                 "source_kind": "registered" if source.get("kind") == "registered" else "uploaded_revision" if source.get("kind") == "uploaded" else "repository_revision",
+                 "auto_start": bool(auto_start), "workflow": workflow,
                  "progress": {"stage": "queued", "message": "Preparing the revised source in the background.", "completed": 0, "total": 1}}
         write_json(directory / "request.json", {"source": source, "dataset_id": dataset_id,
-            "parent_run_id": parent_run_id, "auto_start": auto_start})
+            "parent_run_id": parent_run_id, "auto_start": auto_start, "workflow": workflow, "options": options or {}})
         write_json(directory / "status.json", state)
         thread = threading.Thread(target=run_preparation, args=(directory,), name="revision-source-" + directory.name[:8], daemon=True)
         preparation_threads[directory.name] = thread
@@ -646,6 +671,82 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                         raise HTTPException(404, "The revised TXT dataset is absent. Upload its TXT files and explanation workbook, or a ZIP containing both.")
                     dataset_id, source = uploaded[0]["id"], uploaded[0].get("revision_source", {})
             return begin_preparation(source, dataset_id=dataset_id, parent_run_id=parent_run_id, auto_start=True)
+
+    @app.get("/api/workbench")
+    def workbench_home():
+        from .workbench import catalog, defaults
+        # A completed preparation promises its run already exists. Read that
+        # state before the run inventory so a poll cannot pair a newly completed
+        # import with the preceding run's page.
+        preparation = latest_preparation()
+        values = sorted([run_state(path.parent.name, False) for path in runs.glob("*/status.json")],
+                        key=lambda value: value.get("created_at", ""), reverse=True)
+        current = [value for value in values if value.get("kind") == "workbench"]
+        registered = sorted([read_json(path, {}) for path in datasets.glob("*/dataset.json")],
+                            key=lambda value: value.get("created_at", ""), reverse=True)
+        summaries = [{**{key: value.get(key) for key in ("id", "filename", "demo", "created_at", "bytes", "sha256")},
+            "profile": {key: value.get("profile", {}).get(key) for key in ("profile_id", "recognized", "readiness")}}
+            for value in registered]
+        return {"catalog": catalog(), "defaults": defaults(), "datasets": summaries,
+            "run": run_state(current[0]["id"]) if current else None, "runs": current,
+            "legacy_runs": [value for value in values if value.get("kind") != "workbench"],
+            "source": revision_source(), "preparation": preparation}
+
+    @app.post("/api/workbench/start")
+    def start_workbench(payload: dict = Body(default=None)):
+        from .workbench import checked_options
+        from .revision_data import discover_revision_inputs
+        payload = payload or {}
+        try:
+            options = checked_options({key: value for key, value in payload.items() if key not in {"dataset_id", "parent_run_id"}})
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        parent_run_id, dataset_id = payload.get("parent_run_id"), payload.get("dataset_id")
+        if parent_run_id:
+            entity(runs, parent_run_id)
+        with job_lock:
+            if dataset_id:
+                selected = read_json(entity(datasets, dataset_id) / "dataset.json", {})
+                source = selected.get("revision_source") or {"kind": "registered"}
+            else:
+                found = discover_revision_inputs()
+                if found["available"]:
+                    source = {"kind": "repository", "paths": found["paths"], "workbook_path": found["workbook_path"]}
+                else:
+                    uploaded = revision_datasets()
+                    if not uploaded:
+                        raise HTTPException(404, "Upload revised TXT files and their workbook, or choose an existing dataset for the reviewer tests.")
+                    dataset_id, source = uploaded[0]["id"], uploaded[0].get("revision_source", {})
+            return begin_preparation(source, dataset_id=dataset_id, parent_run_id=parent_run_id,
+                auto_start=True, workflow="workbench", options=options)
+
+    @app.post("/api/runs/{identifier}/workbench-control")
+    def workbench_control(identifier: str, payload: dict = Body(...)):
+        from .workbench import apply_control, verify_request as verify_workbench
+        from .overnight import run_lock
+        with job_lock:
+            directory = entity(runs, identifier)
+            try:
+                controls = apply_control(directory, payload)
+            except (ValueError, OSError) as exc:
+                raise HTTPException(422, str(exc)) from exc
+            value = run_state(identifier, False)
+            should_start = payload.get("action") in {"resume", "queue_cv"} or payload.get("action") == "set_auto_cv" and controls["auto_cv"]
+            if should_start and value.get("status") not in ACTIVE:
+                try:
+                    verify_workbench(directory)
+                    with run_lock(directory):
+                        pass
+                except (ValueError, OSError) as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                (directory / "pause.requested").unlink(missing_ok=True)
+                (directory / "cancel.requested").unlink(missing_ok=True)
+                value.update(status="queued", error=None, finished_at=None, updated_at=now())
+                value["progress"] = {**value.get("progress", {}), "stage": "queued", "message": "Selected experiment phases will resume after the current worker."}
+                write_json(directory / "status.json", value)
+                if not worker_busy():
+                    launch_worker(directory)
+            return run_state(identifier)
 
     @app.post("/api/revision-data/upload")
     async def upload_revision_data(files: list[UploadFile] = File(...)):
@@ -869,6 +970,17 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             value["campaign"] = request.get("campaign")
             if request.get("kind") in PERSISTENT_KINDS:
                 value["plan"] = request.get("plan")
+            if request.get("kind") == "workbench":
+                from .workbench import analysis_identity as workbench_identity, initial_controls, refresh_idle_overview
+                value["controls"] = read_json(directory / "controls.json", initial_controls(request["plan"]))
+                compatible = request["plan"].get("analysis_identity") == workbench_identity()
+                value["compatibility"] = {"compatible": compatible,
+                    "reason": None if compatible else "This run uses earlier numerical code. Start a fresh workbench run; previous reports are preserved."}
+                if value.get("status") not in ACTIVE:
+                    try:
+                        refresh_idle_overview(directory)
+                    except (ValueError, OSError, KeyError) as exc:
+                        value["report_refresh_error"] = str(exc)
             if request.get("kind") == "overnight":
                 from .overnight import ten_hz_retirement_info
                 value["ten_hz_retirement"] = ten_hz_retirement_info(directory)
@@ -1020,6 +1132,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 if request.get("kind") == "multitemporal":
                     from .multitemporal import verify_request as verify_child
                     verify_child(directory, request)
+                elif request.get("kind") == "workbench":
+                    from .workbench import verify_request as verify_workbench
+                    verify_workbench(directory, request)
                 elif request.get("kind") == "revision_lab":
                     from .revision_lab import verify_request as verify_revision
                     verify_revision(directory, request)
@@ -1027,7 +1142,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     verify_request(request)
                 with run_lock(directory):
                     pass
-                request["hours"] = (DEFAULT_HOURS if request.get("kind") in {"multitemporal", "revision_lab"} else
+                request["hours"] = (DEFAULT_HOURS if request.get("kind") in {"multitemporal", "revision_lab", "workbench"} else
                                     checked_hours((payload or {}).get("hours", DEFAULT_HOURS)))
             except (ValueError, OSError) as exc:
                 raise HTTPException(409, str(exc)) from exc
@@ -1259,6 +1374,12 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         if value["status"] in ACTIVE or value.get("kind") in PERSISTENT_KINDS and external_overnight_alive(entity(runs, identifier)):
             raise HTTPException(409, "Wait for the run to finish or cancel it before exporting.")
         directory = entity(runs, identifier)
+        if value.get("kind") == "workbench":
+            from .workbench import refresh_idle_overview
+            try:
+                refresh_idle_overview(directory)
+            except (ValueError, OSError, KeyError) as exc:
+                raise HTTPException(409, "The latest discussion overview could not be exported: " + str(exc)) from exc
         target = directory / ("validation-with-data.zip" if include_data else "validation-report.zip")
         temporary = directory / (".export-" + uuid.uuid4().hex + ".zip")
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:

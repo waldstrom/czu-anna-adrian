@@ -167,6 +167,11 @@ def publish_campaign(result, out, request, metadata, progress, cancelled):
 
 def execute(run_dir: Path, *, report_only=False) -> int:
     request_kind = read_json(run_dir / "request.json", {}).get("kind")
+    if request_kind == "workbench":
+        if report_only:
+            raise ValueError("Resume the workbench phase to retry reports from verified saved fits.")
+        from .workbench import execute as execute_workbench
+        return execute_workbench(run_dir)
     if request_kind == "revision_lab":
         if report_only:
             raise ValueError("Resume the next-test queue to finish reports from its verified saved analyses.")

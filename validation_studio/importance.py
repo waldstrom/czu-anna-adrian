@@ -51,8 +51,9 @@ def heldout_multiscale_importance(bundle, batch, classes, config, fold, model_na
     output = []
     tasks = [(scope, family, names, all_x, all_y, whole_baseline, "all held-out observations")
              for (scope, family),names in groups.items()]
-    tasks += [("feature", column, [column], sub_x, sub_y, sub_baseline, "fixed uniform held-out subsample; class support explicitly reported")
-              for column in bundle["feature_names"]]
+    if config["importance"].get("individual_features", True):
+        tasks += [("feature", column, [column], sub_x, sub_y, sub_baseline, "fixed uniform held-out subsample; class support explicitly reported")
+                  for column in bundle["feature_names"]]
     for task_number, (scope, family, columns, X, y, baseline, sampling) in enumerate(tasks, 1):
         if progress:
             progress(task_number-1, len(tasks), scope+": "+family)

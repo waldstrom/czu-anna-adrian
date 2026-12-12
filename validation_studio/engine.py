@@ -387,7 +387,15 @@ def _config_errors(config):
         check(config.get("label_pooling", "off") in {"off", "locomotion"}, "Unknown label_pooling.")
         check(config["training"].get("class_weight", "off") in {"off", "mild"}, "Unknown training.class_weight.")
         check(isinstance(config["training"].get("rare_phase_augmentation"), bool), "training.rare_phase_augmentation must be boolean.")
-        if config.get("unlabelled_policy") == "context_only" or config["training"].get("rare_phase_augmentation") or config.get("label_pooling") == "locomotion":
+        if config.get("unlabelled_policy") == "context_only":
+            check(config.get("timestamp_policy") == "exact_elapsed",
+                  "Unlabelled sensor context requires recorded exact_elapsed timestamps.")
+        # Original local-feature sensitivities can use the revised continuous
+        # source at 2/3-second output or with raw blocked-time partitions. Target
+        # eligibility still excludes every OTHER/0 centre, and feature/filter
+        # support must remain wholly inside the assigned raw partition.
+        # The richer branches retain their stricter one-second animal design.
+        if config["training"].get("rare_phase_augmentation") or config.get("label_pooling") == "locomotion":
             check(config.get("timestamp_policy") == "exact_elapsed" and v["strategy"] == "leave_one_animal_out",
                   "Continuous unlabelled context, rare phase augmentation and pooling require exact_elapsed animal holdouts.")
             check(float(f["window_seconds"]) == 1 and float(f["stride_seconds"]) == 1,
@@ -784,7 +792,7 @@ def _minimum_partition_separation(train, test):
     return None if minimum_ns is None else minimum_ns / 1e9
 
 
-def _split_isolation(item, config, inner=False):
+def _split_isolation(item, config, inner=False, *, screening=False):
     """Fail closed if an actual raw-row fold violates its declared grouping."""
     fold, train, test, gap = item
     partitions = {"train": train["_row_id"].to_numpy(), "test": test["_row_id"].to_numpy(),
@@ -803,13 +811,13 @@ def _split_isolation(item, config, inner=False):
         for a, b in [("train", "test"), ("train", "embargo"), ("test", "embargo")]:
             if buckets[a] & buckets[b]:
                 raise DatasetValidationError(f"Fold {fold} splits a repeated source-second bucket across {a}/{b}; validation stopped.")
-    if strategy == "leave_one_animal_out" and not inner and len(test_groups) != 1:
+    if strategy == "leave_one_animal_out" and not inner and not screening and len(test_groups) != 1:
         raise DatasetValidationError("Leave-one-animal-out must hold out exactly one complete animal in every outer fold.")
     distance = _minimum_partition_separation(train, test) if strategy == "blocked_time" else None
     requested_gap = float(config["validation"]["gap_seconds"])
     if distance is not None and distance + 1e-9 < requested_gap:
         raise DatasetValidationError(f"Fold {fold} violates the requested temporal embargo.")
-    return {"passed": True, "level": "inner" if inner else "outer", "group_unit": "fixed time interval" if strategy == "blocked_time" else "whole animal",
+    return {"passed": True, "level": "screening" if screening else "inner" if inner else "outer", "group_unit": "fixed time interval" if strategy == "blocked_time" else "whole animal",
         "row_partitions_disjoint": True, "validation_groups_disjoint": True,
         "source_seconds_atomic": source_seconds_atomic,
         "training_group_count": len(train_groups), "heldout_group_count": len(test_groups),
@@ -903,7 +911,7 @@ def _folds(frame, config, inner=False):
     return folds
 
 
-def _fold_summary(item, config=None, inner=False):
+def _fold_summary(item, config=None, inner=False, *, screening=False):
     fold, train, test, gap = item
     raw_train_classes, raw_test_classes = set(train["_label"]), set(test["_label"])
     train_classes, test_classes = raw_train_classes, raw_test_classes
@@ -920,7 +928,7 @@ def _fold_summary(item, config=None, inner=False):
     if raw_train_classes != train_classes or raw_test_classes != test_classes:
         result.update(raw_annotation_train_classes=sorted(raw_train_classes), raw_annotation_test_classes=sorted(raw_test_classes))
     if config is not None:
-        result["isolation"] = _split_isolation(item, config, inner=inner)
+        result["isolation"] = _split_isolation(item, config, inner=inner, screening=screening)
     return result
 
 

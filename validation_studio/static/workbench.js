@@ -1,0 +1,216 @@
+/* Progressive scientific experiments. Scheduling controls never alter frozen fits. */
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  if (!$('workbench')) return;
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const arr = value => Array.isArray(value) ? value : [];
+  const ident = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+  const active = value => ['running','queued','starting','pausing','cancelling','waiting'].includes(value?.status);
+  const resumable = value => ['overnight','revision_lab','multitemporal','workbench'].includes(value?.kind);
+  const busyPreparation = value => ['running','queued'].includes(value?.status);
+  const labels = {pending:'Pending',not_requested:'Not queued',queued:'Queued',waiting:'Waiting',running:'Running',completed:'Complete',partial:'Partial CV',paused:'Paused',pausing:'Pausing',skipped:'Skipped',failed:'Needs attention',needs_attention:'Needs attention',cancelled:'Stopped',interrupted:'Interrupted',blocked:'Blocked',ready:'Ready',deferred:'Deferred'};
+  const decisionLabels = {undecided:'Not reviewed',promising:'Promising direction',not_supported:'No benefit observed',inconclusive:'Inconclusive / discuss with Anna'};
+  const pill = status => `<span class="pill ${esc(status || 'neutral')}">${esc(labels[status] || status || 'Ready')}</span>`;
+  const date = value => {const d=new Date(value);return value && Number.isFinite(d.getTime()) ? d.toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';};
+  const count = value => Number.isFinite(Number(value)) ? Number(value).toLocaleString() : '—';
+  const percent = value => value != null && Number.isFinite(Number(value)) ? `${(100*Number(value)).toFixed(1)}%` : 'n/a';
+  const score = value => value != null && Number.isFinite(Number(value)) ? Number(value).toFixed(3) : 'n/a';
+  const state = {token:'',ready:false,overview:null,run:null,selectedRunId:null,followLatest:true,legacy:null,legacyInitialized:false,filter:'hypothesis',selected:new Set(),selectionInitialized:false,busy:'Connecting',error:'',notice:'',poll:null,refreshing:false,report:null,reportRevision:'',reportAuto:true,awaitPreparation:null,uploadPreparation:null,pendingDatasetId:null,instanceMismatch:false,drafts:new Map(),lastList:'',initializedSettings:false};
+
+  async function api(path,{method='GET',body,form=false}={}) {
+    const headers={};
+    if(method!=='GET')headers['x-studio-token']=state.token;
+    if(body!==undefined&&!form)headers['Content-Type']='application/json';
+    let response;
+    try {response=await fetch(path,{method,headers,cache:'no-store',body:body===undefined?undefined:form?body:JSON.stringify(body)});}
+    catch(_){throw Error('Studio is not reachable. Keep the launcher running and reconnect. Saved experiment results are retained.');}
+    let value;
+    try{value=await response.json();}catch(_){throw Error(`Studio returned an unreadable response (${response.status}). Open startup diagnostics to check the local service.`);}
+    if(!response.ok){const d=value.detail??value;throw Error(typeof d==='string'?d:d.message||JSON.stringify(d));}
+    return value;
+  }
+  function artifactUrl(path,runId=state.run?.id,view=true) {
+    if(!ident(runId)||typeof path!=='string')return '';
+    const clean=path.replace(/^artifacts\//,'');
+    if(!clean||clean.startsWith('/')||clean.includes('\\')||clean.split('/').some(p=>!p||p==='.'||p==='..'))return '';
+    return `/api/runs/${runId}/${view?'view':'files'}/${clean.split('/').map(encodeURIComponent).join('/')}`;
+  }
+  const catalog=()=>arr(state.overview?.catalog);
+  const workerBlocker=()=>arr(state.overview?.legacy_runs).find(r=>['running','starting','pausing','cancelling'].includes(r.status));
+  const stages=()=>arr(state.run?.result?.stages||state.run?.plan?.stages);
+  function stageById(id){return stages().find(s=>s.id===id);}
+  function temporalStage(stage){return stage?.config?.validation?.strategy==='blocked_time'||/^temporal-(15|60)s$/.test(stage?.id||'');}
+  function cvLabel(stage){return temporalStage(stage)?'within-animal time-block CV':'animal CV';}
+  function overviewRevision(){return JSON.stringify({stages:stages().map(s=>[s.id,...['screening','cv'].map(phase=>{const p=phaseOf(s,phase),r=phaseResult(p);return [p.status,p.completed_folds,p.folds_completed,p.finished_at,p.report_html,p.partial_report_html,r.summary?.elapsed_seconds,r.summary?.outer_folds];})]),controls:state.run?.controls});}
+  function controls(id){return state.run?.controls?.stages?.[id]||{};}
+  function phaseOf(stage,phase){return stage?.[phase]||{status:'pending'};}
+  function visibleStatus(stage,phase){const p=phaseOf(stage,phase),c=controls(stage?.id)[phase];if(p.status==='running'&&c==='pause')return 'pausing';if(p.status!=='completed'&&p.status!=='running'&&c==='skip')return 'skipped';if(p.status!=='completed'&&p.status!=='running'&&c==='pause')return 'paused';if(phase==='cv'&&p.status==='pending'&&state.run?.controls?.auto_cv===false&&!controls(stage?.id).cv_requested)return 'not_requested';return p.status||'pending';}
+  function phaseResult(p){return p?.result||p?.partial_result||p?.analysis||{};}
+  function phaseReport(stage,phase){const p=phaseOf(stage,phase);return p.report_html||p.partial_report_html||p.report?.report_html||p.publication?.report_html&&`${p.artifacts_path}/${p.publication.report_html}`||'';}
+  function overviewPath(){const r=state.run?.result||{};return r.workbench_packet?.report_html||r.workbench_report?.report_html||r.packet?.report_html||r.report_html||'';}
+  function selectedDataset(){return arr(state.overview?.datasets).find(d=>d.id===$('wb-dataset').value);}
+  function continuousSource(){const ds=selectedDataset();return !ds||ds.profile?.profile_id==='red-deer-continuous-revision-v1'||ds.profile?.config?.unlabelled_policy==='context_only';}
+  function eligible(item){return !item.requires_continuous||continuousSource();}
+  function orderedCatalog(){const order=arr(state.run?.controls?.order).length?state.run.controls.order:stages().map(s=>s.id);const byId=new Map(catalog().map(x=>[x.id,x]));return [...order.filter(id=>byId.has(id)).map(id=>byId.get(id)),...catalog().filter(x=>!order.includes(x.id))];}
+  function selectedIds(){return orderedCatalog().filter(x=>state.selected.has(x.id)&&eligible(x)).map(x=>x.id);}
+
+  function updateOptions(element,options,value){const markup=options.map(o=>`<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');if(element.innerHTML!==markup)element.innerHTML=markup;if(options.some(o=>o.value===value))element.value=value;}
+  function renderSource(){
+    const overview=state.overview,selected=state.pendingDatasetId||$('wb-dataset').value;
+    updateOptions($('wb-dataset'),[{value:'',label:'Latest revised continuous recordings'},...arr(overview?.datasets).map(d=>({value:d.id,label:`${d.demo?'DEMO · ':''}${d.filename} · ${date(d.created_at)}`}))],selected);
+    if(state.pendingDatasetId&&$('wb-dataset').value===state.pendingDatasetId)state.pendingDatasetId=null;
+    const ds=selectedDataset(),source=overview?.source||{},available=!!ds||!!source.available;
+    $('wb-source-status').textContent=ds?.demo?'Synthetic demonstration':available?'Source available':'Import study data';
+    $('wb-source-status').className=`pill ${ds?.demo?'paused':available?'completed':'neutral'}`;
+    const rows=ds?.profile?.row_count||ds?.inspection?.row_count;
+    $('wb-source-description').textContent=ds?`${ds.demo?'Synthetic data. ':''}${rows?count(rows)+' source rows. ':''}${continuousSource()?'Recorded fractional timestamps; Other / 0 supplies context only.':'Earlier source profile. Continuous-context hypotheses need the revised TXT recordings.'}`:source.available?`${source.file_count?count(source.file_count)+' source files. ':''}${source.total_bytes?(Number(source.total_bytes)/1024/1024).toFixed(0)+' MB. ':''}The importer retains source timing and provenance.`:source.message||'Import revised TXT recordings with their explanation workbook, or select registered study data.';
+    const preparing=busyPreparation(overview?.preparation),disabled=!state.ready||!!state.busy||preparing;
+    $('wb-start').disabled=disabled||!available||!continuousSource();
+    $('wb-start-selected').disabled=disabled||!available||!selectedIds().length;
+    $('wb-start').textContent=preparing?'Preparing the experiment sequence…':state.busy||'Run hypotheses: quick results → background CV';
+    $('wb-start-selected').textContent=`Run selected experiments${selectedIds().length?' ('+selectedIds().length+')':''}`;
+    $('wb-upload').disabled=!state.ready||!!state.busy||preparing;
+    $('wb-selection-count').textContent=`${selectedIds().length} selected for next run`;
+    if(!state.initializedSettings&&overview?.defaults){const d=overview.defaults;$('wb-trials').value=d.trials??24;$('wb-inner-splits').value=d.inner_splits??3;$('wb-threads').value=d.threads??2;$('wb-screening-count').value=d.screening_animal_count??2;state.initializedSettings=true;}
+  }
+  function renderRun(){
+    const run=state.run,preparation=state.overview?.preparation;
+    const runs=arr(state.overview?.runs).slice();if(run&&!runs.some(x=>x.id===run.id))runs.unshift(run);
+    updateOptions($('wb-run-select'),runs.length?runs.map(r=>({value:r.id,label:`${r.demo?'DEMO · ':''}${date(r.created_at)} · ${r.filename||'Study data'} · ${labels[r.status]||r.status}`})):[{value:'',label:'No workbench run yet'}],run?.id||'');
+    $('wb-preparation').hidden=!preparation||(!busyPreparation(preparation)&&!['failed','interrupted'].includes(preparation.status));
+    if(!$('wb-preparation').hidden)$('wb-preparation').textContent=`${labels[preparation.status]||preparation.status}: ${preparation.error||preparation.progress?.message||'Preparing the data and frozen analysis plan.'}`;
+    $('wb-current-title').textContent=run?`${run.demo?'Demo · ':''}${labels[run.status]||run.status} experiment sequence`:'The next comparison starts here';
+    $('wb-current-source').innerHTML=run?`<div class="wb-source-meta"><strong>${esc(run.filename||run.plan?.source?.filename||'Study data')}</strong><span>Started ${esc(date(run.started_at||run.created_at))}</span><span>Updated ${esc(date(run.updated_at))}</span>${run.demo?'<strong class="wb-missing">Synthetic demonstration, not study evidence</strong>':''}</div>`:'';
+    if(run){const ss=stages();const screenDone=ss.filter(s=>phaseOf(s,'screening').status==='completed').length;const cvDone=ss.filter(s=>phaseOf(s,'cv').status==='completed').length;const attempted=ss.filter(s=>['completed','failed','skipped'].includes(visibleStatus(s,'screening'))).length;let folds=0;for(const s of ss){const p=phaseOf(s,'cv'),r=phaseResult(p);folds+=Number(p.completed_folds??p.folds_completed??r.summary?.outer_folds??arr(r.folds).length)||0;}
+      $('wb-current-progress').innerHTML=`<div class="wb-progress-counts"><div><strong>${screenDone} / ${ss.length}</strong><span>Quick pages complete · ${attempted} attempted</span></div><div><strong>${cvDone} / ${ss.length}</strong><span>Full CV analyses complete</span></div><div><strong>${count(folds)}</strong><span>Saved CV folds</span></div></div><p class="wb-progress-message">${esc(run.progress?.message||run.error||'The sequence is saved. Use the experiment controls below.')}</p>${run.compatibility?.compatible===false?`<p class="wb-unavailable">${esc(run.compatibility.reason||'This run uses earlier numerical code. Its reports are preserved. Rerun these experiments to use the current implementation.')}</p>`:''}`;
+    }else $('wb-current-progress').innerHTML='<p class="small muted">The first pass fits each hypothesis once. Full CV starts after every quick screen has been attempted.</p>';
+    const blocker=workerBlocker();if(blocker)$('wb-current-progress').innerHTML+=`<div class="wb-worker-notice"><p><strong>Earlier analysis is still ${esc(labels[blocker.status]?.toLowerCase()||blocker.status)}.</strong> ${esc(blocker.filename||blocker.kind||'Earlier study data')} shares Studio’s worker. The new sequence waits for this work to release the worker.</p><div class="wb-inline-actions">${actionButton('legacy-open','Open earlier run controls',{extra:` data-run="${esc(blocker.id)}"`,className:'button text-button small-button'})}${resumable(blocker)?actionButton('legacy-blocker-pause','Pause earlier run after current work',{disabled:!!state.busy||blocker.status==='pausing',extra:` data-run="${esc(blocker.id)}"`,className:'button secondary small-button'}):'<a href="/index.html#runs" class="button text-button small-button">Open advanced run controls ↗</a>'}</div></div>`;
+    $('wb-pause').hidden=!run||!active(run);$('wb-pause').disabled=!!state.busy||run?.status==='pausing';
+    $('wb-resume').hidden=!run||!['paused','interrupted','failed','needs_attention','cancelled'].includes(run.status);$('wb-resume').disabled=!!state.busy||run?.compatibility?.compatible===false;
+    $('wb-auto-cv-live-label').hidden=!run;$('wb-auto-cv-live').checked=!!(run?.controls?.auto_cv??run?.plan?.options?.auto_cv??true);$('wb-auto-cv-live').disabled=!!state.busy;
+    $('wb-rerun-all').hidden=!run;$('wb-rerun-all').disabled=!!state.busy||busyPreparation(preparation);
+    $('wb-download').hidden=!run||active(run);if(run)$('wb-download').href=`/api/runs/${run.id}/download`;
+    $('wb-frozen-design').hidden=!run;
+    if(run){const plan=run.plan||{},opts=plan.options||{},cfg=plan.config||{},screen=plan.screening||{},temporal=stages().some(temporalStage),animals=stages().some(s=>!temporalStage(s)),cohort=plan.screening_animals||plan.screening_holdout?.animals||screen.animal_ids||screen.animals||screen.heldout_animals||[];
+      const values=[...(animals?[['Quick animal holdout',arr(cohort).join(', ')||'See phase reports for the frozen cohort']]:[]),...(temporal?[['Temporal screening','One fixed within-animal time-block fold; training and test may share animals']]:[]),['Quick model fitting','One fixed fit per model; no tuning'],['Full CV',`${animals?'Animal experiments: each animal held out in turn. ':''}${temporal?'Temporal checks: within-animal time-block CV with boundary exclusion.':''}`.trim()],['Trials / inner folds',`${opts.trials??cfg.tuning?.trials??plan.workload?.trials??'Recorded in plan'} / ${opts.inner_splits??cfg.validation?.inner_splits??plan.workload?.inner_folds??'Recorded in plan'}`],['Dataset SHA256',plan.source?.sha256||run.dataset?.sha256||'Recorded in source provenance'],['Interpretation','Exploratory comparison; original primary results retained']];
+      $('wb-design').innerHTML='<dl class="wb-design-grid">'+values.map(([a,b])=>`<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')+'</dl>';
+      $('wb-history').innerHTML=arr(run.controls?.history).length?'<h3>Recorded control changes</h3><ol class="wb-control-history">'+arr(run.controls.history).slice(-25).reverse().map(h=>`<li>${esc(date(h.at||h.timestamp||h.created_at))} · ${esc(h.stage_id||'Queue')} ${esc(h.phase||'')} · ${esc(h.action||h.decision||'Control updated')}${h.note?' · '+esc(h.note):''}</li>`).join('')+'</ol>':'<p class="small muted">Pause, skip, priority changes and review notes are recorded with this run.</p>';
+    }
+  }
+  function actionButton(action,title,{id='',phase='',disabled=false,extra='',className='button text-button'}={}){return `<button class="${className}" data-wb-action="${action}"${id?` data-stage="${esc(id)}"`:''}${phase?` data-phase="${phase}"`:''}${disabled?' disabled':''}${extra}>${esc(title)}</button>`;}
+  function renderPhase(item,stage,phase){
+    const temporal=temporalStage(stage||item);
+    if(!stage)return `<div class="wb-phase"><div class="wb-phase-head"><span class="wb-mobile-phase-label">${phase==='screening'?'Quick screen':'Full CV'}</span>${pill('not_requested')}</div><div class="wb-phase-body">${phase==='screening'?(temporal?'One fixed within-animal time-block fold.':'Fixed settings, shared animal holdout.'):(temporal?'Tuned within-animal time-block CV.':'Tuned animal holdouts, saved separately.')}</div></div>`;
+    const p=phaseOf(stage,phase),r=phaseResult(p),status=visibleStatus(stage,phase),model=r.metrics?.xgboost||r.metrics?.random_forest,pooled=model?.pooled,report=phaseReport(stage,phase),running=arr(pooled?.per_class).find(x=>x.label==='Running'),animals=arr(r.folds).flatMap(f=>arr(f.test_animals));
+    const foldCount=p.completed_folds??p.folds_completed??r.summary?.outer_folds??arr(r.folds).length;
+    let body=pooled?`<div class="wb-phase-score"><b>${score(pooled.macro_f1)}</b><span>Macro F1${item.classes===6||stage.classes===6?' · 6 classes':''}</span></div><div class="wb-phase-support">${count(pooled.n_windows)} evaluated windows${phase==='cv'?` · ${count(foldCount)} folds`:''}${running?`<br>Running: recall ${percent(running.recall)} · precision ${percent(running.precision)} · n=${count(running.support)}`:''}</div>`:phase==='cv'&&foldCount?`${count(foldCount)} completed folds saved.`:status==='running'?esc(p.progress?.message||'Computing this experiment…'):status==='not_requested'?'Start CV when you are ready.':status==='skipped'?'Skipped by a recorded control decision.':status==='paused'?'Saved work is retained. Resume when ready.':phase==='screening'?'One fit, fixed model parameters.':'Waiting until all quick screens are attempted.';
+    if(phase==='screening'&&animals.length)body+=`<div class="wb-phase-support">${temporal?'Evaluated animals (within-animal split)':'Held out'}: ${esc([...new Set(animals)].join(', '))}</div>`;
+    if(temporal)body+=`<div class="wb-phase-support">${phase==='screening'?'Fixed time-block screening':'Within-animal time-block CV'} · ${esc(stage.config?.validation?.block_seconds||(/15s$/.test(item.id)?15:60))}s blocks · ${esc(stage.config?.validation?.gap_seconds??3)}s gap</div>`;
+    const incompatible=state.run?.compatibility?.compatible===false;const buttons=[];if(report)buttons.push(actionButton('report',phase==='cv'&&p.status!=='completed'?'Open partial CV':'Open page',{id:item.id,phase,className:'button secondary'}));
+    if(status==='running'||status==='pending'||status==='queued'||status==='waiting')buttons.push(actionButton('stage-pause','Pause',{id:item.id,phase,disabled:!!state.busy}));
+    if(['paused','failed','interrupted','cancelled','skipped','needs_attention'].includes(status))buttons.push(actionButton('stage-resume',status==='failed'?'Retry':'Resume',{id:item.id,phase,disabled:!!state.busy||incompatible}));
+    if(phase==='cv'&&['pending','not_requested','skipped','paused'].includes(status))buttons.push(actionButton('queue-cv','Run CV',{id:item.id,phase,disabled:!!state.busy||incompatible}));
+    if(!['completed','skipped','pausing'].includes(status))buttons.push(actionButton('stage-skip','Skip',{id:item.id,phase,disabled:!!state.busy}));
+    return `<div class="wb-phase"><div class="wb-phase-head"><span class="wb-mobile-phase-label">${phase==='screening'?'Quick screen':'Full CV'}</span>${pill(status)}</div><div class="wb-phase-body">${body}</div>${p.error?`<p class="wb-stage-error">${esc(p.error)}</p>`:''}<div class="wb-phase-actions">${buttons.join('')}</div></div>`;
+  }
+  function renderExperiments(){
+    const items=orderedCatalog().filter(x=>state.filter==='all'||x.family===state.filter),order=arr(state.run?.controls?.order).length?state.run.controls.order:stages().map(s=>s.id);
+    const html=items.length?'<div class="wb-table-head"><span>Experiment</span><span>Quick screening</span><span>Full cross-validation</span><span>Order / rerun</span></div>'+items.map(item=>{
+      const stage=stageById(item.id),c=controls(item.id),draft=state.drafts.get(item.id)||{},can=eligible(item),index=order.indexOf(item.id),features=stage?.features??item.features,classes=stage?.classes??item.classes;
+      return `<article class="wb-experiment" data-experiment="${esc(item.id)}"><div class="wb-experiment-main"><div class="wb-experiment-title"><input type="checkbox" id="wb-choose-${esc(item.id)}" data-wb-select="${esc(item.id)}" ${state.selected.has(item.id)&&can?'checked':''} ${can?'':'disabled'} aria-label="Select ${esc(item.label)} for the next run"><div><h3><label for="wb-choose-${esc(item.id)}">${esc(item.label)}</label></h3><p class="wb-experiment-description">${esc(item.description||stage?.description||'')}</p><p class="wb-experiment-meta">${features?`${count(features)} features · `:''}${classes?`${count(classes)} classes · `:''}${item.family==='reviewer'?'Reviewer sensitivity':'Hypothesis experiment'}</p>${!can?'<p class="wb-unavailable">Requires the revised continuous TXT dataset.</p>':''}</div></div>${renderPhase(item,stage,'screening')}${renderPhase(item,stage,'cv')}<div class="wb-row-tools"><div class="wb-stage-order">${actionButton('move-up','↑',{id:item.id,disabled:!!state.busy||index<1,className:'wb-order-button',extra:` aria-label="Move ${esc(item.label)} earlier"`})}${actionButton('move-down','↓',{id:item.id,disabled:!!state.busy||index<0||index>=order.length-1,className:'wb-order-button',extra:` aria-label="Move ${esc(item.label)} later"`})}</div>${actionButton('rerun',stage?'Rerun':'Run test',{id:item.id,disabled:!!state.busy||!can||busyPreparation(state.overview?.preparation),className:'button secondary small-button'})}</div></div>${stage?`<details class="wb-decision" data-wb-editor="${esc(item.id)}"><summary>Review with Anna · <span class="wb-decision-label">${esc(decisionLabels[c.decision]||decisionLabels.undecided)}</span>${c.note?' · note saved':''}</summary><div class="wb-decision-editor"><label>Interpretation<select data-wb-decision="${esc(item.id)}">${Object.entries(decisionLabels).map(([v,l])=>`<option value="${v}" ${(draft.decision??c.decision??'undecided')===v?'selected':''}>${l}</option>`).join('')}</select></label><label>Scientific note<textarea data-wb-note="${esc(item.id)}" maxlength="4000" placeholder="Class support, tradeoffs, next question…">${esc(draft.note??c.note??'')}</textarea></label>${actionButton('save-decision','Save review',{id:item.id,disabled:!!state.busy,className:'button secondary small-button'})}</div></details>`:''}</article>`;
+    }).join(''):'<p class="wb-empty">No experiments are available in this group.</p>';
+    const editing=document.activeElement?.closest?.('[data-wb-editor]');
+    if(html!==state.lastList&&!editing){const open=[...document.querySelectorAll('.wb-decision[open]')].map(e=>e.dataset.wbEditor);$('wb-experiment-list').innerHTML=html;for(const el of document.querySelectorAll('.wb-decision'))if(open.includes(el.dataset.wbEditor))el.open=true;state.lastList=html;}
+    for(const el of document.querySelectorAll('[data-wb-action="filter"]')){const current=el.dataset.filter===state.filter;el.classList.toggle('is-active',current);el.setAttribute('aria-pressed',String(current));}
+  }
+  function renderLegacy(){
+    const runs=arr(state.overview?.legacy_runs),old=$('wb-legacy-select').value;
+    updateOptions($('wb-legacy-select'),[{value:'',label:'Choose a saved run'},...runs.map(r=>({value:r.id,label:`${date(r.created_at)} · ${r.filename||r.kind||'Earlier analysis'} · ${labels[r.status]||r.status}`}))],state.legacy?.id||old);
+    if(!state.legacy){$('wb-legacy-evidence').innerHTML='<p class="muted">Earlier source data and results remain attached to their original runs. Select a run to inspect its pages here, or use Original reviewer checks to rerun analyses on the selected data.</p>';return;}
+    const run=state.legacy,r=run.result||{},ss=arr(r.stages||r.scenarios||run.plan?.stages),packet=r.revision_packet||r.temporal_context_packet||r.next_tests_packet||r.publication||{};
+    let out=`<p class="small"><strong>${esc(run.filename||'Earlier study data')}</strong> · ${esc(run.kind)} · ${pill(run.status)}${run.demo?' · Synthetic demonstration':''}</p>`;
+    const report=packet.report_html||r.report_html;out+=`<div class="wb-inline-actions">${report?actionButton('legacy-report','Open saved overview',{extra:` data-path="${esc(report)}"`,className:'button secondary small-button'}):''}${active(run)&&resumable(run)?actionButton('legacy-pause','Pause after current work',{className:'button text-button small-button'}):['paused','failed','interrupted','needs_attention'].includes(run.status)&&resumable(run)?actionButton('legacy-resume','Resume saved run',{className:'button text-button small-button'}):''}</div>`;
+    if(active(run)&&!resumable(run))out+='<p class="small muted">This analysis uses advanced run controls; it does not support pause and resume.</p><a href="/index.html#runs" class="small">Open advanced run controls ↗</a>';
+    out+='<div class="wb-legacy-stages">'+ss.map(s=>{const p=s.report_html||s.publication?.report_html&&`${s.artifacts_path||'stages/'+s.id}/${s.publication.report_html}`;const mapped=catalog().find(x=>x.id===s.id);return `<div class="wb-legacy-stage"><div><h3>${esc(s.label||s.id)} ${pill(s.status)}</h3>${p?actionButton('legacy-report','Open saved page',{extra:` data-path="${esc(p)}"`,className:'button text-button small-button'}):'<span class="small muted">No completed page available.</span>'}</div>${mapped?actionButton('rerun','Rerun on selected data',{id:mapped.id,disabled:!!state.busy||!eligible(mapped),className:'button secondary small-button'}):''}</div>`;}).join('')+'</div>';
+    if(!ss.length&&!report)out+='<p class="small muted">The advanced workspace contains this run’s files and controls.</p><a href="/index.html#runs" class="small">Open advanced workspace ↗</a>';
+    $('wb-legacy-evidence').innerHTML=out;
+  }
+  function openReport(path,title,runId=state.run?.id,{scroll=true,automatic=false,force=false}={}){
+    const url=artifactUrl(path,runId);if(!url)return;
+    const key=`${runId}:${path}`;if(state.report?.key!==key||force){$('wb-report-frame').src=url;state.report={key,path,title,runId,url};}state.reportRevision=runId===state.run?.id&&path===overviewPath()?overviewRevision():'';
+    state.reportAuto=automatic;$('wb-report-frame').hidden=false;$('wb-report-empty').hidden=true;$('wb-report-open').hidden=false;$('wb-report-open').href=url;$('wb-report-refresh').hidden=false;$('wb-report-title').textContent=title;$('wb-report-title').classList.add('wb-report-active-title');
+    $('wb-report-context').textContent=`${runId===state.run?.id?state.run?.filename||'Current study data':state.legacy?.filename||'Earlier study data'} · ${/screening\//.test(path)?(/\/temporal-(15|60)s\//.test(path)?'Quick exploratory result: one within-animal time-block fold. Interpret alongside class support.':'Quick exploratory result. Fixed settings; interpret alongside class support.'): /cv\//.test(path)?(/\/temporal-(15|60)s\//.test(path)?'Within-animal time-block CV. This estimates within-animal temporal performance.':'Animal CV evidence has its own fold status. See completed animals and limitations.'):'Saved comparison page. Each phase retains its own data and evaluation design.'}`;
+    if(scroll)$('wb-report-panel').scrollIntoView({behavior:'smooth',block:'start'});
+  }
+  function renderReport(){const path=overviewPath();$('wb-overview').hidden=!path;if(!state.report&&path)openReport(path,'Experiment comparison overview',state.run.id,{scroll:false,automatic:true});else if(path&&state.report?.runId===state.run?.id&&state.report.path===path){const revision=overviewRevision();if(revision!==state.reportRevision){$('wb-report-frame').src=state.report.url;state.reportRevision=revision;}}if(!state.report){const first=stages().find(s=>phaseReport(s,'screening'));if(first)openReport(phaseReport(first,'screening'),`${first.label} · quick screening`,state.run.id,{scroll:false,automatic:true});}}
+  function render(){
+    $('wb-error').hidden=!state.error;$('wb-error').textContent=state.error;$('wb-reconnect').hidden=state.ready||state.instanceMismatch;$('wb-notice').hidden=!state.notice;$('wb-notice').textContent=state.notice;
+    $('wb-connection').textContent=state.ready?'Local service ready':'Connection needed';$('wb-connection').className=`pill ${state.ready?'completed':'neutral'}`;
+    renderSource();renderRun();renderExperiments();renderLegacy();renderReport();
+  }
+  async function refresh(){
+    if(state.refreshing||state.instanceMismatch||!state.token)return;state.refreshing=true;
+    try{const data=await api('/api/workbench');state.overview=data;
+      if(state.uploadPreparation&&data.preparation?.id===state.uploadPreparation&&data.preparation.status==='completed'&&ident(data.preparation.dataset_id)){state.pendingDatasetId=data.preparation.dataset_id;state.uploadPreparation=null;state.awaitPreparation=null;state.notice='The uploaded data are registered and selected for the next run.';}
+      if(!state.selectionInitialized&&arr(data.catalog).length){state.selected=new Set(data.catalog.filter(x=>x.default_selected).map(x=>x.id));state.selectionInitialized=true;}
+      let selected=state.selectedRunId;
+      if(state.awaitPreparation&&data.preparation?.id===state.awaitPreparation&&ident(data.preparation.run_id)){selected=data.preparation.run_id;state.selectedRunId=selected;state.followLatest=false;state.awaitPreparation=null;}
+      if(!selected&&state.followLatest&&data.run)selected=data.run.id;
+      if(selected){state.run=data.run?.id===selected?data.run:await api(`/api/runs/${selected}`);state.selectedRunId=selected;}
+      if(!state.legacyInitialized&&arr(data.legacy_runs).length){const first=workerBlocker()||data.legacy_runs[0];state.legacy=await api(`/api/runs/${first.id}`);state.legacyInitialized=true;}
+      if(state.legacy){const latest=arr(data.legacy_runs).find(x=>x.id===state.legacy.id);if(latest&&latest.updated_at!==state.legacy.updated_at)state.legacy=await api(`/api/runs/${state.legacy.id}`);}
+      state.ready=!!state.token;
+    }finally{state.refreshing=false;render();}
+  }
+  function schedule(){clearTimeout(state.poll);state.poll=setTimeout(async()=>{try{await refresh();}catch(error){state.error=error.message;state.ready=false;render();}finally{schedule();}},active(state.run)||busyPreparation(state.overview?.preparation)?2500:10000);}
+  async function connect(){state.busy='Connecting';try{const b=await api('/api/bootstrap');state.token=b.session_token;const expected=new URLSearchParams(location.search).get('studio_instance');if(expected&&b.service?.instance_id&&expected!==b.service.instance_id){state.instanceMismatch=true;state.token='';state.ready=false;throw Error('This page belongs to another Studio instance. Open the ready URL printed by the current launcher to use the intended data and run workspace.');}state.instanceMismatch=false;state.ready=!!state.token;const id=new URLSearchParams(location.search).get('workbench_run');if(ident(id)){state.selectedRunId=id;state.followLatest=false;}await refresh();state.error='';}catch(error){state.error=error.message;state.ready=false;}finally{state.busy='';render();schedule();}}
+  async function perform(message,fn){if(state.busy)return;state.busy=message;state.error='';state.notice='';render();try{await fn();await refresh();}catch(error){state.error=error.message;}finally{state.busy='';render();schedule();}}
+  function settings(){const inputs=[['screening_animal_count','wb-screening-count',1,3],['trials','wb-trials',1,100],['inner_splits','wb-inner-splits',2,6],['threads','wb-threads',1,256]],out={};for(const [key,id,min,max]of inputs){const v=Number($(id).value);if(!Number.isInteger(v)||v<min||v>max)throw Error(`${$(id).closest('label')?.textContent.trim()||key} must be a whole number between ${min} and ${max}.`);out[key]=v;}return out;}
+  async function start(ids,{fresh=false}={}){
+    if(state.busy||!state.ready||busyPreparation(state.overview?.preparation))return;
+    const chosen=ids||catalog().filter(x=>x.default_selected).map(x=>x.id);if(!chosen.length)return;
+    await perform('Saving the experiment sequence',async()=>{const body={...settings(),experiment_ids:chosen,auto_cv:$('wb-auto-cv-new').checked,fresh_run:fresh,request_id:crypto.randomUUID().replace(/-/g,'')};if(ident($('wb-dataset').value))body.dataset_id=$('wb-dataset').value;if(ident(state.run?.id))body.parent_run_id=state.run.id;
+      const value=await api('/api/workbench/start',{method:'POST',body});if(value.run){state.run=value.run;state.selectedRunId=value.run.id;state.followLatest=false;}if(value.preparation){state.awaitPreparation=value.preparation.id;state.overview.preparation=value.preparation;}
+      state.notice='The sequence is saved. Every quick screen runs before background CV. The launcher continues after you close this tab.';
+    });
+  }
+  async function control(body){if(!ident(state.run?.id))return;await perform('Saving the control change',async()=>{state.run=await api(`/api/runs/${state.run.id}/workbench-control`,{method:'POST',body});state.notice=body.action==='skip'?'Skip recorded. Saved results remain accessible.':body.action==='decision'?'Review note saved with this experiment.':body.action==='set_auto_cv'?(body.auto_cv?'Automatic CV is enabled after the quick pass.':'Automatic CV is off. You can request CV for individual experiments.'):'Control change saved. Work already in progress stops at its next safe checkpoint.';});}
+  async function globalAction(action,run=state.run){if(!ident(run?.id))return;await perform(action==='pause'?'Requesting a safe pause':'Resuming saved work',async()=>{const value=await api(`/api/runs/${run.id}/${action}`,{method:'POST',body:{}});if(run.id===state.run?.id)state.run=value;else state.legacy=value;state.notice=action==='pause'?'Pause requested. The current fit or fold is saved before the queue stops.':'Verified saved work is queued for continuation.';});}
+  async function chooseRun(id){if(!ident(id))return;await perform('Opening the saved experiment sequence',async()=>{state.selectedRunId=id;state.followLatest=false;state.run=await api(`/api/runs/${id}`);state.drafts.clear();state.lastList='';const params=new URLSearchParams(location.search);params.set('workbench_run',id);history.replaceState(null,'',`${location.pathname}?${params}`);state.report=null;$('wb-report-frame').hidden=true;$('wb-report-empty').hidden=false;});}
+  async function upload(files){if(!files?.length)return;await perform('Uploading the revised recordings',async()=>{const form=new FormData();for(const file of files)form.append('files',file);const value=await api('/api/revision-data/upload',{method:'POST',body:form,form:true});if(value.preparation){state.overview.preparation=value.preparation;state.awaitPreparation=value.preparation.id;state.uploadPreparation=value.preparation.id;}if(value.dataset?.id)state.pendingDatasetId=value.dataset.id;state.notice='The revised recordings are being imported. Select the registered dataset when preparation finishes, then start the experiments.';});$('wb-revision-files').value='';}
+
+  document.addEventListener('click',event=>{
+    const button=event.target.closest('[data-wb-action]');if(!button||button.disabled)return;const a=button.dataset.wbAction,id=button.dataset.stage,phase=button.dataset.phase;
+    if(a==='reconnect')void connect();else if(a==='start')void start();else if(a==='start-selected')void start(selectedIds(),{fresh:true});
+    else if(a==='rerun')void start([id],{fresh:true});else if(a==='rerun-all')void start(stages().map(s=>s.id),{fresh:true});
+    else if(a==='pause-run')void globalAction('pause');else if(a==='resume-run')void globalAction('resume');
+    else if(a==='stage-pause'||a==='stage-resume'||a==='stage-skip')void control({action:a.replace('stage-',''),stage_id:id,phase});
+    else if(a==='queue-cv')void control({action:'queue_cv',stage_id:id});
+    else if(a==='move-up'||a==='move-down'){const order=(arr(state.run?.controls?.order).length?state.run.controls.order:stages().map(s=>s.id)).slice(),i=order.indexOf(id),j=i+(a==='move-up'?-1:1);if(i>=0&&j>=0&&j<order.length){[order[i],order[j]]=[order[j],order[i]];void control({action:'reorder',order});}}
+    else if(a==='filter'){state.filter=button.dataset.filter;renderExperiments();}
+    else if(a==='select-visible'){for(const x of catalog())if((state.filter==='all'||x.family===state.filter)&&eligible(x))state.selected.add(x.id);state.lastList='';render();}
+    else if(a==='clear-selection'){state.selected.clear();state.lastList='';render();}
+    else if(a==='save-decision'){const editor=button.closest('[data-wb-editor]'),decision=editor.querySelector('[data-wb-decision]').value,note=editor.querySelector('[data-wb-note]').value;state.drafts.set(id,{decision,note});void control({action:'decision',stage_id:id,decision,note});}
+    else if(a==='report'){const s=stageById(id);if(s)openReport(phaseReport(s,phase),`${s.label} · ${phase==='screening'?(temporalStage(s)?'quick time-block screening':'quick screening'):cvLabel(s)}`);}
+    else if(a==='overview')openReport(overviewPath(),'Experiment comparison overview',state.run?.id,{force:true});
+    else if(a==='refresh-report'&&state.report){$('wb-report-frame').src=state.report.url;if(state.report.path===overviewPath())state.reportRevision=overviewRevision();}
+    else if(a==='legacy-report'&&state.legacy)openReport(button.dataset.path,'Saved study report',state.legacy.id);
+    else if(a==='legacy-open'&&ident(button.dataset.run))void perform('Opening earlier run controls',async()=>{state.legacy=await api(`/api/runs/${button.dataset.run}`);state.legacyInitialized=true;$('wb-legacy-title').scrollIntoView({behavior:'smooth',block:'start'});});
+    else if(a==='legacy-blocker-pause'){const older=arr(state.overview?.legacy_runs).find(r=>r.id===button.dataset.run);if(older&&resumable(older))void globalAction('pause',older);}
+    else if(a==='legacy-pause')void globalAction('pause',state.legacy);else if(a==='legacy-resume')void globalAction('resume',state.legacy);
+    else if(a==='upload'&&!state.busy)$('wb-revision-files').click();
+  });
+  document.addEventListener('change',event=>{
+    const t=event.target;if(t.dataset.wbSelect){if(t.checked)state.selected.add(t.dataset.wbSelect);else state.selected.delete(t.dataset.wbSelect);state.lastList='';renderSource();}
+    if(t.id==='wb-dataset'){state.lastList='';render();}
+    else if(t.id==='wb-run-select')void chooseRun(t.value);
+    else if(t.id==='wb-auto-cv-live')void control({action:'set_auto_cv',auto_cv:t.checked});
+    else if(t.id==='wb-legacy-select'){state.legacyInitialized=true;if(!ident(t.value)){state.legacy=null;renderLegacy();return;}void perform('Opening earlier evidence',async()=>{state.legacy=await api(`/api/runs/${t.value}`);});}
+  });
+  document.addEventListener('input',event=>{const t=event.target,id=t.dataset.wbNote||t.dataset.wbDecision;if(!id)return;const editor=t.closest('[data-wb-editor]');state.drafts.set(id,{decision:editor.querySelector('[data-wb-decision]').value,note:editor.querySelector('[data-wb-note]').value});});
+  $('wb-revision-files').addEventListener('change',event=>void upload(event.target.files));
+  window.addEventListener('focus',()=>{if(!state.busy)void refresh().catch(error=>{state.error=error.message;render();});});
+  window.WorkbenchStudio={getState:()=>JSON.parse(JSON.stringify({ready:state.ready,busy:state.busy,run:state.run,selected:[...state.selected],filter:state.filter,error:state.error,report:state.report}))};
+  void connect();
+})();

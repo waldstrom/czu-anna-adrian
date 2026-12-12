@@ -1,8 +1,8 @@
 # Red Deer Behavior Classification with XGBoost
 
-This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. The launcher now opens **Overnight revision**, a fixed priority queue with one main **Start / resume** action, saved fold checkpoints, publication reports, and a focused manuscript-revision package. The eight-step advanced workspace remains available for custom analyses and editorial decisions.
+This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. The launcher opens a **scientific experiment workbench**: first inspect a quick comparison of all seven new hypotheses, then let full nested cross-validation continue in the background. The main page contains the experiment queue, scientific controls and an embedded report viewer. The original overnight revision and the eight-step advanced workspace remain available.
 
-**Two source generations remain explicit.** The new **Next experiments** panel imports the revised continuous TXT recordings with their measured fractional timestamps, `Marked event` labels and unlabelled sensor context. The original revision and its saved analyses retain the earlier archive and timing policy.
+**Two source generations remain explicit.** The workbench imports the revised continuous TXT recordings with their measured fractional timestamps, `Marked event` labels and unlabelled sensor context. It can rerun the earlier reviewer tests on that source without replacing their older results. The original revision and its saved analyses retain the earlier archive and timing policy.
 
 **The original training archive uses an explicitly disclosed timing reconstruction.** For the seven DT individuals, the authorized `uniform_within_second` policy places each second's records at evenly spaced offsets using that second's actual row count. Repeated observations and conflicting labels remain in the data and are flagged by original CSV line number. This is an approximate reconstructed timeline, not evidence of measured subsecond timing or a verified uniform 10-Hz acquisition stream. Historical random-split scores remain historical until the revised analysis is completed and reviewed.
 
@@ -24,9 +24,22 @@ python -m validation_studio --open
 
 The application runs on localhost. Sensor data, run outputs and model files remain on the computer where it is running. Generated inputs and outputs belong under `.validation_studio/`, which is excluded from Git.
 
-No previous successful run is required. Version 0.5.0 opens `/overnight.html`, selects the latest real imported dataset, or imports the repository's combined training CSV when you click **Start overnight revision**. It verifies the running instance and offers startup diagnostics that work without JavaScript. For advanced manual setup, open `/index.html`. If an older opening screen remains visible, follow the [startup recovery instructions](docs/validation-studio.md#if-the-opening-screen-does-not-finish-loading).
+No previous successful run is required. The launcher opens `/overnight.html`; the main hypothesis button imports or reuses the revised source and starts the workbench. The retained overnight controls can still import the original combined training archive. The application verifies the running instance and offers startup diagnostics that work without JavaScript. For advanced manual setup, open `/index.html`. If an older opening screen remains visible, follow the [startup recovery instructions](docs/validation-studio.md#if-the-opening-screen-does-not-finish-loading).
 
-## Recommended overnight revision
+## Recommended quick hypothesis workflow
+
+1. On an existing run, request **Pause after this fold** and wait for the saved boundary before stopping its launcher and updating `codex/reviewer-validation-studio-20261210`. Restart the normal launcher. Earlier reports remain readable; a numerical-code change requires a fresh compatible run rather than mixing old checkpoints into a changed design.
+2. Click **Run hypotheses: quick results → background CV**. The default quick phase fits each XGBoost variant once using fixed settings, normally holding out the same two complete animals. Cohort selection uses behavior coverage before model fitting and keeps every observed class represented in training where feasible. All seven quick attempts precede automatic CV.
+3. Read the results directly in the main page. Reports include class precision/recall/F1 and support, confusion matrices, animal-specific results, grouped permutation diagnostics, exact exports and matched changes. Missing behavior support stays visible. Quick evidence is exploratory.
+4. Leave **Automatic CV** enabled to start the expensive analyses after the quick pass. Partial reports update after each saved outer fold. Pause, skip, resume, prioritize or explicitly request CV per experiment; record your assessment and notes alongside the evidence. The launcher and computer must stay running, but the browser may close.
+5. Select earlier reviewer tests from the same catalog to rerun sensor ablations, temporal blocks, output intervals or the XGBoost/Random Forest reference on the chosen source. Every rerun receives its own frozen plan and provenance.
+
+The default seven-hypothesis quick pass uses **seven model fits**, with no tuning loop. The full seven-animal, three-inner-fold, 24-trial CV budget remains **3,577 planned model fits**. Fit counts do not predict wall-clock speed: feature extraction, prediction and reporting also take time. Quick screening, partial CV and completed CV have separate files and labels. CV on animals already inspected during exploration does not erase selection bias.
+
+[Workflow, interpretation and control details](docs/quick-workbench.md) ·
+[Verification and tested scope](docs/workbench-verification.md)
+
+## Original overnight manuscript revision
 
 1. Update **`codex/reviewer-validation-studio-20261210`**, then start the normal launcher. Let an existing run finish before closing its launcher to load the updated code.
 2. Click **Start overnight revision**. The plan fixes the source interpretation, 1-second output, seven animal holdouts, three inner group folds, 20 tuning trials, XGBoost and matched Random Forest. No feature or split menu needs configuring.
@@ -76,10 +89,11 @@ The packet is saved at `overnight/artifacts/revision/index.html`. Use a new outp
 
 ![Validation Studio with the identified study data and disclosed timing policy](docs/images/studio-study-timing-audit.png)
 
-## Next experiments on the revised continuous recordings
+## Revised continuous source and retained legacy queue
 
-The separate **Next experiments** panel below the temporal-context test runs
-**seven fixed XGBoost comparisons**. Click **Start the seven fixed tests** to import
+The main workbench is the recommended route for the seven new hypotheses. The
+older **Next experiments** panel remains inside the retained original workflow
+for historical run inspection and compatible resumption. Its **Start the seven fixed tests** action imports
 all TXT files in `example_data/revision-dataset` and validate the adjacent
 `example_data/explanation_revision_data.xlsx`. Import, preflight and queueing
 continue in the local service if the browser closes. Keep the launcher running.
@@ -102,7 +116,7 @@ Evaluation keeps one-second windows. All results, including deteriorations,
 are retained, with matched comparisons, signed held-out feature importance and
 PDF/SVG/PNG figures.
 
-The **3,577 planned model fits** plus feature extraction and importance are a
+For this retained legacy queue, the **3,577 planned model fits** plus feature extraction and importance are a
 work estimate, not a guarantee of completion overnight. A soft 12-hour session
 pauses before the next outer fold and can resume. Completed stages already have
 usable reports. The existing revision package and its selected primary analysis
