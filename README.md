@@ -1,6 +1,6 @@
 # Red Deer Behavior Classification with XGBoost
 
-This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. The launcher opens a **scientific experiment workbench**: first inspect a quick comparison of all seven new hypotheses, then let full nested cross-validation continue in the background. The main page contains the experiment queue, scientific controls and an embedded report viewer. The original overnight revision and the eight-step advanced workspace remain available.
+This repository contains the red-deer multisensor classification pipeline and a local **Validation Studio** for preparing the analyses requested during manuscript review. Choose **Run paper comparisons** to screen the feature hypotheses, tune the planned comparisons across animals and retain final models for both the six- and seven-class tasks. The workbench explains its holdout choice, shows which optional features advance to CV and produces a [combined paper table](docs/quick-workbench.md#the-paper-table) with paired uncertainty estimates. The original overnight revision and advanced workspace remain available.
 
 **Two source generations remain explicit.** The workbench imports the revised continuous TXT recordings with their measured fractional timestamps, `Marked event` labels and unlabelled sensor context. It can rerun the earlier reviewer tests on that source without replacing their older results. The original revision and its saved analyses retain the earlier archive and timing policy.
 
@@ -26,18 +26,17 @@ The application runs on localhost. Sensor data, run outputs and model files rema
 
 No previous successful run is required. The launcher opens `/overnight.html`; the main hypothesis button imports or reuses the revised source and starts the workbench. The retained overnight controls can still import the original combined training archive. The application verifies the running instance and offers startup diagnostics that work without JavaScript. For advanced manual setup, open `/index.html`. If an older opening screen remains visible, follow the [startup recovery instructions](docs/validation-studio.md#if-the-opening-screen-does-not-finish-loading).
 
-## Recommended quick hypothesis workflow
+## Paper workflow and recovery
 
-1. On an existing run, request **Pause after this fold** and wait for the saved boundary before stopping its launcher and updating `codex/reviewer-validation-studio-20261210`. Restart the normal launcher. Earlier reports remain readable; a numerical-code change requires a fresh compatible run rather than mixing old checkpoints into a changed design.
-2. Click **Run hypotheses: quick results → background CV**. The default quick phase fits each XGBoost variant once using fixed settings, normally holding out the same two complete animals. Cohort selection uses behavior coverage before model fitting and keeps every observed class represented in training where feasible. All seven quick attempts precede automatic CV.
-3. Read the results directly in the main page. Reports include class precision/recall/F1 and support, confusion matrices, animal-specific results, grouped permutation diagnostics, exact exports and matched changes. Missing behavior support stays visible. Quick evidence is exploratory.
-4. Leave **Automatic CV** enabled to start the expensive analyses after the quick pass. Partial reports update after each saved outer fold. Pause, skip, resume, prioritize or explicitly request CV per experiment; record your assessment and notes alongside the evidence. The launcher and computer must stay running, but the browser may close.
-5. Select earlier reviewer tests from the same catalog to rerun sensor ablations, temporal blocks, output intervals or the XGBoost/Random Forest reference on the chosen source. Every rerun receives its own frozen plan and provenance.
+1. If the old worker is running, pause it at a saved fold and stop its launcher before switching versions. Keep the same Studio data directory. Restart the normal launcher.
+2. To repair a failed Windows export, select the earlier run and choose **Recover saved CV** beside each fully computed stage. Studio checks the numerical files and regenerates the report without refitting. Partial results stay attached to their original software version.
+3. For the new study, choose the revised recordings and select **Run paper comparisons**. Studio freezes the closest eligible animal to the other animals’ mean behavioral time budget. On the revised input, this is DT5. Each test uses the same one-second target grid.
+4. Inspect the screening pages. The default includes 18 experiments and 20 model fits. Planned contrasts run regardless of screening scores. Automatic selection can promote one additional feature set across both tasks. **Run CV** overrides an individual recommendation.
+5. Leave the launcher and computer running for background tuning. The browser can close. Open **View table** to inspect verified complete results or download CSV and JSON. Use each final model ZIP for offline prediction with trusted local software.
 
-The default seven-hypothesis quick pass uses **seven model fits**, with no tuning loop. The full seven-animal, three-inner-fold, 24-trial CV budget remains **3,577 planned model fits**. Fit counts do not predict wall-clock speed: feature extraction, prediction and reporting also take time. Quick screening, partial CV and completed CV have separate files and labels. CV on animals already inspected during exploration does not erase selection bias.
+The default budget is 12 trials with three grouped inner folds, seven outer animal holdouts and a separate all-data tuning run. Each retained model costs up to 296 fits. The default plan retains 12 model/task combinations plus up to two exploratory combinations, for 3,552 to 4,144 fits after screening. Turning off feature selection retains all 20 combinations. Per-fold feature construction, importance and plotting add computation. The launch settings allow an explicit trial count.
 
-[Workflow, interpretation and control details](docs/quick-workbench.md) ·
-[Verification and tested scope](docs/workbench-verification.md)
+[Design and statistics](docs/quick-workbench.md) · [Feature formulas](docs/feature-hypotheses.md) · [Model archives](docs/inference-bundles.md) · [Software verification](docs/workbench-verification.md)
 
 ## Original overnight manuscript revision
 
@@ -46,9 +45,9 @@ The default seven-hypothesis quick pass uses **seven model fits**, with no tunin
 3. Leave the launcher and workstation running. The default soft budget is 12 hours; the current outer fold finishes before a pause. The page can close. Existing active jobs can finish before the overnight queue starts.
 4. Open **the revision brief** in the morning. Completed stages already have exact tables, figures and evidence-bound draft text, even if later stages are paused or failed. **Resume** reuses verified completed folds and retries unfinished work.
 
-The eight-stage queue starts with the primary paired model evaluation, no magnetometer, no VeDBA, 15-second blocks and 60-second blocks. Secondary 2-second/3-second epochs and axes-only inputs follow while time remains. The 0.1-second output sensitivity has been withdrawn from automatic presets; the original sensor input rate is unchanged. Class policy is fixed to exclude `Other`, preserving the paper's seven-core-behavior scope. Results never select a different primary model or a more favorable split.
+New queues run six stages. The primary paired model evaluation, magnetometer removal and the 15- and 60-second block tests precede the two- and three-second output sensitivities. Every stage retains VeDBA derived from acceleration. The 0.1-second output sensitivity has been withdrawn from automatic presets; the original sensor input rate is unchanged. Class policy is fixed to exclude `Other`, preserving the paper's seven-core-behavior scope. Results never select a different primary model or a more favorable split.
 
-The plan is bounded at 2,318 core model fits and 3,599 fits if every secondary stage runs. These are workload counts, not a completion-time promise. CPU threads are selected automatically (up to 16); fits and stages run sequentially. Failed stages remain visible and do not erase earlier evidence. Checkpoints verify source data, resolved settings, numerical code/software and artifact checksums before reuse. Old partial manual runs did not contain complete fold checkpoints and cannot be resumed by this new mechanism; their original files remain available.
+The plan is bounded at 1,891 core model fits and 2,745 fits if every secondary stage runs. These are workload counts, not a completion-time promise. CPU threads are selected automatically (up to 16); fits and stages run sequentially. Failed stages remain visible and do not erase earlier evidence. Checkpoints verify source data, resolved settings, numerical code/software and artifact checksums before reuse. Old partial manual runs did not contain complete fold checkpoints and cannot be resumed by this new mechanism; their original files remain available.
 
 For an older run stopped at **0.1-second output intervals**, select it and click **Finish without 0.1-second test**. The worker verifies the eight retained analyses and completes their reports without refitting. The original request, plan and saved files remain intact; a separate scope amendment records the withdrawn step. If a retained analysis is incomplete or its files changed, recovery stops with the exact reason. Short Windows file-replacement locks are retried; persistent access errors remain visible. See [recovery details](docs/overnight-revision.md#finish-an-older-run-without-the-01-second-test).
 
@@ -91,10 +90,10 @@ The packet is saved at `overnight/artifacts/revision/index.html`. Use a new outp
 
 ## Revised continuous source and retained legacy queue
 
-The main workbench is the recommended route for the seven new hypotheses. The
+Use the main workbench for the current paper plan. The
 older **Next experiments** panel remains inside the retained original workflow
 for historical run inspection and compatible resumption. Its **Start the seven fixed tests** action imports
-all TXT files in `example_data/revision-dataset` and validate the adjacent
+all TXT files in `example_data/revision-dataset` and validates the adjacent
 `example_data/explanation_revision_data.xlsx`. Import, preflight and queueing
 continue in the local service if the browser closes. Keep the launcher running.
 A file-upload alternative accepts multiple TXT recordings plus their mapping
@@ -144,7 +143,7 @@ The existing columns `Acc_x sm`, `Acc_y sm`, `Acc_z sm` and `VeDBA` may already 
 2. Check recording continuity, sensor provenance and the treatment of `Other`. The default retains `Other`; exclusions must be explicit and reported.
 3. Select leave-one-animal-out validation. With seven animals, this produces seven outer test folds. The default tuning uses three inner grouped folds and 20 Optuna trials for each algorithm in each outer fold.
 4. Review the split manifest, class support and warnings before starting. A class absent from a training fold cannot be learned in that fold.
-5. In **Models**, choose **Full reviewer analysis**, review the proposed comparisons and estimated workload, then start the campaign. The plan covers 1/2/3-second feature windows, 10/5/2/1-Hz acquisition sensitivities, feature representations, pitch/roll and all four magnetometer/VeDBA combinations. Equivalent settings reuse the baseline. Invalid or unavailable experiments must be corrected or explicitly skipped. The 0.1-second output test is no longer selected by this preset; historical explicit configurations remain readable.
+5. In **Models**, choose **Full reviewer analysis**, review the proposed comparisons and estimated workload, then start the campaign. The plan covers 1/2/3-second feature windows, 10/5/2/1-Hz acquisition sensitivities, feature representations, pitch/roll and a magnetometer comparison with derived VeDBA retained. Equivalent settings reuse the baseline. Invalid or unavailable experiments must be corrected or explicitly skipped. The 0.1-second output test is no longer selected by this preset; historical explicit configurations remain readable.
 6. Open **Results** to inspect the main figures, supplementary figures and table gallery. Download individual PNG/SVG/PDF figures, CSV/Markdown/LaTeX/HTML tables, the self-contained report, the figure atlas or the complete evidence ZIP.
 7. Add verified annotation/deployment records using the blank templates in the audit step. **Regenerate figures and tables** can refresh a completed report with explicitly selected metadata without repeating model fitting. Use the reviewer evidence index to track the remaining author facts and external release work.
 8. Open **Manuscript**, select the completed run and prespecified primary scenario, then review the generated Methods/Results and all 54 editor/reviewer comments. Edit, accept, reject or leave paragraphs pending; add notes and export the saved decisions, Markdown text or HTML overview. Numbers and evidence links come from the selected run, with synthetic status and missing facts retained.
@@ -155,7 +154,7 @@ The full preset enables held-out sensor-family importance visibly in the interfa
 
 In **Validation**, the optional blocked-time design starts with **15-second fixed intervals** and a separate **3-second exclusion gap**, both editable. These are label-independent time blocks within an animal/session, not verified biological bouts. Leave-one-animal-out remains the primary seven-fold test of transfer to another individual; blocked-time validation addresses new periods within represented animals. Filtering, static-acceleration calculation and feature extraction are isolated in every outer and inner partition, with checks exported in `partition_isolation.json`.
 
-In **Features**, independent switches control magnetometer predictors and derived VeDBA. The full campaign compares the reference with both enabled against **no magnetometer**, **no VeDBA**, and **neither**. It refits each configuration on the same animal holdouts and tuning budget. Figures **S25/S26** and tables **CT17/CT18** report overall performance and class-specific changes; feature importance alone cannot answer the removal question. VeDBA is derived from acceleration, so its removal tests a representation choice rather than removal of a separate sensor.
+In **Features**, independent switches control magnetometer predictors and derived VeDBA. The default campaign compares both enabled against **no magnetometer**. Authors can still reproduce older four-arm configurations by explicitly selecting the additional sensitivities. It refits each configuration on the same animal holdouts and tuning budget. Figures **S25/S26** and tables **CT17/CT18** report overall performance and class-specific changes; feature importance alone cannot answer the removal question. VeDBA is derived from acceleration, so its removal tests a representation choice rather than removal of a separate sensor.
 
 ### Additional document review
 

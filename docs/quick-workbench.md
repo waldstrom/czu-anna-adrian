@@ -1,176 +1,67 @@
-# Quick experiments and background validation
+# Paper comparisons in Deer Validation Studio
 
-The experiment workbench separates an initial comparison of the new hypotheses
-from the more expensive estimate of performance across all seven animals. A
-quick result is useful evidence for discussion with the study team. It is not
-automatically a confirmed hypothesis or a replacement for the manuscript's
-original primary analysis.
+Choose **Run paper comparisons** for the current continuous recordings. The main action creates a frozen analysis plan. It attempts every quick screen before starting expensive tuning. The launcher runs the queue locally while the tab is closed. Keep the host awake.
 
-## Default route
+## Recovering an earlier Windows run
 
-Start the new hypothesis tests from the workbench. The service imports or reuses
-the revised source, freezes the analysis settings and the screening holdout, and
-attempts a quick pass of every selected hypothesis before beginning any of their
-full CV runs. Each completed quick analysis receives a readable HTML page and
-exact downloadable tables. The overview updates as results become available.
+A previous release wrote Windows separators in final inventories while the workbench checked for forward slashes. This could produce `ValueError: Numerical phase finished without its required auditable artifacts.` after the last outer fold.
 
-The seven default hypotheses remain:
+1. Pause the existing queue and let the active fold finish. Stop the old launcher before updating. Leave the run folder and registered input in their existing locations.
+2. Restart Studio using the same workspace. Select the earlier run. **Recover saved CV** is available when Studio finds an unsealed export and checkpoint evidence.
+3. Choose the action for each affected stage. Studio checks the original plan, source digest, software fingerprint, configuration, fold splits, model hashes and the correspondence between saved fold predictions and the final CSV. It normalizes separators in memory, seals the inventory and regenerates the reports. This path never loads a fitted model or trains a new one.
+4. A missing or altered file blocks recovery. Keep the source and checkpoints for inspection. Partial analyses remain available. Finish missing folds with compatible original code or start a separate run on the new design. Recovery does not fabricate a deployment fit for an earlier run.
 
-| Test | Predictors | Matched comparison |
-| --- | ---: | --- |
-| Local reference | 49 | Reference on the same revised source |
-| Full recording context | 104 | Context versus local reference |
-| Movement and sensor direction | 140 | Added movement features versus context |
-| Mild class weights | 140 | Weighted versus unweighted movement model |
-| Extra rare-behavior training alignments | 140 | Extra training phases versus weighted model |
-| Running + Trotting pooled | 140 | Six-class model versus seven-class predictions mapped to the same six labels |
-| Raw movement peaks | 140 | Raw versus filtered acceleration for the 36 added motion predictors |
+An ordinary restart reuses compatible verified phases. The run plan records input and source fingerprints, software versions, trial budget and model settings. Scheduling controls and author notes have their own history.
 
-The raw-motion sensitivity keeps the original 104 local and context predictors
-filtered. It does not replace those original predictors or imply that earlier
-sensor/export filtering can be reversed. Both sides retain the same target
-eligibility and feature count.
+## Holdout selection
 
-After the quick pass, the service automatically starts the selected full CV
-analyses in the background. The browser may be closed; the local launcher and
-computer must remain running. Expensive fitting takes place on that computer,
-not on a remote service.
+For each animal, divide its annotated seconds in each of the seven modeled behaviors by its total modeled seconds. Exclude unlabelled context. Compute half the sum of absolute differences between these proportions and the arithmetic mean proportions of the other animals. This total variation distance ranges from 0 to 1. Each animal has equal weight, independent of recording length. Choose the closest eligible individual before fitting. Predictive scores do not enter this calculation.
 
-## What the quick pass measures
+The default is one test animal. If the analyst requests two or three, minimize the sum of individual distances. Each candidate must leave at least two animals and all observed behavior labels in training. Reduce the requested count if necessary. Break ties by greater class coverage, more labelled time and then stable animal ID. The frozen ranking includes every animal with positive modeled support. Raw annotation support may exceed pure one-second support. An animal can have typical behavior proportions and atypical sensor measurements.
 
-The default screen uses one fixed cohort split, normally two complete animals
-held out together and the remaining five used for training. It fits each model
-once using an explicit fixed parameter set. There is no Optuna search and no
-inner validation loop. The saved screening record contains the actual animal
-IDs, fixed settings, source checksum and evaluation scope.
+For revised CSV SHA-256 `e9e1a8f8e892338e3827b7988316f4bd0e2f09df02386e715e8bda130de0d498`, the closest is DT5 (0.27628), followed by DT7 (0.30501). The raw source retains all 3,392,375 rows. DT5 supplies 28,357 of the 103,135 eligible target seconds.
 
-Holdout selection uses the revised data's class coverage, not classification
-scores. It first requires every observed target class to remain represented in
-the training raw annotations, then favors coverage of held-out behaviors and useful Running,
-Trotting and Vigilance support. Support used for ranking is capped so one very
-long recording does not dominate indefinitely. Ties are deterministic. If the
-requested number of held-out animals would remove the only training examples
-of a behavior, the selector can use a smaller feasible cohort. The actual cohort
-and missing or weakly represented test classes must be read alongside the
-scores. Eligible-window support is checked after extraction; raw annotation
-presence alone does not guarantee that a class has usable pure target windows.
+## What is compared
 
-All seven hypotheses use the same frozen screening cohort. Their test targets
-remain on the original one-second grid. Extra rare-behavior alignments and
-class weights are computed only in training. Added phases share the original
-class's effective mass and do not create new independent animals or behavior
-bouts. Imputation and removal of entirely missing predictors also use only the
-training partition.
+Each row is fitted twice. Seven labels retain separate Running and Trotting, while six labels combine them into Fast locomotion. The original seven-label purity check precedes pooling. Each row uses the same one-second centers, with centered context available for offline inference.
 
-Quick pages show the confusion matrix, class precision/recall/F1 and support,
-animal coverage, paired changes where target identities match, and measured
-runtime. An absent test class has unavailable class-specific estimates. It is
-not evidence of successful recognition or zero recall.
+| Experiment | Candidate features | Matched comparison | Scheduling |
+| --- | ---: | --- | --- |
+| Local | 49 | One-second reference | Planned |
+| Multitemporal context | 104 | Add 3, 10 and 30 s neighborhoods to Local | Planned |
+| Motion, XGBoost | 140 | Add filtered motion to Context | Planned |
+| Motion, Random Forest | 140 | Change learner on the same Motion features | Planned |
+| Shorter context | 120 | Omit 30 s summaries and their dependent contrasts from Motion | Planned |
+| Without magnetometry | 99 | Remove magnetic inputs at every scale from Motion | Planned |
+| Relative posture | 148 | Add sensor direction and stability to Motion | Exploratory |
+| Gait | 150 | Add short raw peaks and rhythm to Motion | Exploratory |
+| Both additions | 158 | Add both groups to Motion | Exploratory |
+| Relative posture without magnetometry | 107 | Add posture to Motion with magnetometry removed | Exploratory |
 
-Quick permutation diagnostics use joint feature groups and a small repetition
-budget. They retain signed losses and class support. Individual-feature and
-repeated permutation results are completed by the longer analyses. Importance
-describes the fitted model's reliance on its inputs; correlated sensor features
-and artificial permuted combinations limit causal interpretation.
+VeDBA is derived from the recorded acceleration inside each permitted signal segment. An externally supplied VeDBA column is unnecessary. The [feature reference](feature-hypotheses.md) describes the hypotheses and the time scales. The original weight, offset and raw-motion sensitivities remain optional. The older within-animal block checks use a fixed block split for screening. They answer a different question and stay outside the paper table.
 
-No confidence interval is presented as independent confirmation from the quick
-screen. A cohort of one or two animals is especially weak evidence about
-animal-to-animal variation. Training on five animals also differs from the
-six-animal training sets used in full leave-one-animal-out CV. A preview rank can
-therefore change during CV.
+## How automatic selection works
 
-## What full CV adds
+The 20 fixed-parameter fits use no inner tuning. For screening, Random Forest considers the square root of the feature count per split and uses 200 trees. Full tuning has its own search space. Automatic selection applies to the four optional additions above. Studio verifies the quick results and matches the original animal, recording, sensor row span, time interval, label and split before calculating XGBoost differences. With both tasks selected, each variant must have a matched quick comparison against Motion with the same sensor inputs in both label spaces.
 
-The full animal validation holds out DT1 through DT7 separately. Within each
-outer-training set, three animal-grouped inner folds and 24 tuning trials select
-model settings. The fitted outer model then predicts the animal that did not
-participate in its fitting or inner selection.
+1. Take the candidate minus its sensor-matched Motion pooled Macro F1 within each task. Average the two gains with equal task weight. Never subtract the seven-class score from a six-class score.
+2. Require an average gain of at least 0.005. Reject a variant that loses more than 0.005 Macro F1 or 0.01 accuracy in either task.
+3. Among qualifying sets within 0.002 of the best mean gain, prefer fewer features, then larger mean gain, then stable ID. Advance that set on both tasks. If none qualifies, advance only the planned models.
 
-For the seven XGBoost hypotheses, the existing full budget is
-`7 × 7 × (24 × 3 + 1) = 3,577` planned model fits. A quick cohort pass adds seven
-fixed-parameter fits. This is a comparison of fit counts, not a wall-clock
-speedup: import, feature extraction, predictions, permutations and rendering
-also take time. Additional requested model comparisons add their own fits.
+These are practical scheduling thresholds. A single quick score does not establish significance or generalization. The interface and `selection.json` show the choices. Use **Run CV** for an override or disable selection before starting to run all selected stages. In a custom plan, an experiment explicitly requested without its Motion comparator runs as requested. If the comparator was planned but has no verifiable result, the optional fit stays available for manual CV. Pause, skip, order and assessment notes never change the frozen models. CV results are never used to select a feature set.
 
-Quick evidence and tuned CV evidence are separate phases with separate files.
-A quick model is never counted as a completed tuned outer fold. A partial CV
-report must identify the completed folds and animals. Only all seven requested
-animal holdouts constitute the completed LOAO design.
+## The paper table
 
-Where generated, CV uncertainty resamples whole animals' saved predictions. It
-is conditional on the already fitted models, omits refitting uncertainty, and
-does not make the overlapping training sets independent. Seven animals remain
-seven sampled animals, regardless of the number of sensor rows or bootstrap
-draws.
+Open **View table** or download `paper/comparisons.csv` and `paper/comparisons.json`. The table shows every planned model, including unavailable or screening-only rows. Only completed, verified animal holdouts contribute scores. The default nested setup uses seven outer animals, three inner animal groups and 12 Optuna trials per learner and fold. Set the trial count before starting if a different budget is required.
 
-## Scientific and execution controls
+The primary score is the equally weighted mean of animal Macro F1. An animal's score averages its observed classes. Pooled Macro F1, accuracy, multiclass MCC, class F1 and support help explain the differences. Pooled accuracy weights each eligible second equally. Cross-task scores answer different questions. The matched pooling check maps the seven-class decisions and observed labels to the same six labels as the direct six-class model.
 
-The main workbench keeps each experiment's quick and CV states, available report
-links, and execution controls together. The one-button route runs the default
-hypothesis set; the individual controls support a different documented plan.
+The default report resamples complete animals 1,000 times, using the same draw on each side of a paired comparison. The 95% percentile intervals condition on the stored out-of-fold predictions. They omit variability from fitting new models and sampling other populations. The paired two-sided sign-flip sensitivity enumerates all animal signs under the sign-exchangeability assumption. Holm adjustment covers ten fixed contrasts across the two tasks. Missing planned comparisons keep their places. Exploratory selections receive effect estimates without significance stars.
 
-- **Pause and resume:** stop at a safe computation boundary and reuse verified
-  completed work. A model fit or fold already in progress can continue until
-  that boundary. Closing a browser tab does not pause the worker.
-- **Skip or enable CV:** change which queued analyses should receive the
-  expensive phase. A skipped result remains visible with its status and prior
-  evidence. A skipped comparator means no matched difference can yet be
-  calculated against it.
-- **Run or rerun an analysis:** create a separate run on the selected source.
-  Earlier reports remain tied to their own data and settings. A new-data rerun
-  is not a continuation of an old-data checkpoint.
-- **Inspect earlier analyses:** retain the completed revision and context
-  comparison as historical evidence. Their scores are not silently combined
-  with revised-input scores.
+With seven animals the smallest attainable two-sided exact p-value is 0.015625. The first Holm threshold is 0.05 / 10 = 0.005. Consequently even an effect in the same direction in all seven animals cannot pass that threshold. The table retains effect sizes, intervals and animal-level directions. Shared training sets and previous inspection of these animals further limit interpretation. The individual seconds are correlated and cannot serve as independent test replicates.
 
-Numerical settings, source fingerprints and evaluation identities are frozen
-for each run. Scheduler decisions are recorded separately. Changing source,
-features or numerical settings creates new evidence; it must not rewrite the
-provenance of completed fits. Integrity checks reject missing or altered saved
-artifacts rather than silently mixing them into a valid comparison.
+## Scientific controls and model preservation
 
-## Earlier reviewer tests on revised recordings
+A recording never supplies signal to another animal. The cache can reuse deterministic whole-animal features within one run after checking exact source membership and order. Imputation, missing-column decisions, any class weights, hyperparameters and models are learned within the appropriate training partition. Time-block splits and augmented training use separate extraction.
 
-The local-feature reviewer analyses can use the revised precise timestamps and
-context-only Other/0 rows. This includes sensor ablations, two-/three-second
-output intervals and 15-/60-second blocked-time sensitivities.
-
-The target window must still contain only eligible labeled behavior. Signal
-processing operates inside each raw partition and continuous recording segment.
-Removed test rows and embargoes create real processing boundaries, so filters
-and derived signals do not cross them. Original recording anchors retain the
-window phase. Other/0 can supply signal context but never becomes a supervised
-behavior merely to make a rerun compatible.
-
-Blocked-time tests answer a different question from animal holdouts: they assess
-held-out recording intervals, potentially within animals represented in training.
-Their block duration is not a verified independent behavior-bout duration. The
-quick version of such a test retains that within-animal interpretation; it is
-not mislabeled as a new-animal screen. The richer context, motion, extra-phase
-and pooling experiments retain their stricter one-second animal-holdout rules.
-
-## Interpreting hypothesis decisions
-
-Use the initial pages to identify useful directions, failures and insufficient
-support. Consider both precision and recall for Running and Trotting, Vigilance
-performance, errors introduced in common classes, and the number of supported
-animals/bouts. A rare-class recall gain accompanied by many new false positives
-is not an unqualified improvement. Do not compare a six-class Macro F1 directly
-with a seven-class Macro F1.
-
-All proposed hypotheses, negative results and manual exclusions remain in the
-record. Automatic background CV is not an automatic selection of the best
-screening score. If the team changes feature choices or selects a winner after
-seeing these animals' outcomes, re-running CV on the same animals does not erase
-that selection history. Treat those findings as exploratory sensitivity results;
-independent confirmation requires an appropriately untouched evaluation or a
-selection procedure nested within its own evaluation.
-
-The primary manuscript analysis remains the originally specified analysis until
-the authors make and document an explicit scientific decision.
-
-### Methodological references
-
-- Cawley, G. C., & Talbot, N. L. C. (2010). [On Over-fitting in Model Selection and Subsequent Selection Bias in Performance Evaluation](https://jmlr.org/papers/v11/cawley10a.html). *Journal of Machine Learning Research*, 11, 2079–2107.
-- scikit-learn. [Nested versus non-nested cross-validation](https://scikit-learn.org/stable/auto_examples/model_selection/plot_nested_cross_validation_iris.html).
-- scikit-learn. [Cross-validation: evaluating estimator performance](https://scikit-learn.org/stable/modules/cross_validation.html), including grouped evaluation and test-set reuse.
+Each retained paper model receives a separate inner search and all-data fit after its outer scores are fixed. Its [inference archive](inference-bundles.md) contains trained models, preprocessing, feature order, label mapping, source and runtime checksums, required versions and a prediction command. Only load trusted archives. Independent evaluation on the intended application population is still needed before community deployment.
