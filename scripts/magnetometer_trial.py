@@ -1,8 +1,8 @@
 """Matched exploratory experiment: red-deer feature pruning and magnetic indices.
 
 Usage:
-    python scripts/magnetometer_trial.py --csv PATH/TO/Revised_continuous_logger_data.csv --out feature_trial
-    python scripts/magnetometer_trial.py --csv PATH/TO/Revised_continuous_logger_data.csv --out feature_trial_all --all-animals
+    python -m scripts.magnetometer_trial --csv PATH/TO/Revised_continuous_logger_data.csv --out feature_trial
+    python -m scripts.magnetometer_trial --csv PATH/TO/Revised_continuous_logger_data.csv --out feature_trial_all --all-animals
 
 The Studio's original, audited 140-feature Motion representation is computed
 separately per animal. The revised continuous CSV remains unchanged.
