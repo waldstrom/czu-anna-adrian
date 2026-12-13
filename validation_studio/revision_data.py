@@ -19,17 +19,19 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+from queue import Empty, Full
 import re
 import shutil
 import sqlite3
 import stat
 import tempfile
+from time import monotonic
 import zipfile
 
 import numpy as np
 import pandas as pd
 
-from .runtime import digest, read_json, write_json
+from .runtime import digest, write_json
 
 
 PROFILE_ID = "red-deer-continuous-revision-v1"
@@ -425,10 +427,33 @@ def _import_workers(sources, chunksize):
                       psutil.virtual_memory().available // (2 * worker_bytes)))
 
 
-def _parse_worker(source, output, mapping, chunksize, report):
-    def update(rows):
-        write_json(output.with_suffix(".progress.json"), rows)
-    return _parse_source(source, output, mapping, chunksize, update if report else None)
+# Initialized separately inside each loky worker when its pool starts.
+_progress_queue = None
+
+
+def _init_import_worker(progress_queue):
+    global _progress_queue
+    _progress_queue = progress_queue
+    if progress_queue is not None:
+        # Unsent intermediate counts may be discarded when a worker exits.
+        # Its future carries the exact final row count or the parser error.
+        progress_queue.cancel_join_thread()
+
+
+def _parse_worker(index, source, output, mapping, chunksize):
+    next_report = 0.
+
+    def report(rows):
+        nonlocal next_report
+        current = monotonic()
+        if current >= next_report:
+            next_report = current + .5
+            try:
+                _progress_queue.put_nowait((index, rows))
+            except Full:
+                pass  # A busy progress display must never stall the parser.
+
+    return _parse_source(source, output, mapping, chunksize, report if _progress_queue is not None else None)
 
 
 def _parse_sources(sources, parts, mapping, chunksize, progress):
@@ -457,27 +482,40 @@ def _parse_sources(sources, parts, mapping, chunksize, progress):
     # loky can spawn from Studio's server thread and from interactive Python
     # on Windows. Workers exchange small counts and paths, never sensor frames.
     from joblib.externals.loky import ProcessPoolExecutor
-    executor = ProcessPoolExecutor(max_workers=workers, env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
-                                                            "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"})
+    from joblib.externals.loky.backend.context import get_context
+
+    context = get_context("loky")
+    messages = context.Queue(maxsize=2 * workers) if progress else None
     try:
-        pending = {executor.submit(_parse_worker, source, parts[i], mapping, chunksize, bool(progress)): i
-                   for i, source in enumerate(sources)}
-        while pending:
-            completed, _ = wait(pending, timeout=.5, return_when=FIRST_COMPLETED)
-            for future in completed:
-                index = pending.pop(future)
-                results[index] = future.result()
-                update(index, results[index]["file"]["rows"], done=True)
-            if progress:
-                for index in pending.values():
-                    rows = read_json(parts[index].with_suffix(".progress.json"), 0)
-                    if rows > counts[index]:
-                        update(index, rows)
-    except BaseException:
-        # Stop pending I/O before the parent removes the transactional folder.
-        executor.shutdown(wait=True, kill_workers=True)
-        raise
-    executor.shutdown(wait=True)
+        executor = ProcessPoolExecutor(
+            max_workers=workers, context=context, initializer=_init_import_worker, initargs=(messages,),
+            env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"})
+        try:
+            pending = {executor.submit(_parse_worker, i, source, parts[i], mapping, chunksize): i
+                       for i, source in enumerate(sources)}
+            while pending:
+                completed, _ = wait(pending, timeout=.5, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    index = pending.pop(future)
+                    results[index] = future.result()
+                    update(index, results[index]["file"]["rows"], done=True)
+                if messages is not None:
+                    while True:
+                        try:
+                            index, rows = messages.get_nowait()
+                        except Empty:
+                            break
+                        if results[index] is None and rows > counts[index]:
+                            update(index, rows)
+        except BaseException:
+            # Stop pending I/O before the parent removes the transactional folder.
+            executor.shutdown(wait=True, kill_workers=True)
+            raise
+        executor.shutdown(wait=True)
+    finally:
+        if messages is not None:
+            messages.close()
+            messages.join_thread()
     return results
 
 

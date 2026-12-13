@@ -1,6 +1,7 @@
 """Revised TXT ingestion must preserve timing/context and source identity."""
 from pathlib import Path
 import csv
+import errno
 import json
 import zipfile
 
@@ -235,4 +236,44 @@ def test_failed_parallel_callback_leaves_no_partial_import(inputs, monkeypatch):
         raise RuntimeError("Stop import")
     with pytest.raises(RuntimeError, match="Stop import"):
         rd.import_revision_dataset(raw, output, explanation, chunksize=2, progress=cancelled)
+    assert list(output.parent.iterdir()) == []
+
+
+def test_parallel_progress_works_when_windows_denies_progress_file_access(inputs, monkeypatch):
+    raw, explanation, output = inputs
+    paths = [source(raw / "032_DT1.txt"), source(raw / "168_DT2.txt"),
+             source(raw / "172_DT3.txt", codes=["1", "2"])]
+    monkeypatch.setattr(rd, "_import_workers", lambda *_: 2)
+    original_open = Path.open
+
+    def open_with_progress_lock(path, *args, **kwargs):
+        if path.name.endswith(".progress.json"):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_progress_lock)
+    updates = []
+
+    def observe(update):
+        # This also checks the worker side when a small file finishes before polling.
+        assert not list(output.parent.glob(".revision-import-*/*.progress.json"))
+        updates.append(update)
+
+    imported = rd.import_revision_dataset(raw, output, explanation, chunksize=1, progress=observe)
+    assert imported["audit"]["rows"] == 10
+    assert [file["sha256"] for file in imported["provenance"]["files"]] == [digest(path) for path in paths]
+    assert {update["workers"] for update in updates} == {2}
+    assert {update["file_index"] for update in updates} == {1, 2, 3}
+    assert all(a["rows"] <= b["rows"] for a, b in zip(updates, updates[1:]))
+    assert updates[-1]["completed"] == 3 and updates[-1]["rows"] == 10
+
+
+def test_parallel_import_reports_worker_data_error_and_discards_partial_output(inputs, monkeypatch):
+    raw, explanation, output = inputs
+    source(raw / "032_DT1.txt")
+    source(raw / "168_DT2.txt", codes=["1", "99"])
+    monkeypatch.setattr(rd, "_import_workers", lambda *_: 2)
+
+    with pytest.raises(ValueError, match=r"Unknown Marked event codes in 168_DT2\.txt"):
+        rd.import_revision_dataset(raw, output, explanation, chunksize=1, progress=lambda _: None)
     assert list(output.parent.iterdir()) == []
