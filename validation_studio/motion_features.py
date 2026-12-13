@@ -8,6 +8,8 @@ They describe the exported timestamped signal, not a verified gait frequency.
 from __future__ import annotations
 
 import numpy as np
+
+from .feature_parallel import bounded_map
 from .multitemporal_features import _vector_angles
 
 MOTION_WIDTHS = (1, 3, 10)
@@ -155,8 +157,42 @@ def _gait_spectrum(axes, frequencies, band):
     return np.where(total > 1e-18, peak, np.nan), share
 
 
+def _window_nanmean(values):
+    count = np.count_nonzero(~np.isnan(values), axis=1)
+    total = np.nansum(values, axis=1)
+    return np.divide(total, count, out=np.full_like(total, np.nan), where=count > 0)
+
+
+def _window_p95(values):
+    # np.nanpercentile(axis=1) dispatches a Python function for every row,
+    # even when all samples are present. Batch windows of equal valid length.
+    present = ~np.isnan(values)
+    if present.all():
+        return np.percentile(values, 95, axis=1)
+    counts = present.sum(axis=1)
+    result = np.full(len(values), np.nan)
+    for count in np.unique(counts[counts > 0]):
+        rows = counts == count
+        samples = values[rows]
+        if count != values.shape[1]:
+            samples = samples[present[rows]].reshape(-1, count)
+        result[rows] = np.percentile(samples, 95, axis=1)
+    return result
+
+
+def _window_blocks(counts, valid, workers):
+    # Bound temporary sample matrices per worker, including with one long run.
+    windows_per_worker = min(4096, max(512, (int(valid.sum()) + workers - 1) // workers))
+    for size in np.unique(counts[valid]):
+        block_size = max(1, min(windows_per_worker, 400_000 // int(size)))
+        chosen = np.flatnonzero(valid & (counts == size))
+        for offset in range(0, len(chosen), block_size):
+            yield size, chosen[offset:offset + block_size]
+
+
 def build_motion_features(times, sample_ends, acc, static, window_starts, window_ends, check_cancel=None,
-                          *, relative_posture=False, raw_gait_acc=None):
+                          *, relative_posture=False, raw_gait_acc=None, workers=1):
+    workers = max(1, int(workers))
     times = np.asarray(times, dtype=np.int64)
     sample_ends = np.asarray(sample_ends, dtype=np.int64)
     relative = (times-times[0]).astype(float)/1e9
@@ -202,73 +238,74 @@ def build_motion_features(times, sample_ends, acc, static, window_starts, window
         for group, additions in _extensions(switches, width):
             for name in additions:
                 feature[f"{group}_{width}s__{name}"] = np.full(len(center), np.nan)
-        for size in np.unique(count[valid]):
-            chosen = np.flatnonzero(valid & (count == size))
-            for offset in range(0, len(chosen), 4096):
-                if check_cancel:
-                    check_cancel()
-                ix = chosen[offset:offset+4096]
-                positions = left[ix,None] + np.arange(size)
-                if relative_posture and width > 1:
-                    block = _relative_posture(times[positions], static_units[positions],
-                                              acc[positions]-static[positions], window_starts[ix], window_ends[ix])
-                    for name, column in block.items():
-                        feature[f"posture_{width}s__{name}"][ix] = column
-                if raw_gait_acc is not None and width <= 3:
-                    raw = raw_magnitude[positions]
-                    feature[f"gait_{width}s__peak_jerk"][ix] = raw_jerk[positions[:, :-1]].max(axis=1)
-                    feature[f"gait_{width}s__dynamic_peak"][ix] = raw_dynamic[positions].max(axis=1)
-                    feature[f"gait_{width}s__sg_residual_rms"][ix] = np.sqrt(residual_energy[positions].mean(axis=1))
-                    feature[f"gait_{width}s__peak_excess"][ix] = raw.max(axis=1)-np.median(raw, axis=1)
-                mag, dyn, j, turn = magnitude[positions], dynamic[positions], jerk[positions], turning[positions]
-                q25, q50, q75, q95 = np.percentile(mag, [25,50,75,95], axis=1)
-                means = np.mean(mag, axis=1)
-                rms = np.sqrt(np.mean(dyn*dyn, axis=1))
-                values["acc_magnitude_iqr"][ix] = q75-q25
-                values["acc_burst_p95"][ix] = q95-q50
-                values["acc_magnitude_range"][ix] = np.ptp(mag, axis=1)
-                values["acc_magnitude_cv"][ix] = np.divide(np.std(mag, axis=1), means, out=np.full(len(ix), np.nan), where=means>1e-12)
-                values["dynamic_rms"][ix] = rms
-                values["dynamic_crest"][ix] = np.divide(np.max(dyn, axis=1), rms, out=np.full(len(ix), np.nan), where=rms>1e-12)
-                import warnings
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", RuntimeWarning)
-                    values["jerk_rms"][ix] = np.sqrt(np.nanmean(j*j, axis=1))
-                    values["jerk_p95"][ix] = np.nanpercentile(j, 95, axis=1)
-                    values["direction_turn_mean"][ix] = np.nanmean(turn, axis=1)
-                    values["direction_turn_p95"][ix] = np.nanpercentile(turn, 95, axis=1)
-                    if width == 1:
-                        values["static_direction_dispersion"][ix] = 1-np.linalg.norm(np.nanmean(static_units[positions], axis=1), axis=1)
-                        values["static_vector_rms"][ix] = np.sqrt(np.sum(np.var(static[positions], axis=1), axis=1))
+
+        def summarize(block):
+            size, ix = block
+            positions = left[ix,None] + np.arange(size)
+            if relative_posture and width > 1:
+                posture = _relative_posture(times[positions], static_units[positions],
+                                          acc[positions]-static[positions], window_starts[ix], window_ends[ix])
+                for name, column in posture.items():
+                    feature[f"posture_{width}s__{name}"][ix] = column
+            if raw_gait_acc is not None and width <= 3:
+                raw = raw_magnitude[positions]
+                feature[f"gait_{width}s__peak_jerk"][ix] = raw_jerk[positions[:, :-1]].max(axis=1)
+                feature[f"gait_{width}s__dynamic_peak"][ix] = raw_dynamic[positions].max(axis=1)
+                feature[f"gait_{width}s__sg_residual_rms"][ix] = np.sqrt(residual_energy[positions].mean(axis=1))
+                feature[f"gait_{width}s__peak_excess"][ix] = raw.max(axis=1)-np.median(raw, axis=1)
+            mag, dyn, j, turn = magnitude[positions], dynamic[positions], jerk[positions], turning[positions]
+            q25, q50, q75, q95 = np.percentile(mag, [25,50,75,95], axis=1)
+            means = np.mean(mag, axis=1)
+            rms = np.sqrt(np.mean(dyn*dyn, axis=1))
+            values["acc_magnitude_iqr"][ix] = q75-q25
+            values["acc_burst_p95"][ix] = q95-q50
+            values["acc_magnitude_range"][ix] = np.ptp(mag, axis=1)
+            values["acc_magnitude_cv"][ix] = np.divide(np.std(mag, axis=1), means, out=np.full(len(ix), np.nan), where=means>1e-12)
+            values["dynamic_rms"][ix] = rms
+            values["dynamic_crest"][ix] = np.divide(np.max(dyn, axis=1), rms, out=np.full(len(ix), np.nan), where=rms>1e-12)
+            values["jerk_rms"][ix] = np.sqrt(_window_nanmean(j*j))
+            values["jerk_p95"][ix] = _window_p95(j)
+            values["direction_turn_mean"][ix] = _window_nanmean(turn)
+            values["direction_turn_p95"][ix] = _window_p95(turn)
+            if width == 1:
+                values["static_direction_dispersion"][ix] = 1-np.linalg.norm(_window_nanmean(static_units[positions]), axis=1)
+                values["static_vector_rms"][ix] = np.sqrt(np.sum(np.var(static[positions], axis=1), axis=1))
+
+        active_workers = min(workers, max(1, int(valid.sum()) // 512))
+        for _ in bounded_map(summarize, _window_blocks(count, valid, active_workers), active_workers):
+            if check_cancel:
+                check_cancel()
         if width > 1:
             uleft = np.searchsorted(uniform_times, (wanted_left-times[0])/1e9, side="left")
             uright = np.searchsorted(uniform_times, (wanted_right-times[0])/1e9, side="left")
             ucount = uright-uleft
             spectral_valid = valid & (ucount >= round(.8*width*10))
-            for size in np.unique(ucount[spectral_valid]):
-                selected = np.flatnonzero(spectral_valid & (ucount == size))
+
+            def spectrum(block):
+                size, ix = block
                 frequencies = np.fft.rfftfreq(int(size), .1)
                 band = (frequencies >= .3) & (frequencies <= freq_max)
                 if not band.any():
-                    continue
-                for offset in range(0, len(selected), 4096):
-                    if check_cancel:
-                        check_cancel()
-                    ix = selected[offset:offset+4096]
-                    if raw_gait_acc is not None and width == 3:
-                        axes = uniform_axes[uleft[ix, None]+np.arange(size)]
-                        peak, share = _gait_spectrum(axes, frequencies, band)
-                        feature["gait_3s__dominant_frequency"][ix] = peak
-                        feature["gait_3s__upper_band_share"][ix] = share
-                    x = uniform_dynamic[uleft[ix,None]+np.arange(size)]
-                    x = (x-np.mean(x, axis=1, keepdims=True))*np.hanning(int(size))
-                    power = np.abs(np.fft.rfft(x, axis=1))**2
-                    total = np.sum(power[:,1:], axis=1)
-                    peaks = np.argmax(power[:,band], axis=1)
-                    maximum = power[:,band][np.arange(len(ix)), peaks]
-                    nonzero = total > 1e-18
-                    values["periodicity_strength"][ix[nonzero]] = maximum[nonzero]/total[nonzero]
-                    values["dominant_frequency"][ix[nonzero]] = frequencies[band][peaks[nonzero]]
+                    return
+                if raw_gait_acc is not None and width == 3:
+                    axes = uniform_axes[uleft[ix, None]+np.arange(size)]
+                    peak, share = _gait_spectrum(axes, frequencies, band)
+                    feature["gait_3s__dominant_frequency"][ix] = peak
+                    feature["gait_3s__upper_band_share"][ix] = share
+                x = uniform_dynamic[uleft[ix,None]+np.arange(size)]
+                x = (x-np.mean(x, axis=1, keepdims=True))*np.hanning(int(size))
+                power = np.abs(np.fft.rfft(x, axis=1))**2
+                total = np.sum(power[:,1:], axis=1)
+                peaks = np.argmax(power[:,band], axis=1)
+                maximum = power[:,band][np.arange(len(ix)), peaks]
+                nonzero = total > 1e-18
+                values["periodicity_strength"][ix[nonzero]] = maximum[nonzero]/total[nonzero]
+                values["dominant_frequency"][ix[nonzero]] = frequencies[band][peaks[nonzero]]
+
+            active_workers = min(workers, max(1, int(spectral_valid.sum()) // 512))
+            for _ in bounded_map(spectrum, _window_blocks(ucount, spectral_valid, active_workers), active_workers):
+                if check_cancel:
+                    check_cancel()
         feature.update({f"motion_{width}s__{key}": value for key,value in values.items()})
         metadata[f"motion_{width}s_fraction"] = coverage
         metadata[f"motion_{width}s_available"] = valid

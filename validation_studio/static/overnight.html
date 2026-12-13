@@ -71,7 +71,7 @@
           <label>Quick holdout<select id="wb-screening-count"><option value="1" selected>Most typical animal</option><option value="2">2 animals</option><option value="3">3 animals</option></select></label>
           <label>CV tuning trials per fold<input id="wb-trials" type="number" min="1" max="100" step="1" value="12"></label>
           <label>Inner tuning folds<input id="wb-inner-splits" type="number" min="2" max="6" step="1" value="3"></label>
-          <label>Threads per model<input id="wb-threads" type="number" min="1" max="256" step="1" value="2"></label>
+          <label>CPU threads for features and models<input id="wb-threads" type="number" min="1" max="256" step="1" value="2"></label>
         </div><p class="small muted">Studio ranks animals by how closely their behavior proportions match the other animals’ average. It preserves every observed class in training. Quick fits use fixed settings. Temporal reviewer checks use one within-animal time block split. Each new run records its source and settings.</p></details>
       </section>
       <section id="wb-current-panel" class="card wb-current" aria-labelledby="wb-current-title">

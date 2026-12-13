@@ -191,6 +191,39 @@ def test_changed_raw_source_is_not_silently_reused_by_registered_dataset(lab):
         assert len(Process.calls) == 1
 
 
+def test_restarted_workbench_reuses_registered_rows_and_reimports_changed_txt(lab, monkeypatch):
+    from validation_studio import engine
+
+    root, raw, _ = lab
+
+    def start():
+        with connect(root) as client:
+            client.headers["X-Studio-Token"] = client.get("/api/bootstrap").json()["session_token"]
+            response = client.post("/api/workbench/start", json={
+                "experiment_ids": ["local"], "auto_cv": False, "fresh_run": True})
+            assert response.status_code == 200
+            result = wait_preparation(client)["preparation"]
+            assert result["status"] == "completed", result
+            return result
+
+    initial = start()
+
+    def unexpected_read(*args, **kwargs):
+        raise AssertionError("Restart reparsed unchanged data")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(revision_data, "import_revision_dataset", unexpected_read)
+        patch.setattr(engine, "_read_csv", unexpected_read)
+        restarted = start()
+    assert restarted["dataset_id"] == initial["dataset_id"]
+    assert restarted["run_id"] != initial["run_id"]
+
+    raw[0].write_bytes(source_bytes(1, replacement=".9"))
+    changed = start()
+    assert changed["dataset_id"] != initial["dataset_id"]
+    assert len(list((root / "datasets").glob("*/dataset.json"))) == 2
+
+
 def test_multiple_raw_uploads_register_in_background_without_starting_models(lab):
     root, _, _ = lab
     files = [("files", (f"032_DT{number}.txt", source_bytes(number), "text/plain")) for number in range(1, 8)]

@@ -103,3 +103,81 @@ def test_sharing_pure_targets_does_not_pool_before_eligibility(source):
             pd.testing.assert_frame_equal(current.meta, original.meta, check_exact=True)
             np.testing.assert_array_equal(current.y, original.y)
     assert len(cache["batches"]) == 1
+
+
+def test_audited_source_reused_across_all_paper_screens(source, monkeypatch):
+    import pandas as pd
+    from validation_studio import engine
+
+    path, dataset = source
+    stages = workbench.build_plan(path, dataset)["stages"]
+    original = engine._prepare
+    preparations = []
+
+    def counted(*args, **kwargs):
+        preparations.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_prepare", counted)
+    cache = {}
+    for stage in stages:
+        config = stage["config"]
+        frame, audit = screening._prepared(path, config, dataset["sha256"], cache)
+        direct, fresh_audit = original(path, config)
+        assert audit == fresh_audit, stage["id"]
+        pd.testing.assert_frame_equal(frame, direct, check_exact=True)
+    assert len(preparations) == 1
+
+
+def test_cached_source_requires_validation_of_newly_enabled_magnetic_inputs(source):
+    import pandas as pd
+    from validation_studio.runtime import digest
+
+    path, dataset = source
+    stages = {s["id"]: s["config"] for s in workbench.build_plan(path, dataset)["stages"]}
+    bad = pd.read_csv(path)
+    bad["Mag_x"] = "unavailable"
+    bad.to_csv(path, index=False)
+    sha = digest(path)
+    cache = {}
+    _, audit = screening._prepared(path, stages["motion-no-mag"], sha, cache)
+    assert audit["ok"]
+    _, audit = screening._prepared(path, stages["motion"], sha, cache)
+    assert not audit["ok"]
+    assert any(row["code"] == "invalid_sensor" for row in audit["errors"])
+
+
+def test_cached_source_and_feature_matrices_follow_input_mapping(source):
+    from copy import deepcopy
+
+    path, dataset = source
+    config = workbench.build_plan(path, dataset)["stages"][0]["config"]
+    cache = {}
+    frame, audit = screening._prepared(path, config, dataset["sha256"], cache)
+    assert audit["ok"]
+    cache["batches"] = {"old_mapping": object()}
+    swapped = deepcopy(config)
+    swapped["columns"].update(acc_x="Acc_y", acc_y="Acc_x")
+    changed, audit = screening._prepared(path, swapped, dataset["sha256"], cache)
+    assert audit["ok"] and changed["acc_x"].equals(frame["acc_y"])
+    assert "batches" not in cache
+
+
+def test_cached_source_respects_decimal_parser(source):
+    from copy import deepcopy
+    import pandas as pd
+    from validation_studio.runtime import digest
+
+    path, dataset = source
+    config = workbench.build_plan(path, dataset)["stages"][0]["config"]
+    raw = pd.read_csv(path)
+    raw["Acc_x"] = "1,25"
+    raw.to_csv(path, index=False)
+    sha = digest(path)
+    comma = deepcopy(config)
+    comma["metadata"]["decimal_separator"] = ","
+    cache = {}
+    frame, audit = screening._prepared(path, comma, sha, cache)
+    assert audit["ok"] and frame["acc_x"].eq(1.25).all()
+    _, audit = screening._prepared(path, config, sha, cache)
+    assert any(row["code"] == "invalid_sensor" for row in audit["errors"])

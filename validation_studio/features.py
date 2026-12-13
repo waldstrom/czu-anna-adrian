@@ -6,8 +6,11 @@ even an inner-validation partition cannot borrow signal from its complement.
 """
 from __future__ import annotations
 
+from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass
 import json
+import warnings
 from typing import Callable
 
 import numpy as np
@@ -20,6 +23,7 @@ from .multitemporal_features import (build_context_features, context_config_erro
                                     context_diagnostics, context_feature_spec, context_widths,
                                     context_width_text)
 from .motion_features import motion_feature_spec, build_motion_features
+from .feature_parallel import bounded_map, feature_budgets
 
 
 @dataclass
@@ -28,6 +32,48 @@ class FeatureBatch:
     y: np.ndarray
     meta: pd.DataFrame
     diagnostics: dict
+
+
+def combine_batches(batches, config):
+    # Never expose mutable cache entries, even for one-animal outer tests.
+    if len(batches) == 1:
+        return deepcopy(batches[0])
+    used = [b for b in batches if len(b.y)] or [batches[0]]
+    X = pd.concat([b.X for b in used], ignore_index=True)
+    meta = pd.concat([b.meta for b in used], ignore_index=True)
+    y = np.concatenate([b.y for b in used])
+    diagnostics = deepcopy(batches[0].diagnostics)
+    for key in ("raw_rows", "windows", "transition_windows_dropped", "tie_windows_dropped",
+                "short_runs", "runs", "empty_time_windows_dropped", "unlabelled_windows_dropped",
+                "nan_features", "augmented_training_windows"):
+        diagnostics[key] = sum(b.diagnostics[key] for b in batches)
+    counts = Counter()
+    for batch in batches:
+        counts.update(batch.diagnostics["sample_count_histogram"])
+    diagnostics["sample_count_histogram"] = dict(counts)
+    if "multitemporal" in diagnostics:
+        # Recalculate means on the original ordered windows, avoiding even a
+        # small numerical difference from averaging per-animal means.
+        diagnostics["multitemporal"] = context_diagnostics(meta, config)
+    if "motion" in diagnostics:
+        available = diagnostics["motion"]["availability"]
+        for width in available:
+            available[width] = sum(b.diagnostics["motion"]["availability"][width] for b in batches)
+    return FeatureBatch(X, y, meta, diagnostics)
+
+
+def target_mask(labels, config):
+    """Apply annotation normalization once per distinct source label."""
+    values = pd.Series(labels, copy=False)
+    distinct = pd.Series(values.unique())
+    normalized = distinct.astype(str).str.strip().str.casefold()
+    if config.get("unlabelled_policy") == "context_only":
+        exclude = normalized.isin(["other", "not labelled", "unlabelled"]) | normalized.str.fullmatch(r"0(?:\.0+)?")
+    elif config["other_policy"] == "exclude":
+        exclude = normalized.eq("other")
+    else:
+        return pd.Series(True, index=values.index)
+    return ~values.isin(distinct[exclude])
 
 
 def effective_sensor_flags(config: dict) -> dict:
@@ -121,6 +167,26 @@ def _local_feature_spec(config: dict) -> list[dict]:
     return result
 
 
+def _window_bout_ids(run, starts, ends, labels):
+    """Serialize each single-bout ID once; resolve label-specific overlaps exactly."""
+    bouts = run["_bout"].to_numpy(dtype=str)
+    runs = np.r_[0, np.cumsum(bouts[1:] != bouts[:-1])]
+    single = runs[starts] == runs[ends - 1]
+    result = np.empty(len(starts), dtype=object)
+    if single.any():
+        codes, names = pd.factorize(bouts[starts[single]], sort=False)
+        encoded = np.asarray([json.dumps([name], separators=(",", ":")) for name in names],
+                             dtype=object)
+        result[single] = encoded[codes]
+    if not single.all():
+        raw_labels = run["_label"].to_numpy(dtype=str)
+        for i in np.flatnonzero(~single):
+            a, b = starts[i], ends[i]
+            matching = bouts[a:b][raw_labels[a:b] == labels[i]]
+            result[i] = json.dumps(np.unique(matching).tolist(), separators=(",", ":"))
+    return result
+
+
 def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | None = None, *, training=False) -> FeatureBatch:
     """Build fixed-size features without crossing any raw partition boundary.
 
@@ -132,7 +198,12 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     if errors:
         raise ValueError("; ".join(errors))
     if config.get("timestamp_policy") in {"uniform_within_second", "exact_elapsed"}:
-        batch = _extract_reconstructed_features(rows, config, check_cancel, training=training)
+        # scipy reports catastrophic cancellation for the documented missing
+        # higher moments of nearly constant windows. Install this filter once
+        # in the caller, never in concurrently running window jobs.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="Precision loss occurred.*", category=RuntimeWarning)
+            batch = _elapsed_batch(rows, config, check_cancel, training)
         if config.get("label_pooling", "off") == "locomotion" and len(batch.y):
             batch.meta["original_label"] = batch.y.copy()
             batch.y = np.where(np.isin(batch.y, ["Running", "Trotting"]), "Fast locomotion", batch.y)
@@ -232,7 +303,6 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
             if n >= 4:
                 values["median"] = np.median(windows, axis=-1)
                 # Standardised moments are undefined for constant channels.
-                import warnings
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", RuntimeWarning)
                     values["skewness"] = skew(windows, axis=-1, bias=False)
@@ -255,11 +325,7 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
             right_radius = static_right + sg - 1
             support_first = retained[np.maximum(0, starts - left_radius)]
             support_last = retained[np.minimum(len(retained) - 1, starts + n - 1 + right_radius)]
-            bout_ids = []
-            raw_bouts, raw_labels = run["_bout"].to_numpy(dtype=str), run["_label"].to_numpy(dtype=str)
-            for rs, label in zip(raw_starts, labels):
-                selected = raw_bouts[rs:rs+nraw][raw_labels[rs:rs+nraw] == label]
-                bout_ids.append(json.dumps(np.unique(selected).tolist(), separators=(",", ":")))
+            bout_ids = _window_bout_ids(run, raw_starts, raw_starts + nraw, labels)
             meta = pd.DataFrame({"animal_id": start_rows["_animal"].to_numpy(),
                 "session_id": start_rows["_session"].to_numpy(), "segment_id": start_rows["_segment"].to_numpy(),
                 "timestamp": start_rows["_timestamp"].astype(str).to_numpy(),
@@ -281,7 +347,68 @@ def extract_features(rows: pd.DataFrame, config: dict, check_cancel: Callable | 
     return FeatureBatch(X, y, meta, diagnostic)
 
 
-def _reconstructed_geometry(rows, config, check_cancel=None, *, training=False):
+def ordered_rows(rows):
+    """Use canonical order directly or stably sort arbitrary raw partitions."""
+    segments = rows["_segment"].to_numpy()
+    ordinals = rows["_ordinal"].to_numpy()
+    if (np.any(segments[1:] < segments[:-1]) or
+            np.any((segments[1:] == segments[:-1]) & (ordinals[1:] < ordinals[:-1]))):
+        return rows.sort_values(["_segment", "_ordinal"], kind="stable")
+    return rows
+
+
+def _run_bounds(ordered):
+    segments = ordered["_segment"].to_numpy()
+    ordinals = ordered["_ordinal"].to_numpy()
+    breaks = (segments[1:] != segments[:-1]) | (np.diff(ordinals) != 1)
+    return np.r_[0, np.flatnonzero(breaks) + 1, len(ordered)]
+
+
+# A task needs enough native samples to amortize DataFrame and thread overhead.
+_MIN_ROWS_PER_WORKER = 16_384
+_MIN_PARALLEL_RUN_ROWS = 65_536
+
+
+def _elapsed_batch(rows, config, check_cancel, training):
+    ordered = ordered_rows(rows)
+    threads = int(config.get("tuning", {}).get("threads", 1))
+    budget = max(1, min(threads, len(ordered) // _MIN_ROWS_PER_WORKER))
+    bounds = _run_bounds(ordered)
+    longest_run = int(np.diff(bounds).max())
+    # Short recordings mainly dispatch small pandas/NumPy operations. Thread
+    # pools for these cost more than the useful parallel work they expose.
+    if longest_run < _MIN_PARALLEL_RUN_ROWS:
+        budget = 1
+    if budget > 1:
+        budget, concurrent_runs = feature_budgets(budget, longest_run)
+    else:
+        concurrent_runs = 1
+    if concurrent_runs == 1 or len(bounds) == 2:
+        return _extract_reconstructed_features(ordered, config, check_cancel, training=training,
+                                               bounds=bounds, workers=budget)
+
+    # Use only real run boundaries. Divide the remaining CPU budget between
+    # simultaneous partitions so long recordings can also parallelize their
+    # context and motion windows without restarting any filters at chunk edges.
+    targets = np.linspace(0, len(ordered), concurrent_runs + 1)
+    split_indices = np.unique(np.searchsorted(bounds, targets))
+    partitions = list(zip(split_indices[:-1], split_indices[1:]))
+    lengths = np.diff(bounds[split_indices])
+    slots = np.ones(len(partitions), dtype=int)
+    for _ in range(budget - len(partitions)):
+        slots[np.argmax(lengths / slots)] += 1
+
+    def build(item):
+        (first, last), workers = item
+        start, stop = bounds[first], bounds[last]
+        return _extract_reconstructed_features(ordered.iloc[start:stop], config, check_cancel,
+            training=training, bounds=bounds[first:last + 1] - start, workers=int(workers))
+
+    batches = list(bounded_map(build, zip(partitions, slots), len(partitions)))
+    return batches[0] if len(batches) == 1 else combine_batches(batches, config)
+
+
+def _reconstructed_geometry(rows, config, check_cancel=None, *, training=False, bounds=None):
     """Shared, statistics-free eligibility for elapsed-time windows.
 
     All grids originate at the original segment's declared start. Removed
@@ -295,79 +422,79 @@ def _reconstructed_geometry(rows, config, check_cancel=None, *, training=False):
     stride_ns = max(1, round(float(f["stride_seconds"]) * 1e9))
     augment = training and config.get("training", {}).get("rare_phase_augmentation", False)
     grid_stride_ns = 250_000_000 if augment else stride_ns
-    ordered = rows.sort_values(["_segment", "_ordinal"], kind="stable")
-    for _, group in ordered.groupby("_segment", sort=False):
-        cuts = np.r_[0, np.flatnonzero(np.diff(group["_ordinal"].to_numpy()) != 1) + 1, len(group)]
-        for left, right in zip(cuts[:-1], cuts[1:]):
-            if check_cancel:
-                check_cancel()
-            run = group.iloc[left:right].reset_index(drop=True)
-            retained = np.flatnonzero(run["_ordinal"].to_numpy() % factor == 0)
-            detail = {"runs": 1, "short_runs": 0, "transition_windows_dropped": 0,
-                      "tie_windows_dropped": 0, "empty_time_windows_dropped": 0}
-            result = {"run": run, "retained": retained, "diagnostics": detail, "labels": np.array([], dtype=str)}
-            if len(retained) < int(f["smoothing_samples"]):
-                detail["short_runs"] = 1
-                yield result
-                continue
-            times = run["_time_ns"].to_numpy(dtype=np.int64)
-            anchor = int(run["_segment_start_ns"].iloc[0])
-            first = max(0, (int(times[0]) - anchor + grid_stride_ns - 1) // grid_stride_ns)
-            final_start = int(run["_sample_end_ns"].iloc[-1]) - width_ns
-            if anchor + first * grid_stride_ns > final_start:
-                detail["short_runs"] = 1
-                yield result
-                continue
-            window_starts = np.arange(anchor + first * grid_stride_ns, final_start + 1, grid_stride_ns, dtype=np.int64)
-            window_ends = window_starts + width_ns
-            raw_starts = np.searchsorted(times, window_starts, side="left")
-            raw_ends = np.searchsorted(times, window_ends, side="left")
-            starts = np.searchsorted(retained, raw_starts, side="left")
-            ends = np.searchsorted(retained, raw_ends, side="left")
-            valid = (raw_ends > raw_starts) & (ends > starts)
-            detail["empty_time_windows_dropped"] = int((~valid).sum())
-            raw_starts, raw_ends, starts, ends, window_starts, window_ends = [
-                value[valid] for value in [raw_starts, raw_ends, starts, ends, window_starts, window_ends]]
-            if not len(raw_starts):
-                yield result
-                continue
-            all_labels = run["_label"].to_numpy(dtype=str)
-            transitions = np.r_[0, np.cumsum(all_labels[1:] != all_labels[:-1])]
-            pure = transitions[raw_ends-1] == transitions[raw_starts]
-            labels = all_labels[raw_starts].copy()
-            valid = np.ones(len(labels), dtype=bool)
-            if f["transition_policy"] == "drop":
-                valid = pure
-                detail["transition_windows_dropped"] = int((~pure).sum())
-            else:
-                for i in np.flatnonzero(~pure):
-                    unique, counts = np.unique(all_labels[raw_starts[i]:raw_ends[i]], return_counts=True)
-                    winners = unique[counts == counts.max()]
-                    if len(winners) != 1:
-                        valid[i] = False
-                        detail["tie_windows_dropped"] += 1
-                    else:
-                        labels[i] = winners[0]
-            if config.get("unlabelled_policy") == "context_only":
-                normalized = pd.Series(all_labels).str.strip().str.casefold()
-                target_allowed = ~(normalized.isin(["other", "not labelled", "unlabelled"]) |
-                                   normalized.str.fullmatch(r"0(?:\.0+)?")).to_numpy()
-                invalid_prefix = np.r_[0, np.cumsum(~target_allowed)]
-                target_valid = invalid_prefix[raw_ends] == invalid_prefix[raw_starts]
-                detail["unlabelled_windows_dropped"] = int((valid & ~target_valid).sum())
-                valid &= target_valid
-            if augment:
-                baseline = (window_starts-anchor) % stride_ns == 0
-                epochs = (window_starts-anchor) // stride_ns
-                eligible_epochs = set(zip(epochs[valid & baseline].tolist(), labels[valid & baseline].tolist()))
-                # Additional phases augment supported rare epochs only. They
-                # never create an extra test center or a partially labelled target.
-                additional = np.array([(int(epoch), str(label)) in eligible_epochs
-                    and label in {"Running", "Trotting"} for epoch, label in zip(epochs, labels)])
-                valid &= baseline | additional
-            result.update(dict(zip(["raw_starts", "raw_ends", "starts", "ends", "window_starts", "window_ends", "labels"],
-                [value[valid] for value in [raw_starts, raw_ends, starts, ends, window_starts, window_ends, labels]])))
+    if bounds is None:
+        rows = ordered_rows(rows)
+        bounds = _run_bounds(rows)
+    for left, right in zip(bounds[:-1], bounds[1:]):
+        if left == right:
+            continue
+        if check_cancel:
+            check_cancel()
+        run = rows.iloc[left:right]
+        retained = np.flatnonzero(run["_ordinal"].to_numpy() % factor == 0)
+        detail = {"runs": 1, "short_runs": 0, "transition_windows_dropped": 0,
+                  "tie_windows_dropped": 0, "empty_time_windows_dropped": 0}
+        result = {"run": run, "retained": retained, "diagnostics": detail, "labels": np.array([], dtype=str)}
+        if len(retained) < int(f["smoothing_samples"]):
+            detail["short_runs"] = 1
             yield result
+            continue
+        times = run["_time_ns"].to_numpy(dtype=np.int64)
+        anchor = int(run["_segment_start_ns"].iloc[0])
+        first = max(0, (int(times[0]) - anchor + grid_stride_ns - 1) // grid_stride_ns)
+        final_start = int(run["_sample_end_ns"].iloc[-1]) - width_ns
+        if anchor + first * grid_stride_ns > final_start:
+            detail["short_runs"] = 1
+            yield result
+            continue
+        window_starts = np.arange(anchor + first * grid_stride_ns, final_start + 1, grid_stride_ns, dtype=np.int64)
+        window_ends = window_starts + width_ns
+        raw_starts = np.searchsorted(times, window_starts, side="left")
+        raw_ends = np.searchsorted(times, window_ends, side="left")
+        starts = np.searchsorted(retained, raw_starts, side="left")
+        ends = np.searchsorted(retained, raw_ends, side="left")
+        valid = (raw_ends > raw_starts) & (ends > starts)
+        detail["empty_time_windows_dropped"] = int((~valid).sum())
+        raw_starts, raw_ends, starts, ends, window_starts, window_ends = [
+            value[valid] for value in [raw_starts, raw_ends, starts, ends, window_starts, window_ends]]
+        if not len(raw_starts):
+            yield result
+            continue
+        all_labels = run["_label"].to_numpy(dtype=str)
+        transitions = np.r_[0, np.cumsum(all_labels[1:] != all_labels[:-1])]
+        pure = transitions[raw_ends-1] == transitions[raw_starts]
+        labels = all_labels[raw_starts].copy()
+        valid = np.ones(len(labels), dtype=bool)
+        if f["transition_policy"] == "drop":
+            valid = pure
+            detail["transition_windows_dropped"] = int((~pure).sum())
+        else:
+            for i in np.flatnonzero(~pure):
+                unique, counts = np.unique(all_labels[raw_starts[i]:raw_ends[i]], return_counts=True)
+                winners = unique[counts == counts.max()]
+                if len(winners) != 1:
+                    valid[i] = False
+                    detail["tie_windows_dropped"] += 1
+                else:
+                    labels[i] = winners[0]
+        if config.get("unlabelled_policy") == "context_only":
+            target_allowed = target_mask(run["_label"], config).to_numpy()
+            invalid_prefix = np.r_[0, np.cumsum(~target_allowed)]
+            target_valid = invalid_prefix[raw_ends] == invalid_prefix[raw_starts]
+            detail["unlabelled_windows_dropped"] = int((valid & ~target_valid).sum())
+            valid &= target_valid
+        if augment:
+            baseline = (window_starts-anchor) % stride_ns == 0
+            epochs = (window_starts-anchor) // stride_ns
+            eligible_epochs = set(zip(epochs[valid & baseline].tolist(), labels[valid & baseline].tolist()))
+            # Additional phases augment supported rare epochs only. They
+            # never create an extra test center or a partially labelled target.
+            additional = np.array([(int(epoch), str(label)) in eligible_epochs
+                and label in {"Running", "Trotting"} for epoch, label in zip(epochs, labels)])
+            valid &= baseline | additional
+        result.update(dict(zip(["raw_starts", "raw_ends", "starts", "ends", "window_starts", "window_ends", "labels"],
+            [value[valid] for value in [raw_starts, raw_ends, starts, ends, window_starts, window_ends, labels]])))
+        yield result
 
 
 def count_reconstructed_windows(rows, config):
@@ -375,7 +502,7 @@ def count_reconstructed_windows(rows, config):
     return sum(len(item["labels"]) for item in _reconstructed_geometry(rows, config))
 
 
-def _extract_reconstructed_features(rows, config, check_cancel=None, *, training=False):
+def _extract_reconstructed_features(rows, config, check_cancel=None, *, training=False, bounds=None, workers=1):
     f = config["features"]
     flags = effective_sensor_flags(config)
     static_used = flags["include_vedba"] or bool(f.get("include_pose"))
@@ -392,13 +519,13 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
         "decimation": "optional original-ordinal row thinning by nominal sampling_hz/target_hz; no resampling, interpolation or verified physical target rate",
         "processing_scope": "New processing remains within each assigned continuous run. Windows and static means use assumed reconstructed elapsed time; sample-index SG has variable physical support. Source repeats are retained and flagged, never removed solely for repetition."}
     Xs, ys, metas = [], [], []
-    for geometry in _reconstructed_geometry(rows, config, check_cancel, training=training):
+    for geometry in _reconstructed_geometry(rows, config, check_cancel, training=training, bounds=bounds):
         for key, value in geometry["diagnostics"].items():
             diagnostic[key] += value
         if not len(geometry["labels"]):
             continue
         run, retained = geometry["run"], geometry["retained"]
-        vals = run.iloc[retained]
+        vals = run if len(retained) == len(run) else run.iloc[retained]
         base_names = ["acc_x", "acc_y", "acc_z"] + (["mag_x", "mag_y", "mag_z"] if flags["include_magnetometer"] else [])
         base = vals[base_names].to_numpy(dtype=float)
         raw_motion = f.get("motion") == "motion_v1" and f.get("motion_source", "filtered") == "raw"
@@ -435,23 +562,36 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
         starts, ends = geometry["starts"], geometry["ends"]
         sizes = ends-starts
         features = {item["feature"]: np.full(len(starts), np.nan) for item in local_spec}
-        for size in np.unique(sizes):
-            index = np.flatnonzero(sizes == size)
+
+        def local_statistics(item):
+            size, index = item
             windows = np.lib.stride_tricks.sliding_window_view(matrix, int(size), axis=0)[starts[index]]
             values = {"mean": windows.mean(axis=-1)}
             if size >= 2:
                 values.update(std=windows.std(axis=-1, ddof=1), min=windows.min(axis=-1), max=windows.max(axis=-1))
             if size >= 4:
                 values["median"] = np.median(windows, axis=-1)
-                import warnings
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", RuntimeWarning)
-                    values["skewness"] = skew(windows, axis=-1, bias=False)
-                    values["kurtosis"] = kurtosis(windows, axis=-1, bias=False, fisher=True)
+                values["skewness"] = skew(windows, axis=-1, bias=False)
+                values["kurtosis"] = kurtosis(windows, axis=-1, bias=False, fisher=True)
             for statistic, value in values.items():
                 for j, channel in enumerate(channels):
                     features[channel+"__"+statistic][index] = value[:,j]
-            diagnostic["sample_count_histogram"][str(size)] = diagnostic["sample_count_histogram"].get(str(size), 0) + len(index)
+
+        def local_blocks():
+            histogram = diagnostic["sample_count_histogram"]
+            for size in np.unique(sizes):
+                indices = np.flatnonzero(sizes == size)
+                histogram[str(size)] = histogram.get(str(size), 0) + len(indices)
+                # Limit gathered windows and scipy's temporary moment arrays.
+                max_windows = max(1, 250_000 // (int(size) * len(channels)))
+                block_size = min(max_windows, max(512, (len(indices) + workers - 1) // workers))
+                for offset in range(0, len(indices), block_size):
+                    yield size, indices[offset:offset + block_size]
+
+        local_workers = min(workers, max(1, len(starts) // 512))
+        for _ in bounded_map(local_statistics, local_blocks(), local_workers):
+            if check_cancel:
+                check_cancel()
         left = np.maximum(0, starts-int(f["feature_set"] == "invariant"))
         right = ends-1
         context_meta = {}
@@ -465,7 +605,7 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
                 retained_times, vals["_sample_end_ns"].to_numpy(dtype=np.int64),
                 acc, base[:,3:6] if flags["include_magnetometer"] else None,
                 signal["vedba"], geometry["window_starts"], geometry["window_ends"],
-                widths=context_widths(f))
+                widths=context_widths(f), workers=workers, check_cancel=check_cancel)
             features.update(extra)
             left, right = np.minimum(left, context_left), np.maximum(right, context_right)
         if f.get("motion", "off") == "motion_v1":
@@ -479,7 +619,7 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
             extra, motion_meta, motion_left, motion_right = build_motion_features(
                 retained_times, vals["_sample_end_ns"].to_numpy(dtype=np.int64),
                 motion_acc, motion_static, geometry["window_starts"], geometry["window_ends"], check_cancel,
-                relative_posture=f.get("relative_posture", False),
+                relative_posture=f.get("relative_posture", False), workers=workers,
                 raw_gait_acc=raw_acc if f.get("raw_gait") else None)
             features.update(extra)
             context_meta.update(motion_meta)
@@ -493,14 +633,12 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
         left = retained[np.maximum(0, left-(sg-1))]
         right = retained[np.minimum(len(retained)-1, right+(sg-1))]
         raw_starts, raw_ends, labels = geometry["raw_starts"], geometry["raw_ends"], geometry["labels"]
-        start_rows, end_rows = run.iloc[raw_starts], run.iloc[raw_ends-1]
-        bouts, raw_labels = run["_bout"].to_numpy(dtype=str), run["_label"].to_numpy(dtype=str)
-        bout_ids = [json.dumps(np.unique(bouts[a:b][raw_labels[a:b] == label]).tolist(), separators=(",", ":"))
-                    for a,b,label in zip(raw_starts, raw_ends, labels)]
-        meta = pd.DataFrame({"animal_id": start_rows["_animal"].to_numpy(), "session_id": start_rows["_session"].to_numpy(),
-            "segment_id": start_rows["_segment"].to_numpy(), "timestamp": pd.to_datetime(geometry["window_starts"], utc=True).astype(str),
-            "raw_start_row": start_rows["_row_id"].to_numpy(), "raw_end_row": end_rows["_row_id"].to_numpy(),
-            "support_start_row": run.iloc[left]["_row_id"].to_numpy(), "support_end_row": run.iloc[right]["_row_id"].to_numpy(),
+        row_ids = run["_row_id"].to_numpy()
+        bout_ids = _window_bout_ids(run, raw_starts, raw_ends, labels)
+        meta = pd.DataFrame({"animal_id": run["_animal"].to_numpy()[raw_starts], "session_id": run["_session"].to_numpy()[raw_starts],
+            "segment_id": run["_segment"].to_numpy()[raw_starts], "timestamp": pd.to_datetime(geometry["window_starts"], utc=True).astype(str),
+            "raw_start_row": row_ids[raw_starts], "raw_end_row": row_ids[raw_ends - 1],
+            "support_start_row": row_ids[left], "support_end_row": row_ids[right],
             "processing_run_start_row": int(run["_row_id"].iloc[0]), "processing_run_end_row": int(run["_row_id"].iloc[-1]),
             "bout_ids": bout_ids, "label": labels, "window_seconds": f["window_seconds"],
             "samples_per_window": sizes, "raw_samples_per_window": raw_ends-raw_starts,

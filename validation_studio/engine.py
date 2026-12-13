@@ -34,7 +34,8 @@ from sklearn.metrics import f1_score
 from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 from sklearn.preprocessing import LabelEncoder
 
-from .features import FeatureBatch, extract_features, feature_spec, effective_sensor_flags, context_description
+from .features import (FeatureBatch, extract_features, feature_spec, effective_sensor_flags,
+                       context_description, ordered_rows, target_mask as _target_mask)
 from .multitemporal_features import context_config_errors
 from .motion_features import motion_feature_spec
 from .metrics import evaluate, cluster_bootstrap, paired_comparison, finite
@@ -171,7 +172,7 @@ def _validation_output_lock(out):
 def _checkpoint_source_fingerprint():
     """Numerical implementation and package versions required for safe reuse."""
     root = Path(__file__).resolve().parent
-    modules = ["engine.py", "features.py", "multitemporal_features.py", "motion_features.py", "importance.py", "metrics.py", "study_data.py", "__init__.py"]
+    modules = ["engine.py", "prepared_cache.py", "source_identity.py", "features.py", "feature_parallel.py", "multitemporal_features.py", "motion_features.py", "importance.py", "metrics.py", "study_data.py", "__init__.py"]
     if (root / "animal_cache.py").is_file():
         modules.append("animal_cache.py")
     packages = {}
@@ -273,7 +274,7 @@ def _save_fold_checkpoint(out, identity, fold, models, state, predictions, check
     os.replace(pending, destination)
 
 
-def _csv_info(path):
+def _csv_info(path, *, source_sha256=None):
     path = Path(path)
     if not path.is_file():
         raise ValueError("The selected input file does not exist.")
@@ -291,7 +292,7 @@ def _csv_info(path):
     except csv.Error:
         delimiter = ","
     return {"name": path.name, "size_bytes": path.stat().st_size,
-            "sha256": _sha(path), "delimiter": delimiter, "encoding": encoding}
+            "sha256": source_sha256 or _sha(path), "delimiter": delimiter, "encoding": encoding}
 
 
 def _read_csv(path, info=None, **kwargs):
@@ -435,7 +436,114 @@ def _config_errors(config):
     return errors
 
 
-def _prepare(path, supplied, for_inference=False):
+def _raw_cache_key(config, sha, with_mag):
+    # Bump the parser version when source interpretation or raw audit semantics change.
+    settings = {name: config[name] for name in (
+        "columns", "timestamp_format", "timestamp_policy", "animal_id_policy", "expected_animals",
+        "sampling_hz", "input_stage", "other_policy", "unlabelled_policy")}
+    settings.update(parser_version=1, pandas=pd.__version__, numpy=np.__version__, sha256=sha,
+                    magnetometer=with_mag, decimal_comma=config["metadata"].get("decimal_separator") == ",")
+    return hashlib.sha256(json.dumps(_jsonable(settings), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _csv_header(path, source_sha256=None):
+    info = _csv_info(path, source_sha256=source_sha256)
+    return info, list(_read_csv(path, info, nrows=0).columns)
+
+
+def _resolved_mapping(mapping, columns):
+    result = mapping.copy()
+    for name, suggested in _suggest(columns).items():
+        if result.get(name) in {None, ""}:
+            result[name] = suggested
+    return result
+
+
+def _block_ids(frame, block_seconds):
+    elapsed = (frame["_time_ns"] - frame["_segment_start_ns"]) / 1e9
+    numbers = np.floor(elapsed / float(block_seconds)).astype(int)
+    starts = frame["_segment"].ne(frame["_segment"].shift()) | numbers.ne(numbers.shift())
+    names = frame.loc[starts, "_segment"].astype(str) + ":" + numbers[starts].astype(str)
+    return names.to_numpy()[starts.to_numpy().cumsum() - 1]
+
+
+def _prepare(path, supplied, for_inference=False, *, include_design_notices=True, audit_only=False):
+    # Standalone prediction archives use only the original CSV reader.
+    if for_inference:
+        return _prepare_csv(path, supplied, True, include_design_notices=include_design_notices)
+    from .source_identity import registered_cache_dir, source_identity, source_unchanged
+
+    directory = registered_cache_dir(path)
+    if directory is None or (supplied is not None and not isinstance(supplied, dict)):
+        return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
+    config = _merge(default_config(), supplied)
+    if _config_errors(config):
+        return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
+
+    from .prepared_cache import get_cached_csv_header, load_prepared, save_prepared
+
+    sensors = effective_sensor_flags(config)
+    with_mag = sensors["include_magnetometer"]
+    for attempt in range(2):
+        try:
+            source = source_identity(path, directory)
+        except (FileNotFoundError, PermissionError):
+            return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
+        except OSError as exc:
+            if attempt == 0:
+                continue
+            raise DatasetValidationError("Cannot verify the registered CSV: " + str(exc)) from exc
+        try:
+            header = get_cached_csv_header(directory, source.sha256, lambda: _csv_header(path, source.sha256),
+                                           is_current=lambda: source_unchanged(path, source))
+        except (OSError, ValueError, csv.Error):
+            # Preserve the original diagnostic for an unreadable CSV header.
+            return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
+        mapped = {**config, "columns": _resolved_mapping(config["columns"], header[1])}
+        key = _raw_cache_key(mapped, source.sha256, with_mag)
+        candidates = [key] if with_mag else [key, _raw_cache_key(mapped, source.sha256, True)]
+        cached = None
+        for candidate in candidates:
+            cached = load_prepared(directory, candidate, audit_only=audit_only)
+            if cached is not None:
+                frame, audit = cached
+                # A new temporal grouping needs the timestamps for its block count.
+                if frame is None and config["validation"]["block_seconds"] != audit["temporal_block_definition"]["block_seconds"]:
+                    cached = load_prepared(directory, candidate)
+                if cached is not None:
+                    break
+        if cached is None:
+            frame, audit = _prepare_csv(path, supplied, include_design_notices=False, csv_header=header)
+        else:
+            frame, audit = cached
+        if not source_unchanged(path, source):
+            continue
+        if not audit["ok"]:
+            return frame, audit
+        if cached is None:
+            save_prepared(directory, key, frame, {k: v for k, v in audit.items() if k != "config"})
+
+        # Audit and frame belong to this call. Reapply the current design to the
+        # verified source interpretation; model settings never select a raw cache.
+        audit["config"] = _jsonable(mapped)
+        audit["effective_sensor_flags"] = sensors
+        temporal = audit["temporal_block_definition"]
+        if temporal["block_seconds"] != config["validation"]["block_seconds"]:
+            frame["_block"] = _block_ids(frame, config["validation"]["block_seconds"])
+            temporal.update(block_seconds=float(config["validation"]["block_seconds"]), block_count=int(frame["_block"].nunique()))
+        temporal["gap_seconds"] = float(config["validation"]["gap_seconds"])
+        labels = pd.Series(audit["summary"]["classes"])
+        audit["summary"]["modelled_classes"] = sorted(set(_pooled_labels(labels[_target_mask(labels, config)], config)))
+        if include_design_notices:
+            audit["warnings"].extend(_design_notices(config, audit["summary"]["animal_count"]))
+        if frame is not None and not audit_only and not with_mag and "mag_x" in frame:
+            frame = pd.DataFrame({name: frame[name] for name in frame if name not in {"mag_x", "mag_y", "mag_z"}},
+                                 index=frame.index, copy=False)
+        return None if audit_only else frame, audit
+    raise DatasetValidationError("The registered CSV changed during preparation. Retry after the file finishes updating.")
+
+
+def _prepare_csv(path, supplied, for_inference=False, *, include_design_notices=True, csv_header=None):
     if supplied is not None and not isinstance(supplied, dict):
         return pd.DataFrame(), {"ok": False, "errors": [{"code": "configuration", "message": "Configuration must be an object."}],
             "warnings": [], "summary": {}, "animals": [], "classes": [], "coverage": [], "config": default_config()}
@@ -446,19 +554,14 @@ def _prepare(path, supplied, for_inference=False):
     if errors:
         return pd.DataFrame(), result
     try:
-        info = _csv_info(path)
-        header = _read_csv(path, info, nrows=0)
+        info, header = csv_header or _csv_header(path)
     except Exception as exc:
         errors.append({"code": "csv", "message": "Cannot read the CSV: " + str(exc)})
         return pd.DataFrame(), result
     result["file_info"] = info
     sensor_flags = effective_sensor_flags(config)
     result["effective_sensor_flags"] = sensor_flags
-    mapping = config["columns"]
-    suggested = _suggest(list(header.columns))
-    for key in default_config()["columns"]:
-        if mapping.get(key) in {None, ""}:
-            mapping[key] = suggested.get(key)
+    mapping = config["columns"] = _resolved_mapping(config["columns"], header)
     if config.get("timestamp_policy") == "uniform_within_second" and str(mapping.get("session") or "").strip().casefold() == "bookmark number":
         errors.append({"code": "annotation_bookmark_session", "message": "Bookmark number is annotation metadata, not a verified recording session. Leave session unmapped or use a true deployment/session field so overlapping source seconds remain in one validation group."})
     required = ["animal_id", "acc_x", "acc_y", "acc_z"]
@@ -602,14 +705,18 @@ def _prepare(path, supplied, for_inference=False):
     if sensor_flags["include_magnetometer"]:
         sensors += ["mag_x", "mag_y", "mag_z"]
     for key in sensors:
-        text = raw[mapping[key]].str.strip()
+        # Logger axes are quantized. Parse each distinct spelling once, then
+        # restore the original row order, including every invalid reading.
+        codes, spellings = pd.factorize(raw[mapping[key]], sort=False, use_na_sentinel=False)
+        text = pd.Series(spellings).str.strip()
         if config.get("metadata", {}).get("decimal_separator") == ",":
             text = text.str.replace(",", ".", regex=False)
-        frame[key] = pd.to_numeric(text, errors="coerce")
+        frame[key] = pd.to_numeric(text, errors="coerce").to_numpy()[codes]
         bad = ~np.isfinite(frame[key].to_numpy(dtype=float))
         if bad.any():
             errors.append({"code": "invalid_sensor", "message": f"{int(bad.sum())} rows contain missing/nonfinite/nonnumeric values in {mapping[key]}. Raw values are never filled with zero.",
                            "rows": frame.loc[bad, "_row_id"].head(10).tolist()})
+    del raw, stamp
     animals = sorted(frame["_animal"].unique().tolist())
     if not for_inference and len(animals) != int(config["expected_animals"]):
         errors.append({"code": "animal_count", "message": f"Found {len(animals)} distinct animal identifiers; expected {config['expected_animals']}. IDs remain literal strings.",
@@ -665,20 +772,21 @@ def _prepare(path, supplied, for_inference=False):
         end_values[final_sample] = time_values[final_sample] + np.rint(typical.to_numpy()[final_sample]).astype(np.int64)
         frame["_sample_end_ns"] = end_values
     bout_start = boundary | frame["_label"].ne(frame["_label"].shift())
-    frame["_bout"] = "bout-" + bout_start.cumsum().astype(str)
+    bout_number = bout_start.cumsum()
+    bout_ids = "bout-" + bout_number[bout_start].astype(str)
+    frame["_bout"] = bout_ids.to_numpy()[bout_number.to_numpy() - 1]
     # Block IDs use observed recording segments, avoiding falsely continuous
     # intervals through gaps or across explicit deployments.
-    elapsed = (frame["_time_ns"] - frame.groupby("_segment")["_time_ns"].transform("min")) / 1e9
-    frame["_block"] = frame["_segment"].astype(str) + ":" + np.floor(elapsed / float(config["validation"]["block_seconds"])).astype(int).astype(str)
+    frame["_block"] = _block_ids(frame, config["validation"]["block_seconds"])
     frame["_sample_duration_seconds"] = (1.0 / frame["_bucket_count"] if uniform_time else
         (frame["_sample_end_ns"]-frame["_time_ns"])/1e9 if exact_elapsed else expected)
     coverage = frame.groupby(["_animal", "_label"], sort=True).agg(samples=("_row_id", "size"), bouts=("_bout", "nunique"),
                                                                  seconds=("_sample_duration_seconds", "sum")).reset_index()
     result["coverage"] = coverage.rename(columns={"_animal": "animal_id", "_label": "label"}).to_dict("records")
-    for animal, group in frame.groupby("_animal", sort=True):
+    for animal, group in frame.groupby("_animal", sort=True)[["_segment", "_sample_duration_seconds", "_label"]]:
         result["animals"].append({"animal_id": animal, "rows": len(group), "sessions": int(group["_segment"].nunique()),
             "seconds": float(group["_sample_duration_seconds"].sum()), "classes": sorted(group["_label"].unique().tolist())})
-    for label, group in frame.groupby("_label", sort=True):
+    for label, group in frame.groupby("_label", sort=True)[["_animal", "_sample_duration_seconds", "_bout"]]:
         result["classes"].append({"label": label, "samples": len(group), "seconds": float(group["_sample_duration_seconds"].sum()),
             "bouts": int(group["_bout"].nunique()), "animals": int(group["_animal"].nunique())})
     excluded = ~_target_mask(frame["_label"], config)
@@ -689,7 +797,7 @@ def _prepare(path, supplied, for_inference=False):
                         "recorded intervals to next sample; final sample per segment uses its median spacing (nominal period for singleton)" if exact_elapsed else
                         "row count divided by configured sampling_hz"),
         timestamp_policy=config.get("timestamp_policy", "exact"),
-        gaps=int(gaps.sum()), modelled_classes=sorted(set(_pooled_labels(frame.loc[~excluded, "_label"].to_numpy(), config))),
+        gaps=int(gaps.sum()), modelled_classes=sorted(set(_pooled_labels(frame.loc[~excluded, "_label"].unique(), config))),
         unlabelled_context_rows=int(excluded.sum()) if config.get("unlabelled_policy") == "context_only" else 0)
     if config.get("unlabelled_policy") == "context_only":
         result["summary"]["recorded_hours"] = float(frame["_sample_duration_seconds"].sum())/3600
@@ -715,6 +823,15 @@ def _prepare(path, supplied, for_inference=False):
         notices.append({"code": "unlabelled_context", "message": "OTHER and code0 are unlabelled raw signal context only. Any target window containing such a row is ineligible for training, tuning or evaluation. Context can extend across annotation boundaries; complete animals remain separate in every inner and outer split. Scores concern annotated behaviors and do not validate unknown-behavior rejection."})
     elif config["other_policy"] == "exclude":
         notices.append({"code": "conditional_label_set", "message": "Other is excluded before feature extraction. Scores are conditional on modelled behaviours; the classifier has no validated rejection option."})
+    if include_design_notices or errors:
+        notices.extend(_design_notices(config, len(animals)))
+    result["ok"] = not errors
+    return frame, _jsonable(result)
+
+
+def _design_notices(config, animal_count):
+    """Describe the current extraction and validation choices for an audited source."""
+    notices = []
     if float(config["features"]["target_hz"]) < float(config["sampling_hz"]):
         notices.append({"code": "decimation", "message": "Lower-rate inputs use point subsampling before new filtering. No high-rate anti-alias filter is applied; aliasing and real sensor/firmware behaviour remain limitations, and battery life is not measured."})
     if config["features"].get("include_pose"):
@@ -723,22 +840,12 @@ def _prepare(path, supplied, for_inference=False):
         notices.append({"code": "multitemporal_offline", "message": context_description(config) + " This is an offline, animal-held-out experiment. Context uses enabled sensors in each assigned continuous run, including mixed-label neighbors, and clips at real boundaries. Coverage and expanded SG/static/context support are metadata only. Directions describe sensor vectors, not calibrated posture or true heading."})
     if config["validation"]["strategy"] == "blocked_time":
         notices.append({"code": "fixed_time_blocks", "message": f"The {config['validation']['block_seconds']:g}-second groups are fixed recording intervals, not verified biological bouts. A separate {config['validation']['gap_seconds']:g}-second embargo removes nearby training rows. Temporal dependence beyond these boundaries can remain; this design does not hold out whole animals."})
-    notices.append({"code": "small_sample", "message": f"{len(animals)} animals give limited independent replication. Report per-animal and bout support; conditional bootstrap intervals do not include retraining uncertainty."})
-    result["ok"] = not errors
-    return frame, _jsonable(result)
+    notices.append({"code": "small_sample", "message": f"{animal_count} animals give limited independent replication. Report per-animal and bout support; conditional bootstrap intervals do not include retraining uncertainty."})
+    return notices
 
 
 def audit_dataset(path, config=None) -> dict:
-    return _prepare(path, config)[1]
-
-
-def _target_mask(labels, config):
-    values = pd.Series(labels, copy=False).astype(str).str.strip().str.casefold()
-    if config.get("unlabelled_policy") == "context_only":
-        return ~(values.isin(["other", "not labelled", "unlabelled"]) | values.str.fullmatch(r"0(?:\.0+)?"))
-    if config["other_policy"] == "exclude":
-        return ~values.eq("other")
-    return pd.Series(True, index=values.index)
+    return _prepare(path, config, audit_only=True)[1]
 
 
 def _pooled_labels(labels, config):
@@ -754,10 +861,10 @@ def _eligible(frame, config):
     return frame.copy()
 
 
-def _purge(train, test, gap_seconds):
-    if not len(train) or not len(test):
-        return train, train.iloc[:0]
+def _embargo_mask(train, test, gap_seconds):
     excluded = np.zeros(len(train), dtype=bool)
+    if not len(train) or not len(test):
+        return excluded
     gap = int(float(gap_seconds) * 1e9)
     # Block boundaries, not arbitrary feature rows, define the excluded gaps.
     positions = pd.Series(np.arange(len(train)), index=train.index)
@@ -775,7 +882,7 @@ def _purge(train, test, gap_seconds):
             else:
                 low, high = block["_time_ns"].min() - gap, block["_time_ns"].max() + gap
                 excluded[pos] |= (times >= low) & (times <= high)
-    return train.iloc[np.flatnonzero(~excluded)], train.iloc[np.flatnonzero(excluded)]
+    return excluded
 
 
 def _row_digest(rows):
@@ -806,11 +913,12 @@ def _split_isolation(item, config, inner=False, *, screening=False):
     partitions = {"train": train["_row_id"].to_numpy(), "test": test["_row_id"].to_numpy(),
                   "embargo": gap["_row_id"].to_numpy()}
     for first, second in [("train", "test"), ("train", "embargo"), ("test", "embargo")]:
-        if np.intersect1d(partitions[first], partitions[second], assume_unique=True).size:
+        if (partitions[first].size and partitions[second].size and
+                np.intersect1d(partitions[first], partitions[second], assume_unique=True).size):
             raise DatasetValidationError(f"Fold {fold} has overlapping {first}/{second} raw rows; validation stopped.")
     strategy = config["validation"]["strategy"]
     column = "_block" if strategy == "blocked_time" else "_animal"
-    train_groups, test_groups = set(train[column]), set(test[column])
+    train_groups, test_groups = set(train[column].unique()), set(test[column].unique())
     if train_groups & test_groups:
         raise DatasetValidationError(f"Fold {fold} shares a declared validation group between training and testing.")
     source_seconds_atomic = config.get("timestamp_policy") == "uniform_within_second"
@@ -845,7 +953,7 @@ def _verify_feature_isolation(rows, batch, config):
     the supplied partition establish continuity, including holes from held-out
     intervals, embargoes and removed annotations.
     """
-    ordered = rows.sort_values(["_segment", "_ordinal"], kind="stable")
+    ordered = ordered_rows(rows)
     index = pd.Index(ordered["_row_id"])
     if not index.is_unique:
         raise DatasetValidationError("Feature input contains duplicate raw-row IDs.")
@@ -881,6 +989,30 @@ def _verify_feature_isolation(rows, batch, config):
         "scope": "Recorded bounds conservatively contain all newly applied SG, static-estimation, vector-change and optional multitemporal context support; all remain inside the supplied raw partition."}
 
 
+class _FoldPlan:
+    """Materialize a partition on access. Each raw row has one test-fold ID."""
+
+    def __init__(self, frame, test_fold, embargoes):
+        self.frame = frame
+        self.test_fold = test_fold
+        self.embargoes = embargoes
+
+    def __len__(self):
+        return len(self.embargoes)
+
+    def __getitem__(self, index):
+        fold_numbers = range(1, len(self) + 1)
+        if isinstance(index, slice):
+            return [self[number - 1] for number in fold_numbers[index]]
+        number = fold_numbers[index]
+        heldout = self.test_fold == number
+        train = ~heldout
+        embargo = self.embargoes[number - 1]
+        train[embargo] = False
+        return (number, self.frame.iloc[np.flatnonzero(train)], self.frame.iloc[np.flatnonzero(heldout)],
+                self.frame.iloc[embargo])
+
+
 def _folds(frame, config, inner=False):
     v = config["validation"]
     strategy = v["strategy"]
@@ -896,43 +1028,61 @@ def _folds(frame, config, inner=False):
     elif n > len(unique):
         raise DatasetValidationError(f"Requested {n} folds but only {len(unique)} independent groups exist.")
     if strategy == "leave_one_animal_out" and not inner:
-        iterator = [(np.flatnonzero(groups.to_numpy() != animal), np.flatnonzero(groups.to_numpy() == animal)) for animal in unique]
+        iterator = ((np.flatnonzero(groups.to_numpy() != animal), np.flatnonzero(groups.to_numpy() == animal)) for animal in unique)
     elif strategy == "stratified_group" and not inner:
         splitter = StratifiedGroupKFold(n_splits=n, shuffle=True, random_state=int(v["seed"]))
         iterator = splitter.split(np.zeros(len(frame)), frame["_label"], groups)
     else:
         iterator = GroupKFold(n_splits=n).split(np.zeros(len(frame)), frame["_label"], groups)
-    folds = []
+    # The full preflight needs only split identities and clocks. Keep a
+    # compact assignment after auditing rather than copying every sensor in
+    # all folds. All splitters above return ascending source positions.
+    columns = ["_row_id", "_animal"]
+    if config.get("timestamp_policy") == "uniform_within_second":
+        columns.append("_source_bucket")
+    if strategy == "blocked_time":
+        columns.extend(["_block", "_session", "_time_ns"])
+        if "_source_bucket" in frame:
+            if "_source_bucket" not in columns:
+                columns.append("_source_bucket")
+            columns.append("_source_second_ns")
+    audit_rows = frame[columns]
+    test_fold = np.zeros(len(frame), dtype=np.int32)
+    embargoes = []
+    test_count = 0
     for i, (train_ix, test_ix) in enumerate(iterator, 1):
-        train, test = frame.iloc[train_ix], frame.iloc[test_ix]
-        embargo = train.iloc[:0]
+        train, test = audit_rows.iloc[train_ix], audit_rows.iloc[test_ix]
+        embargo_ix = np.empty(0, dtype=np.intp)
         if strategy == "blocked_time":
-            train, embargo = _purge(train, test, v["gap_seconds"])
+            excluded = _embargo_mask(train, test, v["gap_seconds"])
+            embargo_ix = train_ix[excluded]
+            train = train.iloc[np.flatnonzero(~excluded)]
         if train.empty or test.empty:
             raise DatasetValidationError(f"Fold {i} is empty after boundary gaps. Reduce the gap or provide longer recordings.")
-        item = (i, train, test, embargo)
-        _split_isolation(item, config, inner=inner)
-        folds.append(item)
-    heldout_ids = np.concatenate([item[2]["_row_id"].to_numpy() for item in folds])
-    if len(heldout_ids) != len(frame) or len(np.unique(heldout_ids)) != len(frame):
+        _split_isolation((i, train, test, audit_rows.iloc[embargo_ix]), config, inner=inner)
+        test_fold[test_ix] = i
+        test_count += len(test_ix)
+        embargoes.append(embargo_ix)
+    if test_count != len(frame) or not test_fold.all() or not frame["_row_id"].is_unique:
         raise DatasetValidationError("Every eligible raw row must be assigned to exactly one held-out fold.")
-    return folds
+    return _FoldPlan(frame, test_fold, embargoes)
 
 
 def _fold_summary(item, config=None, inner=False, *, screening=False):
     fold, train, test, gap = item
-    raw_train_classes, raw_test_classes = set(train["_label"]), set(test["_label"])
+    train_labels, test_labels = pd.Series(train["_label"].unique()), pd.Series(test["_label"].unique())
+    raw_train_classes, raw_test_classes = set(train_labels), set(test_labels)
     train_classes, test_classes = raw_train_classes, raw_test_classes
     if config is not None:
-        train_classes = set(_pooled_labels(train.loc[_target_mask(train["_label"], config), "_label"], config))
-        test_classes = set(_pooled_labels(test.loc[_target_mask(test["_label"], config), "_label"], config))
+        train_classes = set(_pooled_labels(train_labels[_target_mask(train_labels, config)], config))
+        test_classes = set(_pooled_labels(test_labels[_target_mask(test_labels, config)], config))
     result = {"fold": fold, "train_animals": sorted(train["_animal"].unique().tolist()),
         "test_animals": sorted(test["_animal"].unique().tolist()), "train_rows": len(train), "test_rows": len(test),
         "gap_rows": len(gap), "train_classes": sorted(train_classes),
         "test_classes": sorted(test_classes), "train_row_hash": _row_digest(train), "test_row_hash": _row_digest(test),
         "train_time_block_count": int(train["_block"].nunique()), "test_time_block_count": int(test["_block"].nunique()),
         "missing_training_classes": sorted(test_classes - train_classes),
-        "same_animals_in_train_test": sorted(set(train["_animal"]) & set(test["_animal"]))}
+        "same_animals_in_train_test": sorted(set(train["_animal"].unique()) & set(test["_animal"].unique()))}
     if raw_train_classes != train_classes or raw_test_classes != test_classes:
         result.update(raw_annotation_train_classes=sorted(raw_train_classes), raw_annotation_test_classes=sorted(raw_test_classes))
     if config is not None:
@@ -1171,8 +1321,9 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
     # Validate every inner design without retaining outer × inner copies of a
     # large canonical input table. The same deterministic plans are recreated
     # only for the current outer fold below.
-    for _, training, _, _ in outer:
-        _folds(training, config, inner=True)
+    for item in outer:
+        _folds(item[1], config, inner=True)
+    del item
     (out / "models").mkdir(exist_ok=True)
     pd.DataFrame(feature_spec(config)).to_csv(out / "feature_definitions.csv", index=False)
     environment = {"python": sys.version, "platform": platform.platform(), "processor": platform.processor(),
@@ -1193,7 +1344,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         "inference_seconds": "Class predictions and probability predictions on the held-out feature matrix.",
         "not_timed_separately": ["I/O", "model serialisation", "importance", "conditional bootstrap"],
         "total_elapsed_seconds": "report.summary.elapsed_seconds covers the run through artifact hashing; no timing ratio is inferred."}
-    for package in ["numpy", "pandas", "scipy", "scikit-learn", "xgboost", "xgboost-cpu", "optuna", "joblib"]:
+    for package in ["numpy", "pandas", "scipy", "scikit-learn", "xgboost", "xgboost-cpu", "optuna", "joblib", "psutil"]:
         try:
             environment["packages"][package] = import_metadata.version(package)
         except import_metadata.PackageNotFoundError:
@@ -1230,6 +1381,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         for label, part in [("train", train_rows), ("test", test_rows), ("embargo", embargo)]:
             manifest.loc[manifest["row_id"].isin(part["_row_id"]), "partition"] = label
         manifest.to_csv(out / "split_manifest.csv", index=False, mode="w" if manifest_first else "a", header=manifest_first)
+        del manifest
         manifest_first = False
         expected_summary = next(value for value in split_summaries if value["fold"] == fold)
         cached = (_load_fold_checkpoint(out, checkpoint_identity, fold, config["models"], expected_summary)
@@ -1261,20 +1413,23 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         fold_isolation = {"fold": fold, "raw_split": _split_isolation((fold, train_rows, test_rows, embargo), config),
             "training_features": _verify_feature_isolation(train_rows, train, config),
             "test_features": _verify_feature_isolation(test_rows, test, config), "inner": []}
-        inner_batches = []
-        inner_plan = _folds(train_rows, config, inner=True)
-        parent_ids = set(train_rows["_row_id"])
-        for inner_fold, inner_train, inner_test, inner_gap in inner_plan:
-            if not (set(inner_train["_row_id"]) | set(inner_test["_row_id"]) | set(inner_gap["_row_id"])) <= parent_ids:
+        inner_batches, inner_summaries = [], []
+        parent_ids = pd.Index(train_rows["_row_id"])
+        for inner_fold, inner_train, inner_test, inner_gap in _folds(train_rows, config, inner=True):
+            if any((parent_ids.get_indexer(part["_row_id"]) < 0).any()
+                   for part in (inner_train, inner_test, inner_gap)):
                 raise DatasetValidationError("An inner partition contains raw rows outside its outer-training partition.")
             a, b = build_features(inner_train, config, check, training=True), build_features(inner_test, config, check)
             if a.X.empty or b.X.empty:
                 raise DatasetValidationError(f"Outer fold {fold}, inner fold {inner_fold} has no usable windows. Change the prespecified split/window policy or provide longer recordings.")
+            inner_summary = _fold_summary((inner_fold, inner_train, inner_test, inner_gap), config, inner=True)
+            inner_summaries.append(inner_summary)
             fold_isolation["inner"].append({"fold": inner_fold, "within_outer_training": True,
-                "raw_split": _split_isolation((inner_fold, inner_train, inner_test, inner_gap), config, inner=True),
+                "raw_split": inner_summary["isolation"],
                 "training_features": _verify_feature_isolation(inner_train, a, config),
                 "validation_features": _verify_feature_isolation(inner_test, b, config)})
             inner_batches.append((inner_fold, a, b))
+        del parent_ids, inner_train, inner_test, inner_gap
         isolation_evidence["outer"].append(fold_isolation)
         _write_json(out / "partition_isolation.json", isolation_evidence)
         feature_seconds = time.perf_counter() - pre_start
@@ -1287,7 +1442,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             retained_train_seconds=int((~train.meta.get("augmented_phase", pd.Series(False, index=np.arange(len(train.X))))).sum()) * float(config["features"]["window_seconds"]),
             augmented_training_windows=int(train.meta.get("augmented_phase", pd.Series(dtype=bool)).sum()),
             retained_test_seconds=len(test.X) * float(config["features"]["window_seconds"]),
-            inner_folds=[_fold_summary(item, config, inner=True) for item in inner_plan])
+            inner_folds=inner_summaries)
         for model_index, name in enumerate(config["models"]):
             tune_start = time.perf_counter()
             seed = int(config["validation"]["seed"]) + 100 * fold + model_index

@@ -29,6 +29,7 @@ from .demo import create_demo
 from . import __version__
 from .author_metadata import parse_metadata, template
 from .runtime import digest, now, read_json, write_json, visible_artifact
+from .source_identity import verified_digest
 
 ACTIVE = {"queued", "running", "cancelling", "pausing"}
 PERSISTENT_KINDS = {"overnight", "multitemporal", "revision_lab", "workbench"}
@@ -524,18 +525,21 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 selected = read_json(entity(datasets, request["dataset_id"]) / "dataset.json", {}) if request.get("dataset_id") else None
                 generic_registered = workflow == "workbench" and selected and not selected.get("revision_source")
                 if generic_registered:
-                    if digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
+                    if verified_digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
                         raise ValueError("The registered source CSV changed. Upload it again before preparing new experiments.")
                 else:
                     if selected:
                         source = selected.get("revision_source") or {}
                     signature = source_signature(source, progress)
-                    if selected and signature != selected.get("revision_source_signature"):
-                        raise ValueError("The revised raw source or importer changed after this dataset was registered. Import the current source again; the earlier dataset and runs remain preserved.")
-                    if selected is None:
+                    if selected:
+                        if signature != selected.get("revision_source_signature"):
+                            raise ValueError("The revised raw source or importer changed after this dataset was registered. Import the current source again; the earlier dataset and runs remain preserved.")
+                        if verified_digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
+                            raise ValueError("The registered revised CSV changed. Its preserved source must be imported again.")
+                    else:
                         selected = next((value for value in revision_datasets() if value.get("revision_source_signature") == signature
                                          and (datasets / value["id"] / "input.csv").is_file()
-                                         and digest(datasets / value["id"] / "input.csv") == value.get("sha256")), None)
+                                         and verified_digest(datasets / value["id"] / "input.csv") == value.get("sha256")), None)
                     if selected is None:
                         created_dataset = datasets / uuid.uuid4().hex
                         created_dataset.mkdir()
@@ -544,8 +548,6 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                         if source_signature(source, progress) != signature:
                             raise ValueError("The revised raw source changed during preparation. Its partial import was discarded; start again after the source files finish updating.")
                         selected = register_revision(created_dataset, imported, source, signature)
-                    elif digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
-                        raise ValueError("The registered revised CSV changed. Its preserved source must be imported again.")
                 state["dataset_id"] = selected["id"]
                 progress({"stage": "preflight", "message": "Revised source is registered. Checking the seven-animal validation design.", "completed": 0, "total": 1})
                 # Resolve an import-only upload versus a concurrent Start click
@@ -1030,7 +1032,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         record = read_json(source / "dataset.json", {})
         cached = read_json(source / "overnight_plan.json")
         if (cached and cached.get("analysis_identity") == analysis_identity()
-                and cached.get("source", {}).get("sha256") == digest(source / "input.csv")
+                and cached.get("source", {}).get("sha256") == verified_digest(source / "input.csv")
                 and cached.get("config", {}).get("tuning", {}).get("threads") == automatic_threads()):
             return cached
         plan = build_plan(source / "input.csv", record)

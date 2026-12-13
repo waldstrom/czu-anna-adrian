@@ -9,7 +9,8 @@ columns used in place of the raw axes.
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import contextmanager
 import csv
 from decimal import Decimal, InvalidOperation
@@ -28,7 +29,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from .runtime import digest, write_json
+from .runtime import digest, read_json, write_json
 
 
 PROFILE_ID = "red-deer-continuous-revision-v1"
@@ -36,6 +37,8 @@ RAW_AXES = ("Acc_x", "Acc_y", "Acc_z", "Mag_x", "Mag_y", "Mag_z")
 REQUIRED_COLUMNS = ("Filename", *RAW_AXES, "Date", "Time hh:mm:ss.ddd", "Marked event")
 OUTPUT_COLUMNS = ("Animal_ID", "Source_Animal_ID", "Recording_ID", "Timestamp", "Category",
                   "Marked_event_code", "Original_event_code", *RAW_AXES, "Source_file", "Source_line")
+BOUNDARY_COLUMNS = ("source_file", "animal_id", "source_line", "previous_source_line",
+                    "reason", "delta_seconds", "action")
 BEHAVIORS = ("Vigilance", "Walking", "Running", "Foraging", "Resting", "Trotting", "Other", "Sleeping")
 ANIMALS = tuple(f"DT{i}" for i in range(1, 8))
 IDENTITY = re.compile(r"^(?P<logger>[0-9]+)_(?P<animal>DT[1-7])(?:_(?P<part>[0-9]+))?$", re.IGNORECASE)
@@ -319,6 +322,202 @@ def _profile(audit, csv_path):
                          "Source clock timezone is unspecified; no timezone conversion is performed."]}
 
 
+def _parse_source(source, output, mapping, chunksize, progress):
+    counts, original_counts, intervals = Counter(), Counter(), Counter()
+    unlabelled = resets = fraction_rows = gap_rows = 0
+    with (output.open("w", encoding="utf-8", newline="") as stream,
+          output.with_suffix(".boundaries.csv").open("w", encoding="utf-8", newline="") as boundary_stream):
+        boundary_writer = csv.writer(boundary_stream)
+        boundary_writer.writerow(BOUNDARY_COLUMNS)
+        writer = csv.writer(stream)
+        writer.writerow(OUTPUT_COLUMNS)
+        logger, animal = _file_identity(source)
+        before = source.stat()
+        source_sha = digest(source)
+        columns, delimiter, encoding = _header(source)
+        info = {"filename": source.name, "sha256": source_sha, "bytes": before.st_size,
+                "logger_id": logger, "animal_id": animal, "delimiter": delimiter, "encoding": encoding,
+                "source_columns": columns, "ignored_derived_columns": [column for column in columns if column not in REQUIRED_COLUMNS],
+                "rows": 0, "clock_segments": 1, "first_source_line": None, "last_source_line": None}
+        previous_time, previous_line, segment = None, None, 0
+        low = high = None
+        for chunk, lines in _chunks(source, chunksize):
+            source_ids = chunk["Filename"].str.extract(IDENTITY)
+            bad_id = (source_ids["logger"].ne(logger) | source_ids["animal"].str.upper().ne(animal))
+            if bad_id.any():
+                raise ValueError(f"Filename identity differs from {source.name} at source line {int(lines[np.flatnonzero(bad_id.to_numpy())[0]])}.")
+            try:
+                parsed = pd.to_datetime(chunk["Date"] + " " + chunk["Time hh:mm:ss.ddd"],
+                    format="%d/%m/%Y %H:%M:%S.%f", errors="raise")
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"Invalid day-first fractional timestamp in {source.name}, source lines {int(lines[0])}-{int(lines[-1])}.") from exc
+            time_ns = parsed.to_numpy(dtype="datetime64[ns]").astype(np.int64)
+            code_map = {value: parse_event_code(value) for value in chunk["Marked event"].unique()}
+            unknown = sorted(set(code_map.values()) - set(mapping["codes"]))
+            if unknown:
+                raise ValueError(f"Unknown Marked event codes in {source.name}: {unknown}; check the explanation workbook.")
+            original = chunk["Marked event"].map(code_map).to_numpy(dtype=np.int64)
+            effective = np.where(np.isin(original, [0, *mapping["other_codes"]]), 0, original)
+            labels = pd.Series(effective).map(mapping["codes"]).to_numpy()
+            axes = chunk[list(RAW_AXES)].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+            if not np.isfinite(axes).all():
+                index = np.argwhere(~np.isfinite(axes))[0]
+                raise ValueError(f"Non-finite or invalid raw {RAW_AXES[int(index[1])]} in {source.name}, source line {int(lines[int(index[0])])}.")
+            deltas = np.diff(time_ns, prepend=time_ns[0] if previous_time is None else previous_time)
+            breaks = deltas <= 0
+            if previous_time is None:
+                breaks[0] = False
+            segments = segment + np.cumsum(breaks)
+            for index in np.flatnonzero(breaks):
+                boundary_writer.writerow([source.name, animal, int(lines[index]),
+                    int(lines[index - 1]) if index else previous_line,
+                    "repeated timestamp" if deltas[index] == 0 else "clock moved backwards",
+                    float(deltas[index] / 1e9), "retain rows and start a separate recording support"])
+            positive = deltas[deltas > 0]
+            if len(positive):
+                unique, frequencies = np.unique(positive, return_counts=True)
+                intervals.update({int(key): int(value) for key, value in zip(unique, frequencies)})
+                gap_rows += int((positive > 1_000_000_000).sum())
+            recording = (source.stem if not segments[-1] else pd.Series(segments).map(
+                {n: source.stem if n == 0 else f"{source.stem}|clock:{n + 1}" for n in np.unique(segments)}))
+            timestamp_text = parsed.astype(str).str.replace(" ", "T", regex=False)
+            result = pd.DataFrame({"Animal_ID": animal, "Source_Animal_ID": logger + "_" + animal,
+                "Recording_ID": recording, "Timestamp": timestamp_text, "Category": labels,
+                "Marked_event_code": effective, "Original_event_code": original,
+                **{column: chunk[column] for column in RAW_AXES}, "Source_file": source.name, "Source_line": lines})
+            writer.writerows(result[list(OUTPUT_COLUMNS)].itertuples(index=False, name=None))
+            unlabelled += int((effective == 0).sum())
+            resets += int(breaks.sum())
+            fraction_rows += int(chunk["Time hh:mm:ss.ddd"].str.contains(r"\.\d+", regex=True).sum())
+            for code, count in pd.Series(original).value_counts(sort=False).items():
+                original_counts[int(code)] += int(count)
+                if code and code not in mapping["other_codes"]:
+                    counts[mapping["codes"][int(code)]] += int(count)
+            info["rows"] += len(chunk)
+            info["first_source_line"] = info["first_source_line"] or int(lines[0])
+            info["last_source_line"] = int(lines[-1])
+            low = int(time_ns.min()) if low is None else min(low, int(time_ns.min()))
+            high = int(time_ns.max()) if high is None else max(high, int(time_ns.max()))
+            previous_time, previous_line, segment = int(time_ns[-1]), int(lines[-1]), int(segments[-1])
+            if progress:
+                progress(info["rows"])
+        if not info["rows"]:
+            raise ValueError(f"The source file contains no sensor records: {source.name}.")
+        after = source.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError(f"Source changed while importing {source.name}; its partial import was discarded.")
+        info.update(clock_segments=segment + 1, first_timestamp=pd.Timestamp(low).isoformat(),
+                    last_timestamp=pd.Timestamp(high).isoformat(), source_clock_span_seconds=(high - low) / 1e9)
+    return {"file": info, "counts": counts, "original_counts": original_counts, "intervals": intervals,
+            "unlabelled": unlabelled, "resets": resets,
+            "fraction_rows": fraction_rows, "gap_rows": gap_rows}
+
+
+def _import_workers(sources, chunksize):
+    # Small uploads finish sooner in-process. On large ones, budget for each
+    # Python/pandas process and its chunk of source strings and parsed arrays.
+    from joblib import cpu_count
+    import psutil
+
+    total_bytes = sum(p.stat().st_size for p in sources)
+    worker_bytes = 160 * 1024**2 + 3000 * chunksize
+    return max(1, min(len(sources), cpu_count(), total_bytes // (8 * 1024**2),
+                      psutil.virtual_memory().available // (2 * worker_bytes)))
+
+
+def _parse_worker(source, output, mapping, chunksize, report):
+    def update(rows):
+        write_json(output.with_suffix(".progress.json"), rows)
+    return _parse_source(source, output, mapping, chunksize, update if report else None)
+
+
+def _parse_sources(sources, parts, mapping, chunksize, progress):
+    workers = _import_workers(sources, chunksize)
+    counts = [0] * len(sources)
+    finished = 0
+    results = [None] * len(sources)
+
+    def update(index, rows, done=False):
+        nonlocal finished
+        counts[index] = rows
+        finished += int(done)
+        if progress:
+            message = (f"Imported {sources[index].name}; all labeled and unlabelled sensor rows retained."
+                       if done else f"Importing {sources[index].name}: {rows:,} source rows; {sum(counts):,} total rows retained.")
+            progress({"stage": "importing", "message": message, "completed": finished, "total": len(sources),
+                      "rows": sum(counts), "file_index": index + 1, "files_total": len(sources), "workers": workers})
+
+    if workers == 1:
+        for i, source in enumerate(sources):
+            results[i] = _parse_source(source, parts[i], mapping, chunksize,
+                                       (lambda rows: update(i, rows)) if progress else None)
+            update(i, results[i]["file"]["rows"], done=True)
+        return results
+
+    # loky can spawn from Studio's server thread and from interactive Python
+    # on Windows. Workers exchange small counts and paths, never sensor frames.
+    from joblib.externals.loky import ProcessPoolExecutor
+    executor = ProcessPoolExecutor(max_workers=workers, env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
+                                                            "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"})
+    try:
+        pending = {executor.submit(_parse_worker, source, parts[i], mapping, chunksize, bool(progress)): i
+                   for i, source in enumerate(sources)}
+        while pending:
+            completed, _ = wait(pending, timeout=.5, return_when=FIRST_COMPLETED)
+            for future in completed:
+                index = pending.pop(future)
+                results[index] = future.result()
+                update(index, results[index]["file"]["rows"], done=True)
+            if progress:
+                for index in pending.values():
+                    rows = read_json(parts[index].with_suffix(".progress.json"), 0)
+                    if rows > counts[index]:
+                        update(index, rows)
+    except BaseException:
+        # Stop pending I/O before the parent removes the transactional folder.
+        executor.shutdown(wait=True, kill_workers=True)
+        raise
+    executor.shutdown(wait=True)
+    return results
+
+
+def _join_parts(parts, output):
+    parts[0].replace(output)
+    with output.open("ab") as joined:
+        for part in parts[1:]:
+            with part.open("rb") as stream:
+                stream.readline()  # one header for the full imported table
+                shutil.copyfileobj(stream, joined, length=1024 * 1024)
+            part.unlink()
+
+
+def _audit_candidates(temporary, files, parts, candidates, chunksize, progress, rows):
+    # Strictly increasing timestamps in disjoint closed intervals prove that
+    # no two rows can match. Recheck every candidate in original source order,
+    # including all its earlier rows and reversals, against the same SQLite index.
+    audit = _OverlapAudit(temporary)
+    try:
+        for info, part in zip(files, parts):
+            if info["filename"] not in candidates:
+                continue
+            columns = ["Timestamp", *RAW_AXES, "Source_line", "Original_event_code"]
+            with pd.read_csv(part, usecols=columns, chunksize=chunksize, dtype=str,
+                             keep_default_na=False, na_filter=False) as reader:
+                for chunk in reader:
+                    times = pd.to_datetime(chunk["Timestamp"], format="ISO8601").to_numpy(dtype="datetime64[ns]").astype(np.int64)
+                    axes = chunk[list(RAW_AXES)].apply(pd.to_numeric).to_numpy(dtype=float)
+                    audit.add(info["animal_id"], times, axes, info["filename"],
+                              chunk["Source_line"].to_numpy(dtype=np.int64), chunk["Original_event_code"].to_numpy(dtype=np.int64))
+                    if progress:
+                        progress({"stage": "overlap_audit", "message": f"Checking repeated timestamps in {info['filename']}.",
+                                  "completed": len(files), "total": len(files), "rows": rows})
+        return {"repeated_animal_timestamp_rows": audit.rows, "same_raw_axes_as_first_rows": audit.same_raw,
+                "original_label_disagreement_rows": audit.label_disagreements,
+                "comparison_basis": "Every later record at an animal timestamp is compared with its first observed record; all source files and lines are listed. No records are removed."}
+    finally:
+        audit.close()
+
+
 def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=None, chunksize=50000) -> dict:
     """Import TXT paths/a directory/a secure ZIP; retain all sensor rows.
 
@@ -338,109 +537,40 @@ def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=N
         raise FileExistsError("The import destination or its audit sidecars already exist; use a new dataset folder.")
     temporary = Path(tempfile.mkdtemp(prefix=".revision-import-", dir=target.parent))
     published = []
-    overlaps = None
     try:
         with _inputs(paths, workbook_path) as (sources, workbook, archive):
             mapping = load_event_mapping(workbook)
-            overlaps = _OverlapAudit(temporary)
-            counts, original_counts, animal_counts, coverage = Counter(), Counter(), Counter(), Counter()
-            intervals = Counter()
-            files, boundaries = [], []
+            parts = [temporary / f"part-{index}.csv" for index in range(len(sources))]
+            parsed = _parse_sources(sources, parts, mapping, chunksize, progress)
+            files = [item["file"] for item in parsed]
+            counts, original_counts, animal_counts, coverage, intervals = (Counter() for _ in range(5))
             rows = unlabelled = fraction_rows = resets = gap_rows = 0
+            for item in parsed:
+                animal, n = item["file"]["animal_id"], item["file"]["rows"]
+                rows += n
+                animal_counts[animal] += n
+                unlabelled += item["unlabelled"]
+                fraction_rows += item["fraction_rows"]
+                resets += item["resets"]
+                gap_rows += item["gap_rows"]
+                counts.update(item["counts"])
+                original_counts.update(item["original_counts"])
+                intervals.update(item["intervals"])
+                coverage.update({(animal, label): count for label, count in item["counts"].items()})
+                if item["unlabelled"]:
+                    coverage[animal, "0"] += item["unlabelled"]
+            interval_overlaps = []
+            candidates = {f["filename"] for f in files if f["clock_segments"] > 1}
+            for i, left in enumerate(files):
+                for right in files[i + 1:]:
+                    if left["animal_id"] == right["animal_id"] and max(left["first_timestamp"], right["first_timestamp"]) <= min(left["last_timestamp"], right["last_timestamp"]):
+                        candidates.update((left["filename"], right["filename"]))
+                        interval_overlaps.append({"animal_id": left["animal_id"], "file_a": left["filename"], "file_b": right["filename"],
+                                                  "action": "retain files as separate recording supports; all remain grouped by animal"})
+            overlap_summary = _audit_candidates(temporary, files, parts, candidates, chunksize, progress, rows)
             output = temporary / "input.csv"
-            with output.open("w", encoding="utf-8", newline="") as stream:
-                writer = csv.writer(stream)
-                writer.writerow(OUTPUT_COLUMNS)
-                for file_index, source in enumerate(sources):
-                    logger, animal = _file_identity(source)
-                    before = source.stat()
-                    source_sha = digest(source)
-                    columns, delimiter, encoding = _header(source)
-                    info = {"filename": source.name, "sha256": source_sha, "bytes": before.st_size,
-                            "logger_id": logger, "animal_id": animal, "delimiter": delimiter, "encoding": encoding,
-                            "source_columns": columns, "ignored_derived_columns": [column for column in columns if column not in REQUIRED_COLUMNS],
-                            "rows": 0, "clock_segments": 1, "first_source_line": None, "last_source_line": None}
-                    previous_time, previous_line, segment = None, None, 0
-                    low = high = None
-                    for chunk, lines in _chunks(source, chunksize):
-                        source_ids = chunk["Filename"].str.extract(IDENTITY)
-                        bad_id = (source_ids["logger"].ne(logger) | source_ids["animal"].str.upper().ne(animal))
-                        if bad_id.any():
-                            raise ValueError(f"Filename identity differs from {source.name} at source line {int(lines[np.flatnonzero(bad_id.to_numpy())[0]])}.")
-                        try:
-                            parsed = pd.to_datetime(chunk["Date"] + " " + chunk["Time hh:mm:ss.ddd"],
-                                format="%d/%m/%Y %H:%M:%S.%f", errors="raise")
-                        except (ValueError, TypeError) as exc:
-                            raise ValueError(f"Invalid day-first fractional timestamp in {source.name}, source lines {int(lines[0])}-{int(lines[-1])}.") from exc
-                        time_ns = parsed.to_numpy(dtype="datetime64[ns]").astype(np.int64)
-                        code_map = {value: parse_event_code(value) for value in chunk["Marked event"].unique()}
-                        unknown = sorted(set(code_map.values()) - set(mapping["codes"]))
-                        if unknown:
-                            raise ValueError(f"Unknown Marked event codes in {source.name}: {unknown}; check the explanation workbook.")
-                        original = chunk["Marked event"].map(code_map).to_numpy(dtype=np.int64)
-                        effective = np.where(np.isin(original, [0, *mapping["other_codes"]]), 0, original)
-                        labels = np.asarray([mapping["codes"][int(value)] if value else "0" for value in effective], dtype=object)
-                        axes = chunk[list(RAW_AXES)].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
-                        if not np.isfinite(axes).all():
-                            index = np.argwhere(~np.isfinite(axes))[0]
-                            raise ValueError(f"Non-finite or invalid raw {RAW_AXES[int(index[1])]} in {source.name}, source line {int(lines[int(index[0])])}.")
-                        deltas = np.diff(time_ns, prepend=time_ns[0] if previous_time is None else previous_time)
-                        breaks = deltas <= 0
-                        if previous_time is None:
-                            breaks[0] = False
-                        segments = segment + np.cumsum(breaks)
-                        for index in np.flatnonzero(breaks):
-                            boundaries.append({"source_file": source.name, "animal_id": animal, "source_line": int(lines[index]),
-                                "previous_source_line": int(lines[index - 1]) if index else previous_line,
-                                "reason": "repeated timestamp" if deltas[index] == 0 else "clock moved backwards",
-                                "delta_seconds": float(deltas[index] / 1e9), "action": "retain rows and start a separate recording support"})
-                        positive = deltas[deltas > 0]
-                        if len(positive):
-                            unique, frequencies = np.unique(positive, return_counts=True)
-                            intervals.update({int(key): int(value) for key, value in zip(unique, frequencies)})
-                            gap_rows += int((positive > 1_000_000_000).sum())
-                        recording = [source.stem if number == 0 else source.stem + f"|clock:{int(number) + 1}" for number in segments]
-                        timestamp_text = parsed.astype(str).str.replace(" ", "T", regex=False)
-                        result = pd.DataFrame({"Animal_ID": animal, "Source_Animal_ID": logger + "_" + animal,
-                            "Recording_ID": recording, "Timestamp": timestamp_text, "Category": labels,
-                            "Marked_event_code": effective, "Original_event_code": original,
-                            **{column: chunk[column] for column in RAW_AXES}, "Source_file": source.name, "Source_line": lines})
-                        writer.writerows(result[list(OUTPUT_COLUMNS)].itertuples(index=False, name=None))
-                        overlaps.add(animal, time_ns, axes, source.name, lines, original)
-                        rows += len(chunk)
-                        unlabelled += int((effective == 0).sum())
-                        resets += int(breaks.sum())
-                        fraction_rows += int(chunk["Time hh:mm:ss.ddd"].str.contains(r"\.\d+", regex=True).sum())
-                        counts.update(str(label) for label in labels if label != "0")
-                        original_counts.update(int(code) for code in original)
-                        animal_counts[animal] += len(chunk)
-                        coverage.update((animal, str(label)) for label in labels)
-                        info["rows"] += len(chunk)
-                        info["first_source_line"] = info["first_source_line"] or int(lines[0])
-                        info["last_source_line"] = int(lines[-1])
-                        low = int(time_ns.min()) if low is None else min(low, int(time_ns.min()))
-                        high = int(time_ns.max()) if high is None else max(high, int(time_ns.max()))
-                        previous_time, previous_line, segment = int(time_ns[-1]), int(lines[-1]), int(segments[-1])
-                        if progress:
-                            progress({"stage": "importing", "message": f"Importing {source.name}: {info['rows']:,} source rows; {rows:,} total rows retained.",
-                                      "completed": file_index, "total": len(sources), "rows": rows,
-                                      "file_index": file_index + 1, "files_total": len(sources)})
-                    if not info["rows"]:
-                        raise ValueError(f"The source file contains no sensor records: {source.name}.")
-                    after = source.stat()
-                    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                        raise ValueError(f"Source changed while importing {source.name}; its partial import was discarded.")
-                    info.update(clock_segments=segment + 1, first_timestamp=pd.Timestamp(low).isoformat(),
-                                last_timestamp=pd.Timestamp(high).isoformat(), source_clock_span_seconds=(high - low) / 1e9)
-                    files.append(info)
-                    if progress:
-                        progress({"stage": "importing", "message": f"Imported {source.name}; all labeled and unlabelled sensor rows retained.",
-                                  "completed": file_index + 1, "total": len(sources), "rows": rows})
-            overlaps.close()
-            overlap_summary = {"repeated_animal_timestamp_rows": overlaps.rows, "same_raw_axes_as_first_rows": overlaps.same_raw,
-                               "original_label_disagreement_rows": overlaps.label_disagreements,
-                               "comparison_basis": "Every later record at an animal timestamp is compared with its first observed record; all source files and lines are listed. No records are removed."}
-            overlaps = None
+            _join_parts(parts, output)
+            _join_parts([part.with_suffix(".boundaries.csv") for part in parts], temporary / "boundaries.csv")
             interval_count = sum(intervals.values())
             def quantile(q):
                 if not interval_count:
@@ -460,17 +590,6 @@ def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=N
                       "non_increasing_clock_boundaries": resets, "declared_processing_reference_hz": 10.,
                       "physical_sampling_rate_verified": False,
                       "note": "Fractional timestamps are preserved. Their spacing is observed evidence, not verification of the logger's physical acquisition clock."}
-            interval_overlaps = []
-            for i, left in enumerate(files):
-                for right in files[i + 1:]:
-                    if left["animal_id"] == right["animal_id"] and max(left["first_timestamp"], right["first_timestamp"]) <= min(left["last_timestamp"], right["last_timestamp"]):
-                        interval_overlaps.append({"animal_id": left["animal_id"], "file_a": left["filename"], "file_b": right["filename"],
-                                                  "action": "retain files as separate recording supports; all remain grouped by animal"})
-            with (temporary / "boundaries.csv").open("w", encoding="utf-8", newline="") as stream:
-                columns = ["source_file", "animal_id", "source_line", "previous_source_line", "reason", "delta_seconds", "action"]
-                writer = csv.DictWriter(stream, fieldnames=columns)
-                writer.writeheader()
-                writer.writerows(boundaries)
             provenance = {"source_kind": "revision_logger_texts", "profile_id": PROFILE_ID, "files": files,
                           "class_mapping": {str(key): value for key, value in mapping["codes"].items()},
                           "workbook": mapping["workbook"], "workbook_sha256": mapping["workbook_sha256"],
@@ -510,6 +629,4 @@ def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=N
             path.unlink(missing_ok=True)
         raise
     finally:
-        if overlaps is not None:
-            overlaps.close()
         shutil.rmtree(temporary, ignore_errors=True)

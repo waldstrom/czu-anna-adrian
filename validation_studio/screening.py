@@ -21,6 +21,7 @@ from .features import FeatureBatch, extract_features, feature_spec
 from .importance import heldout_multiscale_importance
 from .metrics import evaluate
 from .runtime import digest, read_json, write_json
+from .source_identity import verified_digest
 
 
 PROTOCOL = "fixed-cohort-screening-v1"
@@ -94,29 +95,44 @@ def _prepared(path, config, sha, cache):
     errors = engine._config_errors(resolved)
     if errors:
         raise engine.DatasetValidationError("Invalid screening plan: " + "; ".join(row["message"] for row in errors))
-    relevant = deepcopy(resolved)
-    for section in ("training", "tuning", "importance", "uncertainty", "deployment", "metadata", "models"):
-        relevant.pop(section, None)
-    # The six-class task applies its mapping only after pure one-second
-    # targets have been identified. Share the original seven-label audit.
-    shared = cache is not None and resolved.get("timestamp_policy") == "exact_elapsed"
+    if cache is None:
+        return engine._prepare(path, resolved)
+    relevant = {k: v for k, v in resolved.items()
+                if k not in {"training", "tuning", "importance", "uncertainty", "deployment", "models", "metadata", "features"}}
+    # Only the magnetic switch changes the raw columns read and validated.
+    # Pose, context widths and gait affect extraction and the report notices.
+    sensors = engine.effective_sensor_flags(resolved)
+    relevant["decimal_separator"] = resolved.get("metadata", {}).get("decimal_separator")
+    shared = resolved.get("timestamp_policy") == "exact_elapsed"
     if shared:
         relevant.pop("label_pooling", None)
-    key = _signature({"source": sha, "preparation": relevant})
-    saved = cache.get("prepared") if cache is not None else None
-    if saved and saved[0] == key:
-        frame, audit = saved[1], deepcopy(saved[2])
-    else:
+    key = _signature({"source": sha, "filename": Path(path).name, "preparation": relevant})
+    saved = cache.get("prepared")
+    if saved is None or saved[0] != key or (sensors["include_magnetometer"] and "mag_x" not in saved[1]):
+        # Release the old raw frame before reading another. The cached feature
+        # matrices also depend on its sensor mappings, timestamps and parsed values.
+        del saved
+        cache.pop("prepared", None)
+        cache.pop("batches", None)
         original = {**resolved, "label_pooling": "off"} if shared else resolved
-        frame, audit = engine._prepare(path, original)
-        if cache is not None and audit["ok"]:
-            cache["prepared"] = (key, frame, deepcopy(audit))
-    if audit["ok"]:
-        resolved["columns"] = audit["config"]["columns"]
-        audit["config"] = resolved
-        if shared and resolved.get("label_pooling") == "locomotion":
-            labels = audit["summary"]["modelled_classes"]
-            audit["summary"]["modelled_classes"] = sorted(set(engine._pooled_labels(labels, resolved).tolist()))
+        frame, audit = engine._prepare(path, original, include_design_notices=False)
+        if not audit["ok"]:
+            return frame, audit
+        cache["prepared"] = (key, frame, audit)
+    _, frame, source_audit = cache["prepared"]
+    if not sensors["include_magnetometer"] and "mag_x" in frame:
+        # Match the freshly read no-magnetometer schema without duplicating
+        # every retained raw column. Extraction treats these arrays as read-only.
+        frame = pd.DataFrame({name: frame[name] for name in frame
+                              if name not in {"mag_x", "mag_y", "mag_z"}}, index=frame.index, copy=False)
+    audit = deepcopy(source_audit)
+    resolved["columns"] = audit["config"]["columns"]
+    audit["config"] = resolved
+    audit["effective_sensor_flags"] = sensors
+    audit["warnings"].extend(engine._design_notices(resolved, audit["summary"]["animal_count"]))
+    if shared and resolved.get("label_pooling") == "locomotion":
+        labels = audit["summary"]["modelled_classes"]
+        audit["summary"]["modelled_classes"] = sorted(set(engine._pooled_labels(labels, resolved).tolist()))
     return frame, audit
 
 
@@ -163,7 +179,7 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     started = time.perf_counter()
     path, out = Path(path), Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    sha = digest(path)
+    sha = verified_digest(path)
     identity = {"protocol": PROTOCOL, "input_sha256": sha, "config": deepcopy(config),
                 "heldout_animals": list(heldout_animals), "fixed_params": FIXED_PARAMS,
                 "software": engine._checkpoint_source_fingerprint(), "screening_source": digest(Path(__file__))}
@@ -207,8 +223,12 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     frame, audit = _prepared(path, config, sha, cache)
     if not audit["ok"]:
         raise engine.DatasetValidationError("Screening input audit failed: " + "; ".join(row["message"] for row in audit["errors"]), audit)
+    if audit["file_info"]["sha256"] != sha:
+        raise engine.DatasetValidationError("The registered source changed during screening preparation.")
     config = audit["config"]
-    rows = engine._eligible(frame, config)
+    # Revised-source screens retain every row as sensor context. This frame
+    # stays read-only while the animal/time split constructs its own partitions.
+    rows = frame if config.get("unlabelled_policy") == "context_only" else engine._eligible(frame, config)
     temporal = config["validation"]["strategy"] == "blocked_time"
     if temporal:
         item = engine._folds(rows, config)[0]
@@ -242,21 +262,27 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     write_json(out / "identity_crosswalk.json", audit["identity"])
     pd.DataFrame(audit.get("coverage", [])).to_csv(out / "source_coverage.csv", index=False)
     pd.DataFrame(feature_spec(config)).to_csv(out / "feature_definitions.csv", index=False)
-    emit("features", "Constructing partition-local screening features; no inner folds")
+    feature_start = time.perf_counter()
+    threads = config["tuning"]["threads"]
+    emit("features", f"Preparing training features from {len(train_rows):,} rows (CPU budget {threads})",
+         0, 2)
     train = _batch(train_rows, config, sha, check, True, cache)
+    emit("features", f"Training table ready ({len(train.X):,} windows). "
+         f"Preparing held-out features from {len(test_rows):,} rows", 1, 2)
     test = _batch(test_rows, config, sha, check, False, cache)
     if train.X.empty or test.X.empty:
         raise engine.DatasetValidationError("The screening split has no eligible training or test windows. Review class duration and window settings.")
     isolation = {"strategy": strategy, "screening": True, "raw_split": summary["isolation"],
                  "training_features": engine._verify_feature_isolation(train_rows, train, config),
                  "test_features": engine._verify_feature_isolation(test_rows, test, config), "inner_folds": []}
+    table_seconds = time.perf_counter() - feature_start
     write_json(out / "partition_isolation.json", isolation)
     summary.update(train_windows=len(train.X), test_windows=len(test.X), inner_folds=[],
                    train_class_windows=pd.Series(train.y).value_counts().to_dict(),
                    test_class_windows=pd.Series(test.y).value_counts().to_dict(),
                    augmented_training_windows=int(train.meta.get("augmented_phase", pd.Series(dtype=bool)).sum()))
     write_json(out / "split_manifest.json", [summary])
-    classes = sorted(set(engine._pooled_labels(rows.loc[engine._target_mask(rows["_label"], config), "_label"].to_numpy(), config)))
+    classes = sorted(set(engine._pooled_labels(rows.loc[engine._target_mask(rows["_label"], config), "_label"].unique(), config)))
     write_json(out / "probability_columns.json", {"probability_"+str(i): name for i, name in enumerate(classes)})
     pre_seconds = time.perf_counter()-started
     warnings = list(audit["warnings"])
@@ -305,6 +331,7 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
                     lambda done, total, group: emit("importance", f"{name}: grouped screening importance for {animal} · {group}", done, total))
                 importance.extend({**row, "fold": 1, "animal_id": str(animal)} for row in values)
         runtimes.append({"model": name, "fold": 1, "preprocessing_seconds_shared": pre_seconds,
+                         "feature_tables_and_checks_seconds_shared": table_seconds,
                          "tuning_seconds": 0., "fit_seconds": fitting,
                          "importance_seconds": time.perf_counter()-importance_start,
                          "train_windows": len(train.X), "test_windows": len(test.X),

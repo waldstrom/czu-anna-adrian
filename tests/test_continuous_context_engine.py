@@ -210,6 +210,39 @@ def test_motion_periodicity_uses_elapsed_time_and_rejects_clipped_support():
     assert np.isnan(values['motion_1s__static_direction_dispersion']).all()
 
 
+def test_parallel_motion_blocks_preserve_mixed_and_missing_windows():
+    rng = np.random.default_rng(81)
+    samples = 12_000
+    edges = np.r_[0, np.cumsum(rng.integers(98_000_000, 102_000_000, samples))]
+    start = np.arange(0, edges[-1] - 1_000_000_000, 1_000_000_000)
+    acc = rng.normal(size=(samples, 3))
+    static = rng.normal(size=acc.shape)
+    # Exercise the all-missing, partially missing and complete direction paths.
+    static[420:460] = 0
+    args = edges[:-1], edges[1:], acc, static, start, start + 1_000_000_000
+    kwargs = {"relative_posture": True, "raw_gait_acc": acc + .01}
+    reference = build_motion_features(*args, **kwargs)
+    parallel = build_motion_features(*args, **kwargs, workers=2)
+    for expected, actual in zip(reference[:2], parallel[:2]):
+        assert actual.keys() == expected.keys()
+        for name in expected:
+            np.testing.assert_array_equal(actual[name], expected[name], err_msg=name)
+    for expected, actual in zip(reference[2:], parallel[2:]):
+        np.testing.assert_array_equal(actual, expected)
+
+    times = edges[:-1] / 1e9
+    lengths = np.linalg.norm(static, axis=1)
+    products = lengths[1:] * lengths[:-1]
+    cosines = np.divide((static[1:] * static[:-1]).sum(axis=1), products,
+                        out=np.full_like(products, np.nan), where=products > 1e-12)
+    turns = np.r_[np.nan, np.degrees(np.arccos(np.clip(cosines, -1, 1))) / np.diff(times)]
+    for i in range(39, 49):
+        in_window = (edges[:-1] >= start[i]) & (edges[:-1] < start[i] + 1_000_000_000)
+        measured = turns[in_window & ~np.isnan(turns)]
+        expected = np.percentile(measured, 95) if len(measured) else np.nan
+        np.testing.assert_equal(parallel[0]["motion_1s__direction_turn_p95"][i], expected)
+
+
 def test_raw_motion_branch_preserves_impulse_without_changing_original_104_predictors(revised):
     raw,path,config=revised
     raw[['ax','ay','az']]=[0.,0.,1.]
