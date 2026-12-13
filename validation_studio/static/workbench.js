@@ -9,6 +9,7 @@
   const active = value => ['running','queued','starting','pausing','cancelling','waiting'].includes(value?.status);
   const resumable = value => ['overnight','revision_lab','multitemporal','workbench'].includes(value?.kind);
   const busyPreparation = value => ['running','queued'].includes(value?.status);
+  const stoppedPreparation = value => ['failed','interrupted'].includes(value?.status);
   const labels = {screen_only:'Screen only',pending:'Pending',not_requested:'Not queued',queued:'Queued',waiting:'Waiting',running:'Running',completed:'Complete',partial:'Partial CV',paused:'Paused',pausing:'Pausing',skipped:'Skipped',failed:'Needs attention',needs_attention:'Needs attention',cancelled:'Stopped',interrupted:'Interrupted',blocked:'Blocked',ready:'Ready',deferred:'Deferred'};
   const decisionLabels = {undecided:'Not reviewed',promising:'Promising direction',not_supported:'No benefit observed',inconclusive:'Inconclusive / discuss with Anna'};
   const pill = status => `<span class="pill ${esc(status || 'neutral')}">${esc(labels[status] || status || 'Ready')}</span>`;
@@ -94,7 +95,15 @@
     $('wb-source-status').className=`pill ${ds?.demo?'paused':available?'completed':'neutral'}`;
     const rows=ds?.profile?.row_count||ds?.inspection?.row_count;
     $('wb-source-description').textContent=ds?`${ds.demo?'Synthetic data. ':''}${rows?count(rows)+' source rows. ':''}${continuousSource()?'Recorded fractional timestamps; Other / 0 supplies context only.':'Earlier source profile. Continuous-context hypotheses need the revised TXT recordings.'}`:source.available?`${source.file_count?count(source.file_count)+' source files. ':''}${source.total_bytes?(Number(source.total_bytes)/1024/1024).toFixed(0)+' MB. ':''}The importer retains source timing and provenance.`:source.message||'Import revised TXT recordings with their explanation workbook, or select registered study data.';
-    const preparing=busyPreparation(overview?.preparation),disabled=!state.ready||!!state.busy||preparing;
+    const preparation=overview?.preparation,preparing=busyPreparation(preparation);
+    const status=$('wb-preparation');
+    status.hidden=!preparing&&!stoppedPreparation(preparation);
+    if(!status.hidden){
+      const name=preparation.auto_start===false?'Source import':'New analysis preparation';
+      const detail=preparation.error||preparation.progress?.message||'';
+      status.textContent=`${name} ${preparation.status}. ${detail}`.trim();
+    }
+    const disabled=!state.ready||!!state.busy||preparing;
     $('wb-start').disabled=disabled||!available||!continuousSource()||!catalog().some(x=>x.default_selected);
     $('wb-start-selected').disabled=disabled||!available||!selectedIds().length;
 
@@ -155,8 +164,6 @@
     const run=state.run,preparation=state.overview?.preparation;
     const runs=arr(state.overview?.runs).slice();if(run&&!runs.some(x=>x.id===run.id))runs.unshift(run);
     updateOptions($('wb-run-select'),runs.length?runs.map(r=>({value:r.id,label:`${r.demo?'DEMO · ':''}${date(r.created_at)} · ${r.filename||'Study data'} · ${labels[r.status]||r.status}`})):[{value:'',label:'No workbench run yet'}],run?.id||'');
-    $('wb-preparation').hidden=!preparation||(!busyPreparation(preparation)&&!['failed','interrupted'].includes(preparation.status));
-    if(!$('wb-preparation').hidden)$('wb-preparation').textContent=`${labels[preparation.status]||preparation.status}: ${preparation.error||preparation.progress?.message||'Preparing the data and frozen analysis plan.'}`;
     $('wb-current-title').textContent=run?`${run.demo?'Demo · ':''}Experiment sequence · ${labels[run.status]||run.status}`:'No run selected';
     $('wb-current-source').innerHTML=run?`<div class="wb-source-meta"><strong>${esc(run.filename||run.plan?.source?.filename||'Study data')}</strong><span>Started ${esc(date(run.started_at||run.created_at))}</span><span>Updated ${esc(date(run.updated_at))}</span>${run.demo?'<strong class="wb-missing">Synthetic demonstration, not study evidence</strong>':''}</div>`:'';
     if(run){
@@ -359,7 +366,14 @@
       if(state.uploadPreparation&&data.preparation?.id===state.uploadPreparation&&data.preparation.status==='completed'&&ident(data.preparation.dataset_id)){state.pendingDatasetId=data.preparation.dataset_id;state.uploadPreparation=null;state.awaitPreparation=null;state.notice='The uploaded data are registered and selected for the next run.';}
       if(!state.selectionInitialized&&arr(data.catalog).length){state.selected=new Set(data.catalog.filter(x=>x.default_selected).map(x=>x.id));state.selectionInitialized=true;}
       let selected=state.selectedRunId;
-      if(state.awaitPreparation&&data.preparation?.id===state.awaitPreparation&&ident(data.preparation.run_id)){selected=data.preparation.run_id;state.selectedRunId=selected;state.followLatest=false;state.awaitPreparation=null;}
+      if(state.awaitPreparation&&data.preparation?.id===state.awaitPreparation){
+        if(stoppedPreparation(data.preparation)){
+          state.awaitPreparation=null;state.uploadPreparation=null;state.notice='';
+        }else if(data.preparation.status==='completed'&&ident(data.preparation.run_id)){
+          selected=data.preparation.run_id;state.selectedRunId=selected;state.followLatest=false;state.awaitPreparation=null;
+          state.notice='The experiment plan is saved.';
+        }
+      }
       if(!selected&&state.followLatest&&data.run)selected=data.run.id;
       if(selected){state.run=data.run?.id===selected?data.run:await api(`/api/runs/${selected}`);state.selectedRunId=selected;}
       if(!state.legacyInitialized&&arr(data.legacy_runs).length){const first=workerBlocker()||data.legacy_runs[0];state.legacy=await api(`/api/runs/${first.id}`);state.legacyInitialized=true;}
@@ -374,9 +388,8 @@
   async function start(ids,{fresh=false}={}){
     if(state.busy||!state.ready||busyPreparation(state.overview?.preparation))return;
     const chosen=ids||catalog().filter(x=>x.default_selected).map(x=>x.id);if(!chosen.length)return;
-    await perform('Saving the experiment sequence',async()=>{const body={...settings(),experiment_ids:chosen,auto_cv:$('wb-auto-cv-new').checked,smart_cv:$('wb-smart-cv').checked,fresh_run:fresh,request_id:crypto.randomUUID().replace(/-/g,'')};if(ident($('wb-dataset').value))body.dataset_id=$('wb-dataset').value;if(ident(state.run?.id))body.parent_run_id=state.run.id;
-      const value=await api('/api/workbench/start',{method:'POST',body});if(value.run){state.run=value.run;state.selectedRunId=value.run.id;state.followLatest=false;}if(value.preparation){state.awaitPreparation=value.preparation.id;state.overview.preparation=value.preparation;}
-      state.notice='The sequence is saved. Quick fits run first. Keep the launcher open if you close this tab.';
+    await perform('Starting preparation',async()=>{const body={...settings(),experiment_ids:chosen,auto_cv:$('wb-auto-cv-new').checked,smart_cv:$('wb-smart-cv').checked,fresh_run:fresh,request_id:crypto.randomUUID().replace(/-/g,'')};if(ident($('wb-dataset').value))body.dataset_id=$('wb-dataset').value;if(ident(state.run?.id))body.parent_run_id=state.run.id;
+      const value=await api('/api/workbench/start',{method:'POST',body});if(value.run){state.run=value.run;state.selectedRunId=value.run.id;state.followLatest=false;state.notice='The experiment plan is saved.';}if(value.preparation){state.awaitPreparation=value.preparation.id;state.overview.preparation=value.preparation;}
     });
   }
   async function control(body){if(!ident(state.run?.id))return;await perform('Saving the control change',async()=>{state.run=await api(`/api/runs/${state.run.id}/workbench-control`,{method:'POST',body});state.notice=body.action==='skip'?'Skip recorded. Saved results remain accessible.':body.action==='decision'?'Review note saved with this experiment.':body.action==='set_auto_cv'?(body.auto_cv?'Automatic CV is enabled after the quick pass.':'Automatic CV is off. You can request CV for individual experiments.'):'Control change saved. Work already in progress stops at its next safe checkpoint.';});}

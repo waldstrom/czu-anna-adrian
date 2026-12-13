@@ -67,6 +67,7 @@
             </details>
           </div>
         </div>
+        <div id="wb-preparation" class="wb-preparation" role="status" hidden></div>
         <details class="wb-settings"><summary>Screening, CV and machine settings for a new run</summary><div class="wb-settings-grid">
           <label>Quick holdout<select id="wb-screening-count"><option value="1" selected>Most typical animal</option><option value="2">2 animals</option><option value="3">3 animals</option></select></label>
           <label>CV tuning trials per fold<input id="wb-trials" type="number" min="1" max="100" step="1" value="12"></label>
@@ -76,7 +77,6 @@
       </section>
       <section id="wb-current-panel" class="card wb-current" aria-labelledby="wb-current-title">
         <div class="wb-current-top"><div><span class="eyebrow">Saved runs and live progress</span><h2 id="wb-current-title">The next comparison starts here</h2></div><label class="wb-run-picker">Selected run<select id="wb-run-select"><option value="">No workbench run yet</option></select></label></div>
-        <div id="wb-preparation" class="wb-preparation" role="status" hidden></div>
         <div id="wb-current-source" class="small muted"></div>
         <div id="wb-current-progress" class="wb-current-progress" aria-live="polite"><p>Select the source above and start the hypothesis sequence.</p></div>
         <div class="wb-inline-actions wb-global-controls"><button id="wb-pause" class="button secondary small-button" data-wb-action="pause-run" hidden>Pause queue after current work</button><button id="wb-resume" class="button secondary small-button" data-wb-action="resume-run" hidden>Resume queue</button><label id="wb-auto-cv-live-label" class="wb-checkbox" hidden><input id="wb-auto-cv-live" type="checkbox"> Automatic background CV</label><button id="wb-rerun-all" class="button text-button small-button" data-wb-action="rerun-all" hidden>Rerun these experiments on selected data</button><a id="wb-download" class="button text-button small-button" hidden>Download saved run</a></div>
