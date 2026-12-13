@@ -284,9 +284,9 @@ class _OverlapAudit:
         self.db.close()
 
 
-def _profile(audit, csv_path):
-    source = audit["source"]
-    config = {"columns": {"animal_id": "Animal_ID", "label": "Category", "timestamp": "Timestamp",
+def revision_csv_config():
+    """Canonical raw sensor and elapsed-time interpretation of importer-produced CSVs."""
+    return {"columns": {"animal_id": "Animal_ID", "label": "Category", "timestamp": "Timestamp",
                           "date": None, "time": None, "session": "Recording_ID",
                           "acc_x": "Acc_x", "acc_y": "Acc_y", "acc_z": "Acc_z",
                           "mag_x": "Mag_x", "mag_y": "Mag_y", "mag_z": "Mag_z", "supplied_vedba": None},
@@ -299,6 +299,11 @@ def _profile(audit, csv_path):
                            "timestamp_source": "Recorded Date + Time hh:mm:ss.ddd, preserved without reconstruction",
                            "sampling_rate_basis": "10 Hz is a declared processing reference; observed source intervals are audited and do not certify acquisition rate.",
                            "annotation_context_policy": "Marked event 0 and Other are unlabelled context; only seven explicit behavior labels supply targets."}}
+
+
+def _profile(audit, csv_path):
+    source = audit["source"]
+    config = revision_csv_config()
     missing = sorted(set(ANIMALS) - set(audit["animals"]))
     reasons = (["Missing biological animals: " + ", ".join(missing)] if missing else [])
     if len(audit["class_counts"]) < 2:
@@ -456,8 +461,10 @@ def _parse_worker(index, source, output, mapping, chunksize):
     return _parse_source(source, output, mapping, chunksize, report if _progress_queue is not None else None)
 
 
-def _parse_sources(sources, parts, mapping, chunksize, progress):
+def _parse_sources(sources, parts, mapping, chunksize, progress, max_workers=None):
     workers = _import_workers(sources, chunksize)
+    if max_workers is not None:
+        workers = min(workers, max_workers)
     counts = [0] * len(sources)
     finished = 0
     results = [None] * len(sources)
@@ -570,7 +577,7 @@ def _audit_candidates(temporary, files, parts, candidates, chunksize, progress, 
         audit.close()
 
 
-def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=None, chunksize=50000) -> dict:
+def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=None, chunksize=50000, max_workers=None) -> dict:
     """Import TXT paths/a directory/a secure ZIP; retain all sensor rows.
 
     Returns ``csv_path``, ``profile``, ``provenance``, ``audit`` and sidecar paths.
@@ -578,6 +585,8 @@ def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=N
     A partial animal set can be inspected, but its profile blocks the seven-animal
     revision run. Existing destinations are never overwritten.
     """
+    if max_workers is not None and (type(max_workers) is not int or max_workers < 1):
+        raise ValueError("max_workers must be a positive integer.")
     if isinstance(chunksize, bool) or not isinstance(chunksize, int) or not 1 <= chunksize <= 250000:
         raise ValueError("chunksize must be an integer from 1 to 250,000.")
     target = Path(output_csv).resolve()
@@ -593,7 +602,7 @@ def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=N
         with _inputs(paths, workbook_path) as (sources, workbook, archive):
             mapping = load_event_mapping(workbook)
             parts = [temporary / f"part-{index}.csv" for index in range(len(sources))]
-            parsed = _parse_sources(sources, parts, mapping, chunksize, progress)
+            parsed = _parse_sources(sources, parts, mapping, chunksize, progress, max_workers)
             files = [item["file"] for item in parsed]
             counts, original_counts, animal_counts, coverage, intervals = (Counter() for _ in range(5))
             rows = unlabelled = fraction_rows = resets = gap_rows = 0

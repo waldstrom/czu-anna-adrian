@@ -152,7 +152,7 @@ def _evidence(stage, model, source, out, repeats, seed, *, map_to_six=False):
     if not source or summary.get("input_sha256") != source:
         raise ValueError("The source differs from the workbench input.")
     if (config["validation"]["strategy"] != "leave_one_animal_out"
-            or analysis["status"] != "completed" or analysis.get("evaluation_kind", "nested_cv") != "nested_cv"
+            or analysis["status"] != "completed" or analysis.get("evaluation_kind", "nested_cv") != stage.get("expected_evaluation", "nested_cv")
             or len(folds) != expected or summary["outer_folds"] != expected
             or len({f["fold"] for f in folds}) != expected or expected < 2):
         raise ValueError("A complete leave-one-animal-out analysis is required.")
@@ -250,8 +250,9 @@ def _comparison_rows(result, out, repeats, seed):
             arm = _evidence(stage, model, source, out, repeats, seed)
             _add_scores(row, arm)
             row["folds"] = len(arm["animals"])
-            if identifier == "motion-6" and spec["classes"] == 6 and "motion" in stages:
-                _pooling_check(row, arm, stages["motion"], source, out, repeats, seed)
+            original = spec.get("pooling_source_stage", "motion" if identifier == "motion-6" else None)
+            if spec["classes"] == 6 and original in stages:
+                _pooling_check(row, arm, stages[original], source, out, repeats, seed)
             if not baseline:
                 continue
             ref = stages.get(baseline, {})
@@ -291,10 +292,11 @@ def _cell(row, label):
             f'{row["animals_" + label]}</small>')
 
 
-def _manuscript_table(rows, labels):
+def _manuscript_table(rows, labels, *, fixed=False):
     headers = ["Experiment", "Classes", "Learner", "Reference", "Status", "Targets",
                "Animal F1", "Δ animal F1", "Improved", "Exact p", "Holm p", "Threshold", "Pooled F1", "Accuracy", "MCC", *labels]
-    lines = ['<div class="wide" tabindex="0" role="region" aria-label="Scrollable model comparisons"><table><caption>Nested leave-one-animal-out estimates and paired differences</caption>',
+    fitting = "Fixed-parameter" if fixed else "Nested"
+    lines = [f'<div class="wide" tabindex="0" role="region" aria-label="Scrollable model comparisons"><table><caption>{fitting} leave-one-animal-out estimates and paired differences</caption>',
              '<thead><tr>' + ''.join(f'<th scope="col">{_e(h)}</th>' for h in headers) + '</tr></thead>']
     ordered = sorted(rows, key=lambda r: (r["exploratory"], -r["classes"]))
     group = None
@@ -383,7 +385,7 @@ thead th{color:#173e38;background:#edf4f1}body{font-size:10pt}}
     body += ('<section class="card"><h2>All configurations</h2>'
              '<p>Animal F1 averages each animal’s Macro F1 equally. Δ is the row minus its named reference on '
              'identical windows within the same label task. Six classes merge Running and Trotting into Fast locomotion.</p>'
-             + _manuscript_table(rows, labels) +
+             + _manuscript_table(rows, labels, fixed=method.get("preset") == "loao") +
              '<p class="small">Brackets show 95% confidence intervals. Improved counts animals with a positive change. '
              'Columns after MCC show pooled class F1, then target windows / contributing animals. '
              'A dash indicates no estimate or an inapplicable comparison. Scroll right for all class columns.</p>'
@@ -409,8 +411,9 @@ def write_paper_results(result, out):
     screen_only = sum(row["status"] == "screen_only" for row in rows)
     animals = sorted({a for row in rows for a in row.get("animal_scores", {})})
     n = len(animals)
+    fitting = "fixed-parameter" if result.get("preset") == "loao" else "nested"
     notes = [
-        "Only verified, completed nested animal folds contribute scores. Screening, partial folds and final all-data refits are excluded. Pooled scores combine all targets. Each Macro F1 includes only classes observed in the corresponding truth set.",
+        f"Only verified, completed {fitting} animal folds contribute scores. Screening, partial folds and final all-data refits are excluded. Pooled scores combine all targets. Each Macro F1 includes only classes observed in the corresponding truth set.",
         f"Percentile 95% intervals use {repeats:,} whole-animal bootstrap draws with replacement and seed {seed}. Both sides of each contrast use the same animals in each draw. Intervals condition on fixed held-out predictions and omit retraining uncertainty.",
         "The primary comparison uses equal-animal Macro F1. The exact two-sided sign-flip sensitivity enumerates all signs of paired animal differences, including ties, assuming independent sign exchangeability under the null. It is shown for 2–16 animal pairs.",
         "Holm correction covers all planned contrasts across both tasks. Missing tests retain their places at p = 1 for correction only. Thresholds use adjusted p ≤ 0.05 (*), 0.01 (**) and 0.001 (***). ns means the threshold was missed. Marks appear only once the family is complete.",
@@ -424,6 +427,8 @@ def write_paper_results(result, out):
               "bootstrap_repeats": repeats, "seed": seed, "family_size": total, "tested": tested,
               "animals": n, "minimum_p": 2.**(1-n) if n else None,
               "first_holm_threshold": ALPHA/total if total else None, "notes": notes}
+    if result.get("preset"):
+        method["preset"] = result["preset"]
     report = {"rows": rows, "method": method, "completed": completed, "screen_only": screen_only,
               "demo": bool(result.get("demo")),
               "animal_ids": animals, "input_sha256": result["source"]["sha256"], "plan_id": result.get("plan_id")}

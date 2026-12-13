@@ -170,7 +170,9 @@ def write_phase_report(analysis, config, folder, phase="screening", *, demo=Fals
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     screening=phase=="screening"
     partial=analysis.get("status")!="completed" or analysis.get("evaluation_kind")=="partial_cv"
-    state="Exploratory screening" if screening else "Partial nested CV" if partial else "Completed nested CV"
+    fixed=analysis.get("evaluation_kind")=="fixed_loao"
+    state=("Exploratory screening" if screening else "Completed fixed-parameter LOAO" if fixed else
+           "Partial nested CV" if partial else "Completed nested CV")
     title=analysis.get("experiment_label") or "Behavior classification results"
     summary=analysis.get("summary",{})
     temporal=config.get("validation",{}).get("strategy")=="blocked_time" or summary.get("strategy")=="fixed_temporal_holdout"
@@ -178,6 +180,7 @@ def write_phase_report(analysis, config, folder, phase="screening", *, demo=Fals
     completed=summary.get("outer_folds",len(analysis.get("folds",[])))
     note=("One fit per model, fixed parameters, no inner tuning or bootstrap intervals. Use these results to decide what to investigate; they cannot confirm or reject a hypothesis conclusively."
           if screening else f"{completed} of {expected} folds are available. This page describes the completed holdouts only; remaining animals can change the result." if partial else
+          "Each animal was held out once with prespecified model parameters and zero tuning trials." if fixed else
           "Nested tuning is complete for this analysis. These experiments were motivated by previously viewed results and remain exploratory. Cross-validation on the same animals does not remove earlier selection bias.")
     body=(('<p class="demo">SYNTHETIC DEMONSTRATION · NOT STUDY EVIDENCE</p>' if demo else '')+
           f'<header><div class="eyebrow">Deer Validation Studio · Evidence page</div><h1>{_e(title)}</h1><span class="badge">{_e(state)}</span>'
@@ -232,6 +235,8 @@ def write_phase_report(analysis, config, folder, phase="screening", *, demo=Fals
           _count(row.get("train_windows")),_count(row.get("test_windows")),"Verified" if row.get("isolation",{}).get("passed") else "See partition audit"] for row in foldrows])
     if screening:
         body+='<details><summary>Fixed screening parameters and scope</summary><pre>'+_e(json.dumps(analysis.get("screening",{}),indent=2))+'</pre></details>'
+    elif fixed:
+        body+='<p>All animal folds use the prespecified model parameters. Inner tuning trials: 0.</p>'
     else:
         body+='<p>'+_e(f"{config['tuning']['trials']} tuning trials per outer fold; {config['validation']['inner_splits']} inner folds. Completed screening predictions are excluded from this phase.")+'</p>'
     body+='<p class="mono">Dataset SHA256: '+_e(summary.get("input_sha256","Unavailable"))+'</p>'
@@ -269,7 +274,8 @@ def _matched(current, baseline, out, phase):
     signatures=[];tables=[]
     keys=["animal_id","session_id","raw_start_row","raw_end_row","window_start_ns","window_end_ns"]
     pooled=current["config"].get("label_pooling")=="locomotion"
-    for record,analysis in ((a,aa),(b,bb)):
+    names=[stage.get("model","xgboost") for stage in (current,baseline)]
+    for (record,analysis),name in zip(((a,aa),(b,bb)),names):
         folder=Path(out)/record["artifacts_path"]
         source=folder/"predictions_oof.csv"
         if not source.is_file():
@@ -283,9 +289,9 @@ def _matched(current, baseline, out, phase):
             if expected and digest(source) != expected:
                 return {"status":"unmatched","reason":"Prediction checksum changed."}
         table=pd.read_csv(source,keep_default_na=False,usecols=lambda k: k in keys + ["model","label","prediction"],dtype={"animal_id":str,"session_id":str,"label":str,"prediction":str})
-        table=table.loc[table["model"].eq("xgboost")]
+        table=table.loc[table["model"].eq(name)]
         if table.empty or not all(k in table for k in keys) or table.duplicated(keys).any():
-            return {"status":"unmatched","reason":"Unique XGBoost target identities are unavailable."}
+            return {"status":"unmatched","reason":f"Unique {name} target identities are unavailable."}
         if pooled:
             table[["label","prediction"]]=table[["label","prediction"]].replace({"Running":"Fast locomotion","Trotting":"Fast locomotion"})
         tables.append(table.sort_values(keys).reset_index(drop=True))
@@ -293,7 +299,7 @@ def _matched(current, baseline, out, phase):
     if not signatures[0] or signatures[0]!=signatures[1] or not tables[0][keys+["label"]].equals(tables[1][keys+["label"]]):
         return {"status":"unmatched","reason":"The completed splits or test windows differ. Wait for matching holdouts or use the descriptive table."}
     classes=sorted(set(tables[0]["label"])|set(aa.get("summary",{}).get("modelled_classes",[]))|
-                   {row["label"] for value in (aa,bb) for row in value.get("metrics",{}).get("xgboost",{}).get("pooled",{}).get("per_class",[])})
+                   {row["label"] for value,name in zip((aa,bb),names) for row in value.get("metrics",{}).get(name,{}).get("pooled",{}).get("per_class",[])})
     if pooled:
         classes=sorted({"Fast locomotion" if name in {"Running","Trotting"} else name for name in classes})
     measured=[evaluate(t["label"],t["prediction"],None,classes) for t in tables]
@@ -321,6 +327,16 @@ def write_workbench_report(result, out):
           '<span class="badge">Screening and CV kept separate</span></header>'
           '<p class="notice">Quick results use a shared development holdout and fixed model settings. A favorable difference is a reason to investigate further. CV on these same animals remains exploratory.</p>'
           '<nav><ul class="nav"><li><a href="#screening">Quick comparison</a></li><li><a href="#cv">Background CV</a></li><li><a href="#decisions">Study decisions</a></li></ul></nav>')
+    phases=(("screening","Quick hypothesis comparison"),("cv","Background cross-validation"))
+    preset=result.get("preset")
+    if preset in {"quick","loao","full"}:
+        captions={"quick":"Fixed settings on a shared representative animal holdout",
+                  "loao":"Prespecified settings across all seven animal holdouts",
+                  "full":"Nested animal-grouped tuning across all seven outer holdouts"}
+        phase="screening" if preset=="quick" else "cv"
+        phases=((phase,captions[preset]),)
+        body=(f'<header><div class="eyebrow">Deer Validation Studio · Apollo {preset.upper()}</div>'
+              f'<h1>Hypotheses and observed results</h1><p>{_e(captions[preset])}.</p></header>')
     paper = None
     if result.get("paper_specs"):
         from .paper_results import write_paper_results
@@ -349,7 +365,7 @@ def write_workbench_report(result, out):
     overall=[];comparisons=[]
     cached=read_json(folder/"paired_comparisons.json",[])
     cache={(r.get("stage_id"),r.get("baseline_id"),r.get("phase")):r for r in cached}
-    for phase,title in (("screening","Quick hypothesis comparison"),("cv","Background cross-validation")):
+    for phase,title in phases:
         table=[]
         for stage in stages:
             record=stage.get(phase,{})
@@ -358,7 +374,7 @@ def write_workbench_report(result, out):
             label=f'<a href="../{_e(report)}">{_e(stage["label"])}</a>' if report else _e(stage["label"])
             if phase == "cv" and record.get("verified") and analysis.get("inference", {}).get("archive"):
                 label += f' · <a href="../{_e(record["artifacts_path"])}/inference_bundle.zip" download>Final models</a>'
-            metrics=analysis.get("metrics",{}).get("xgboost",{}).get("pooled",{})
+            metrics=analysis.get("metrics",{}).get(stage.get("model","xgboost"),{}).get("pooled",{})
             cls={r["label"]:r for r in metrics.get("per_class",[])}
             f1=lambda name:_number(cls.get(name,{}).get("f1"))
             completed=analysis.get("summary",{}).get("outer_folds",record.get("completed_folds",0))
@@ -373,7 +389,8 @@ def write_workbench_report(result, out):
                             "n_windows":metrics.get("n_windows"),"macro_f1":metrics.get("macro_f1"),"accuracy":metrics.get("accuracy"),
                             **{name.lower()+"_f1":cls.get(name,{}).get("f1") for name in ("Running","Trotting","Vigilance","Fast locomotion")}})
         body+=f'<section class="card" id="{phase}"><h2>{title}</h2>'+_table(["Analysis","Status","Coverage","Classes","Macro F1","Running / Fast","Trotting","Vigilance"],table)
-        body+='<p class="small">All values are measured XGBoost results. Unavailable classes are not zeros. Six- and seven-class Macro F1 measure different tasks.</p>'
+        model_note="Each row names its fitted learner." if preset else "All values are measured XGBoost results."
+        body+=f'<p class="small">{model_note} Unavailable classes are not zeros. Six- and seven-class Macro F1 measure different tasks.</p>'
         body+='<h3>Matched changes</h3>'
         effectrows=[]
         specs=result.get("comparison_specs",[])
