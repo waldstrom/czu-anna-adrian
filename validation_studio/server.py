@@ -720,6 +720,19 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             return begin_preparation(source, dataset_id=dataset_id, parent_run_id=parent_run_id,
                 auto_start=True, workflow="workbench", options=options)
 
+    @app.post("/api/runs/{identifier}/workbench-recover")
+    def workbench_recover(identifier: str, payload: dict = Body(...)):
+        from .workbench_recovery import recover_completed_cv
+        if set(payload) != {"stage_id"} or not isinstance(payload["stage_id"], str):
+            raise HTTPException(422, "Select one CV phase to recover.")
+        directory = entity(runs, identifier)
+        try:
+            with job_lock:
+                recover_completed_cv(directory, payload["stage_id"])
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            raise HTTPException(409, f"CV recovery stopped. {exc}") from exc
+        return run_state(identifier)
+
     @app.post("/api/runs/{identifier}/workbench-control")
     def workbench_control(identifier: str, payload: dict = Body(...)):
         from .workbench import apply_control, verify_request as verify_workbench
@@ -972,10 +985,12 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 value["plan"] = request.get("plan")
             if request.get("kind") == "workbench":
                 from .workbench import analysis_identity as workbench_identity, initial_controls, refresh_idle_overview
+                from .workbench_recovery import recovery_candidates
                 value["controls"] = read_json(directory / "controls.json", initial_controls(request["plan"]))
                 compatible = request["plan"].get("analysis_identity") == workbench_identity()
+                value["recoverable_cv"] = recovery_candidates(directory, value["result"])
                 value["compatibility"] = {"compatible": compatible,
-                    "reason": None if compatible else "This run uses earlier numerical code. Start a fresh workbench run; previous reports are preserved."}
+                    "reason": None if compatible else "This run uses earlier numerical code. You can recover fully exported CV phases. Partial folds stay saved. Start a fresh run for new fits."}
                 if value.get("status") not in ACTIVE:
                     try:
                         refresh_idle_overview(directory)
@@ -1409,6 +1424,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         path = (directory / filename).resolve()
         if not path.is_relative_to(directory.resolve()) or not visible_artifact(path, directory.resolve()):
             raise HTTPException(404, "Unknown result file")
+        if path.name == "inference_bundle.zip":
+            return FileResponse(path, filename=f"deer-{identifier[:8]}-{path.parent.name}.zip")
         return FileResponse(path, filename=path.name)
 
     @app.get("/api/runs/{identifier}/view/{filename:path}")
@@ -1417,6 +1434,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         path = (directory / filename).resolve()
         if not path.is_relative_to(directory.resolve()) or not visible_artifact(path, directory.resolve()):
             raise HTTPException(404, "Unknown result file")
+        if path.name == "inference_bundle.zip":
+            return FileResponse(path, filename=f"deer-{identifier[:8]}-{path.parent.name}.zip")
         if path.suffix.lower() in {".csv", ".md", ".json", ".tex"}:
             # Relative table/draft links in an offline HTML packet also work
             # when that packet is opened through the local report viewer.

@@ -39,7 +39,8 @@ def source(tmp_path):
 @pytest.fixture
 def queue(source, tmp_path, monkeypatch):
     path, dataset = source
-    plan = workbench.build_plan(path, dataset)
+    # Exercise the explicit all-CV override with fake phase reports.
+    plan = workbench.build_plan(path, dataset, options={"smart_cv": False})
     directory = tmp_path / "run"
     workbench.initialize_run(directory, path, dataset, plan)
     frame, audit = engine._prepare(path, plan["config"])
@@ -112,13 +113,17 @@ def queue(source, tmp_path, monkeypatch):
             "fit": fit, "source": path, "phase_report": phase_report, "fake": fake}
 
 
-def test_default_budget_is_seven_fixed_fits_before_3577_nested_fits(source):
+def test_default_paper_budget_and_one_representative_holdout(source):
     plan = workbench.build_plan(*source)
     assert [s["id"] for s in plan["stages"]] == list(workbench.DEFAULT_IDS)
     assert plan["screening"]["tuning_trials"] == 0
     assert plan["screening"]["fits_per_model"] == 1
-    assert len(plan["screening"]["animal_ids"]) == 2
-    assert plan["workload"] == {"screening_model_fits": 7, "cv_model_fits": 3577, "duration_guaranteed": False}
+    assert len(plan["screening"]["animal_ids"]) == 1
+    assert plan["workload"] == {"screening_model_fits": 20, "cv_model_fits": 5180,
+        "final_model_fits": 740, "upper_bound_before_selection": True, "duration_guaranteed": False}
+    assert plan["options"]["smart_cv"] is True
+    assert len(plan["paper_specs"]) == 20
+    assert all(stage["config"]["deployment"]["fit_final"] for stage in plan["stages"])
     assert plan["options"]["auto_cv"] is True
 
 
@@ -133,14 +138,14 @@ def test_reviewer_catalog_can_be_rerun_on_continuous_input(source):
     assert all(s["config"]["unlabelled_policy"] == "context_only" for s in plan["stages"])
     assert all(s["config"]["features"]["multitemporal"] == "off" for s in plan["stages"])
     assert plan["comparisons"] == [{"stage_id": identifier, "baseline_id": "primary"}
-        for identifier in ("no-magnetometer", "no-vedba", "axes-only")]
+        for identifier in ("no-magnetometer",)]
 
 
 def test_sensor_comparisons_prefer_local_when_both_references_are_selected(source):
     plan = workbench.build_plan(*source, options={"experiment_ids": ["primary", "local",
-        "no-magnetometer", "no-vedba", "axes-only"]})
+        "no-magnetometer"]})
     assert plan["comparisons"] == [{"stage_id": identifier, "baseline_id": "local"}
-        for identifier in ("no-magnetometer", "no-vedba", "axes-only")]
+        for identifier in ("no-magnetometer",)]
 
 
 def test_all_screens_and_pages_precede_any_cv(queue):
@@ -173,25 +178,25 @@ def test_manual_cv_and_skips_leave_other_screens_running(queue):
 
 def test_resume_paused_screen_takes_next_slot_during_cv(queue):
     directory = queue["directory"]
-    workbench.apply_control(directory, {"action": "pause", "stage_id": "raw-motion", "phase": "screening"})
+    workbench.apply_control(directory, {"action": "pause", "stage_id": "gait", "phase": "screening"})
     def after(phase, identifier):
         if (phase, identifier) == ("cv", "local"):
-            workbench.apply_control(directory, {"action": "resume", "stage_id": "raw-motion", "phase": "screening"})
+            workbench.apply_control(directory, {"action": "resume", "stage_id": "gait", "phase": "screening"})
     queue["hook"]["after"] = after
     assert workbench.execute(directory) == 0
     first_cv = queue["calls"].index(("cv", "local"))
-    assert queue["calls"][first_cv+1] == ("screening", "raw-motion")
-    assert queue["calls"].count(("screening", "raw-motion")) == 1
+    assert queue["calls"][first_cv+1] == ("screening", "gait")
+    assert queue["calls"].count(("screening", "gait")) == 1
 
 
 def test_decisions_cannot_change_frozen_model_configuration(queue):
     directory = queue["directory"]
     original = fingerprint(read_json(directory / "request.json")["plan"])
     workbench.apply_control(directory, {"action": "decision", "stage_id": "motion", "decision": "promising", "note": "Check running bouts with Anna."})
-    workbench.apply_control(directory, {"action": "prioritize", "stage_id": "raw-motion"})
+    workbench.apply_control(directory, {"action": "prioritize", "stage_id": "gait"})
     controls = read_json(directory / "controls.json")
     assert controls["stages"]["motion"]["note"] == "Check running bouts with Anna."
-    assert controls["order"][0] == "raw-motion"
+    assert controls["order"][0] == "gait"
     assert fingerprint(read_json(directory / "request.json")["plan"]) == original
     with pytest.raises(ValueError, match="Invalid experiment control"):
         workbench.apply_control(directory, {"action": "queue_cv", "stage_id": "motion", "trials": 2})

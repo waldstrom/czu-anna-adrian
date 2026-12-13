@@ -7,3 +7,119 @@ main{max-width:1480px}.wb-intro{gap:55px;margin-bottom:28px}.wb-intro h1{font-si
 @media(prefers-reduced-motion:reduce){.wb-workspace *{scroll-behavior:auto!important;transition:none!important}}
 
 .wb-worker-notice{margin-top:14px;padding:13px 16px;border:1px solid #e5d7b9;background:#fffaf0;border-radius:7px;color:#745624;font-size:12px}.wb-worker-notice p{margin:0 0 9px}.wb-worker-notice .wb-inline-actions{gap:15px}.wb-worker-notice .button{font-size:11px}.wb-source-settings,.wb-launch-actions,.wb-phase,.wb-experiment-title>div{min-width:0}.wb-source-meta strong{overflow-wrap:anywhere}
+
+/* Matched paper plan, screening audit and deployment exports. */
+.site-header{max-width:1480px;padding:19px 30px}
+main{padding-top:29px}
+.wb-intro{grid-template-columns:minmax(0,1fr) auto;align-items:center;margin-bottom:22px}
+.wb-intro h1{margin:6px 0 7px;font-size:clamp(30px,3.2vw,44px);letter-spacing:-1.5px}
+.wb-intro .lead{max-width:790px;margin:0;font-size:14px}
+.wb-intro .intro-note{margin:0}
+.wb-jumps{display:flex;flex-wrap:wrap;gap:14px;margin-top:13px;font-size:12px;font-weight:600}
+.wb-jumps a{text-decoration:none}
+.wb-jumps a:hover,.wb-workspace .text-button:hover:not(:disabled){text-decoration:underline}
+.wb-workspace,.wb-workspace .card,.wb-launch-grid,.wb-workspace label,.wb-workspace select,.wb-run-picker,.wb-workspace .wb-settings,.wb-workspace .wb-experiment-title,.wb-workspace .wb-current-top>div{min-width:0}
+.wb-workspace>section,.wb-experiment{scroll-margin-top:14px}
+.wb-workspace{grid-template-columns:minmax(0,1fr);gap:18px;--muted:#546b66}
+.wb-workspace h2{margin:6px 0 10px;font-size:23px}
+.wb-workspace .pill{font-size:11px}
+.wb-route{list-style:none;counter-reset:steps;display:grid;grid-template-columns:1fr 1.25fr 1fr;gap:26px;padding:0 0 18px;border-bottom:1px solid var(--line);margin:18px 0 20px}
+.wb-route li{counter-increment:steps;display:grid;grid-template-columns:32px 1fr;column-gap:11px;row-gap:4px;align-content:start}
+.wb-route li::before{content:counter(steps,decimal-leading-zero);grid-row:span 2;display:flex;align-items:center;justify-content:center;width:32px;height:32px;font-size:12px;font-weight:650;color:#155847;background:#e5f2eb;border-radius:50%}
+.wb-route b{font-size:14px;letter-spacing:-.2px}
+.wb-route span{font-size:12px;line-height:1.55;color:var(--muted)}
+.wb-launch-actions .wb-inline-actions{gap:10px 20px;justify-content:flex-start}
+.wb-launch .wb-settings{margin-top:14px;padding-top:12px}
+.wb-rule{font-size:12px;color:var(--muted)}
+.wb-rule summary{color:var(--green);font-weight:600}
+.wb-table-scroll{max-width:100%;overflow:auto;max-height:330px;margin-top:10px;border:1px solid var(--line);border-radius:7px}
+.wb-table-scroll table{width:100%;background:#fff;border-spacing:0;font-variant-numeric:tabular-nums;font-size:12px;line-height:1.45;text-align:left}
+.wb-table-scroll th,.wb-table-scroll td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+.wb-table-scroll thead th{position:sticky;top:0;background:#f4f8f4;color:#425d56;white-space:nowrap}
+.wb-table-scroll tbody tr:last-child>*{border-bottom:none}
+.wb-table-scroll tbody th{font-weight:600}
+.wb-table-scroll .wb-chosen{background:#e9f5ee;color:#134f43}
+.wb-table-scroll td:nth-child(3){white-space:nowrap}
+.wb-table-scroll td:last-child{min-width:170px}
+.wb-progress-counts strong,.wb-phase-score b{font-variant-numeric:tabular-nums}
+.wb-progress-counts span{font-size:12px}
+.wb-progress-message,.wb-experiment-description,.wb-experiment-title h3,.wb-phase-support,.wb-legacy-stage,.wb-control-history li,.wb-table-scroll tbody th,.wb-table-scroll td:last-child,.wb-stage-error,.wb-unavailable{overflow-wrap:anywhere}
+.wb-failures .button{color:var(--red);border-color:#efd0c9}
+.wb-experiments .wb-section-heading,.wb-exports .wb-section-heading{align-items:center;flex-wrap:wrap;gap:8px 15px}
+.wb-workspace #wb-task{width:auto;min-height:34px;padding:5px 10px;font-size:12px}
+.wb-filterbar{flex-wrap:wrap}
+.wb-workspace .wb-tab{font-size:12px}
+.wb-table-head{background:#f7faf7;color:var(--ink);position:sticky;top:0;z-index:1}
+.wb-experiment-description,.wb-phase-body,.wb-experiment-meta,.wb-decision summary,.wb-stage-error{font-size:12px}
+.wb-experiment-meta,.wb-phase-support{font-size:11px}
+.wb-workspace .wb-phase-actions .button{font-size:11px;min-height:32px}
+.wb-workspace .wb-row-tools>.button{font-size:11px!important}
+.wb-phase-score>span{font-size:11px}
+.wb-phase-score+.wb-phase-score{border-top:1px dotted var(--line);margin-top:2px}
+.wb-rationale{border-left:2px solid #cbded2;padding-left:9px;color:#506561;font-size:11px;line-height:1.5;margin-top:7px}
+.wb-bundle-link{display:inline-block;margin-top:9px;font-size:12px;font-weight:650}
+.pill.screen_only{color:#4b5779;background:#ecf1f8}
+.wb-exports{border-left:3px solid #23755e;background:linear-gradient(100deg,#f3faf6 5%,#fff 90%)}
+.wb-exports .wb-section-heading h2{margin-bottom:0}
+.wb-exports .wb-settings{margin-top:10px;padding-top:12px}
+#wb-bundles-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 28px}
+#wb-bundles-list h3{font-size:14px;margin:14px 0 9px}
+.wb-bundle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.wb-bundle span{font-size:12px;font-weight:600;overflow-wrap:anywhere}
+.wb-bundle small{display:block;line-height:1.4;color:var(--muted);margin-top:5px;font-size:11px}
+.wb-bundle .button{flex:none}
+.wb-workspace .button.secondary:hover:not(:disabled){background:#f2f8f4}
+@media(max-width:1020px){
+ .wb-route{gap:16px;grid-template-columns:1fr 1.25fr 1fr}
+ .wb-route li{grid-template-columns:26px 1fr;column-gap:8px}
+ .wb-route li::before{width:26px;height:26px;font-size:11px}
+ .wb-intro{grid-template-columns:minmax(0,1fr) auto;gap:20px}
+ .wb-experiment-description,.wb-phase-body{font-size:11px}
+}
+@media(max-width:780px){
+ .site-header{padding:16px 20px}
+ main{padding:22px 16px}
+ .wb-intro{display:block}
+ .wb-intro .intro-note{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border:0;padding:0;margin:14px 0 0}
+ .wb-jumps{margin:0}
+ .wb-route{grid-template-columns:1fr;gap:12px;margin:14px 0 16px;padding-bottom:14px}
+ .wb-route li{row-gap:2px;column-gap:12px}
+ .wb-route li span{font-size:12px}
+ .wb-route b{font-size:13px}
+ .wb-workspace .wb-current-top,.wb-legacy-evidence .wb-section-heading{display:block}
+ .wb-run-picker{max-width:none;min-width:0}
+ #wb-bundles-list{grid-template-columns:1fr}
+ .wb-filterbar>.wb-inline-actions{justify-content:flex-start;gap:8px}
+ .wb-workspace .wb-phase-actions .button{min-height:36px}
+ .wb-progress-counts span{font-size:11px}
+ .wb-workspace .wb-settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .wb-workspace .wb-phase-score>span{font-size:10px}
+ .wb-workspace .wb-phase-support{font-size:11px}
+}
+@media(max-width:640px){
+ .wb-workspace h2{font-size:20px}
+ .wb-workspace .wb-launch-actions .wb-inline-actions{gap:8px;margin-top:13px}
+ .wb-workspace .wb-tab{padding:9px;font-size:11px;flex:1 0 auto}
+ .wb-workspace .wb-settings-grid{grid-template-columns:minmax(0,1fr)}
+ .wb-workspace .wb-experiment-main{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .wb-workspace .wb-row-tools>.button{width:auto;min-height:34px}
+ .wb-stage-order button{height:34px;width:34px}
+ .wb-legacy-stage{flex-wrap:wrap}
+ .wb-workspace .wb-decision-editor{grid-template-columns:minmax(0,1fr)}
+ .wb-design-grid{grid-template-columns:minmax(0,1fr)}
+ .wb-workspace .wb-phase-actions .button{padding:6px 4px}
+ .wb-jumps{gap:10px}
+ .wb-workspace .wb-rationale{padding-left:5px}
+ .wb-workspace .wb-current-progress>.wb-progress-message{font-size:12px}
+ .wb-experiment-main{gap:10px}
+}
+@media(max-width:400px){
+ .site-header{padding:13px 12px}
+ main{padding:15px 10px}
+ .wb-workspace .card{padding:14px}
+ .wb-workspace .wb-progress-counts strong{font-size:17px}
+ .wb-workspace .wb-progress-counts>div{padding:4px 5px}
+ .wb-workspace .wb-exports .wb-inline-actions .button{padding:7px}
+ .wb-workspace .wb-filterbar>.wb-inline-actions{gap:6px}
+ .wb-workspace .wb-filterbar .text-button{padding:8px 3px}
+}

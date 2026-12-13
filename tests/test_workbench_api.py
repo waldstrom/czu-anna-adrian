@@ -73,7 +73,8 @@ def test_selected_data_start_is_async_idempotent_and_single_worker(app_setup):
     with connect(root) as client:
         token(client)
         initial = client.get("/api/workbench").json()
-        assert len(initial["catalog"]) == 15
+        assert len(initial["catalog"]) == len(workbench.CATALOG)
+        assert not {"no-vedba", "axes-only"} & {s["id"] for s in initial["catalog"]}
         assert initial["defaults"]["auto_cv"] is True
         assert dataset["id"] in [x["id"] for x in initial["datasets"]]
         settings = {"dataset_id": dataset["id"], "request_id": "one-click-1"}
@@ -172,9 +173,9 @@ def test_manual_cv_queues_idle_phase_and_preserves_previous_reports(app_setup):
         state = read_json(directory / "status.json")
         state["status"] = "paused"
         write_json(directory / "status.json", state)
-        response = client.post(f"/api/runs/{run['id']}/workbench-control", json={"action": "queue_cv", "stage_id": "raw-motion"})
+        response = client.post(f"/api/runs/{run['id']}/workbench-control", json={"action": "queue_cv", "stage_id": "gait"})
         assert response.status_code == 200
-        assert response.json()["controls"]["stages"]["raw-motion"]["cv_requested"] is True
+        assert response.json()["controls"]["stages"]["gait"]["cv_requested"] is True
         assert len(Process.calls) == 2
 
 
