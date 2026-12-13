@@ -11,6 +11,7 @@ import codecs
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 from importlib import metadata as import_metadata
 import json
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -185,10 +187,12 @@ def _checkpoint_source_fingerprint():
             "python": platform.python_version()}
 
 
-def _prepare_checkpoints(out, config, input_sha256, resume):
+def _prepare_checkpoints(out, config, input_sha256, resume, execution_identity=None):
     folder = Path(out) / ".checkpoints"
     identity = {"schema_version": 1, "input_sha256": input_sha256,
                 "config": _jsonable(config), "software": _checkpoint_source_fingerprint()}
+    if execution_identity is not None:
+        identity["execution"] = execution_identity
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     identity["fingerprint"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
     manifest = folder / "run.json"
@@ -246,6 +250,38 @@ def _load_fold_checkpoint(out, identity, fold, models, expected_summary):
         return state
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"Fold {fold} checkpoint verification failed: {exc}. Previous files were retained; do not mix this evidence into a new run.") from exc
+
+
+def _adopt_verified_fold(source, out, identity, fold, models, summary):
+    """Import a completed private job without fitting or trusting an unverified pickle."""
+    source = Path(source)
+    if json.loads((source / ".checkpoints" / "run.json").read_text(encoding="utf-8")) != identity:
+        raise ValueError(f"Fold {fold} job has an incompatible checkpoint identity.")
+    state = _load_fold_checkpoint(source, identity, fold, models, summary)
+    if state is None:
+        raise ValueError(f"Fold {fold} job has no completed checkpoint.")
+    folder = out / ".checkpoints" / f"fold_{fold:02d}"
+    if folder.exists():
+        return _load_fold_checkpoint(out, identity, fold, models, summary)
+
+    def link_or_copy(src, dst):
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copyfile(src, dst)
+
+    # Only complete immutable shard files are linked. A destination checkpoint
+    # becomes visible after its models and the complete manifest are in place.
+    with tempfile.TemporaryDirectory(prefix=".adopt-", dir=out) as tmp:
+        for name in models:
+            asset = f"{name}_fold_{fold:02d}.joblib"
+            pending = Path(tmp) / asset
+            link_or_copy(source / "models" / asset, pending)
+            os.replace(pending, out / "models" / asset)
+        pending = Path(tmp) / "fold"
+        shutil.copytree(source / ".checkpoints" / folder.name, pending, copy_function=link_or_copy)
+        os.replace(pending, folder)
+    return state
 
 
 def _save_fold_checkpoint(out, identity, fold, models, state, predictions, check):
@@ -1184,7 +1220,8 @@ def _training_weights(batch, config):
     return weights, audit
 
 
-def _fit(batch, model_name, params, config, seed):
+def _training_inputs(batch, config):
+    """Fit preprocessing exclusively on the supplied training partition."""
     names = batch.X.columns[batch.X.notna().any(axis=0)].tolist()
     if not names:
         raise DatasetValidationError("All feature columns are undefined in this training partition.")
@@ -1192,7 +1229,24 @@ def _fit(batch, model_name, params, config, seed):
     X = imputer.fit_transform(batch.X[names])
     encoder = LabelEncoder().fit(batch.y)
     y = encoder.transform(batch.y)
+    weights, training_audit = _training_weights(batch, config)
+    weighted = (config.get("training", {}).get("class_weight", "off") != "off" or
+                batch.meta.get("augmented_phase", pd.Series(dtype=bool)).any())
+    preprocessing = {"imputer": imputer, "feature_names": names, "label_encoder": encoder,
+        "dropped_all_missing_features": [c for c in batch.X if c not in names], "training_balance": training_audit}
+    return X, y, (weights if weighted else None), preprocessing
+
+
+def _fit(batch, model_name, params, config, seed, *, device=None):
+    return _fit_inputs(_training_inputs(batch, config), model_name, params, config, seed, device)
+
+
+def _fit_inputs(inputs, model_name, params, config, seed, device):
+    X, y, weights, preprocessing = inputs
+    encoder = preprocessing["label_encoder"]
     if len(encoder.classes_) == 1:
+        if model_name == "xgboost" and device and device.startswith("cuda:"):
+            raise DatasetValidationError("GPU XGBoost cannot fit a one-class training partition. No CPU fit was substituted.")
         model = DummyClassifier(strategy="most_frequent")
     elif model_name == "random_forest":
         model = RandomForestClassifier(**params, random_state=seed, n_jobs=int(config["tuning"]["threads"]))
@@ -1205,14 +1259,19 @@ def _fit(batch, model_name, params, config, seed):
                      if len(encoder.classes_) == 2 else
                      {"objective": "multi:softprob", "num_class": len(encoder.classes_), "eval_metric": "mlogloss"})
         model = XGBClassifier(**params, random_state=seed, n_jobs=int(config["tuning"]["threads"]),
-            tree_method="hist", **objective)
-    weights, training_audit = _training_weights(batch, config)
-    if config.get("training", {}).get("class_weight", "off") != "off" or batch.meta.get("augmented_phase", pd.Series(dtype=bool)).any():
+            tree_method="hist", **({"device": device} if device is not None else {}), **objective)
+    if weights is not None:
         model.fit(X, y, sample_weight=weights)
     else:
         model.fit(X, y)
-    return {"model": model, "imputer": imputer, "feature_names": names, "label_encoder": encoder,
-            "dropped_all_missing_features": [c for c in batch.X if c not in names], "training_balance": training_audit}
+    fit_backend = {}
+    if device is not None:
+        if model_name == "xgboost" and not isinstance(model, DummyClassifier):
+            from .apollo_hardware import verify_xgboost_device
+            fit_backend["fit_backend"] = verify_xgboost_device(model, device)
+        else:
+            fit_backend["fit_backend"] = {"device": "cpu", "estimator": type(model).__name__}
+    return {**fit_backend, "model": model, **preprocessing}
 
 
 def _predict(bundle, X, all_classes):
@@ -1225,6 +1284,32 @@ def _predict(bundle, X, all_classes):
         label = str(bundle["label_encoder"].classes_[int(encoded_class)])
         probabilities[:, all_classes.index(label)] = local[:, local_i]
     return prediction, probabilities
+
+
+def _inner_trial_score(train, valid, config, runtime, classes):
+    """Build the scorer for one inner split; its training transform never leaves that split."""
+    truth = valid.y
+    validation_labels = np.unique(truth)
+    if runtime:
+        inputs = _training_inputs(train, config)
+        preprocessing = inputs[3]
+        validation = preprocessing["imputer"].transform(valid.X[preprocessing["feature_names"]])
+
+        def predict(name, params, seed):
+            fitted = _fit_inputs(inputs, name, params, config, seed, runtime["device"])
+            encoded = fitted["model"].predict(validation).astype(int)
+            return preprocessing["label_encoder"].inverse_transform(encoded)
+    else:
+        def predict(name, params, seed):
+            fitted = _fit(train, name, params, config, seed)
+            return _predict(fitted, valid.X, classes)[0]
+
+    def score(name, params, seed):
+        prediction = predict(name, params, seed)
+        if config["tuning"]["metric"] == "accuracy":
+            return float(np.mean(prediction == truth))
+        return float(f1_score(truth, prediction, labels=validation_labels, average="macro", zero_division=0))
+    return score
 
 
 def _importance(bundle, batch, all_classes, config, fold, name, check, progress=None):
@@ -1261,8 +1346,32 @@ def _importance(bundle, batch, all_classes, config, fold, name, check, progress=
     return output
 
 
+def _execution_identity(execution, config, allowed_presets):
+    if execution is None:
+        return None
+    from .screening import FIXED_PARAMS
+    if execution.get("preset") not in allowed_presets:
+        raise ValueError("Select a supported Apollo evaluation preset.")
+    if not re.fullmatch(r"(cpu|cuda:[0-9]+)", str(execution.get("device", ""))):
+        raise ValueError("Apollo needs an explicit cpu or cuda:N device.")
+    if str(execution["device"]).startswith("cuda:") and "xgboost" not in config["models"]:
+        raise ValueError("A CUDA job must fit XGBoost.")
+    if config["validation"]["strategy"] != "leave_one_animal_out":
+        raise ValueError("Apollo evaluation requires animal-grouped validation.")
+    if execution["preset"] == "loao" and config["deployment"]["fit_final"]:
+        raise ValueError("Fixed-parameter LOAO does not include a deployment fit.")
+    index = execution.get("model_index", 0)
+    if type(index) is not int or index < 0 or (index and len(config["models"]) != 1):
+        raise ValueError("The Apollo model seed offset must identify a separated model.")
+    root = Path(__file__).resolve().parent
+    return {"preset": execution["preset"], "device": execution["device"],
+            "model_index": index, "fixed_params": deepcopy(FIXED_PARAMS) if execution["preset"] != "full" else None,
+            "backend_sources": {name: _sha(root / name) for name in ("apollo_hardware.py", "apollo_cache.py")}}
+
+
 def run_validation(path, config, output_dir, progress: Callable | None = None,
-                   cancelled: Callable | None = None, resume: bool = False) -> dict:
+                   cancelled: Callable | None = None, resume: bool = False, *,
+                   execution=None, outer_fold=None, verified_folds=None) -> dict:
     """Run or explicitly resume a frozen evaluation, with one writer per folder.
 
     Completed outer folds are checkpointed atomically. Resume requires identical
@@ -1271,10 +1380,11 @@ def run_validation(path, config, output_dir, progress: Callable | None = None,
     after every prediction, state and model artifact passes its checksum.
     """
     with _validation_output_lock(output_dir):
-        return _run_validation(path, config, output_dir, progress, cancelled, resume)
+        return _run_validation(path, config, output_dir, progress, cancelled, resume, execution, outer_fold, verified_folds)
 
 
-def _run_validation(path, config, output_dir, progress=None, cancelled=None, resume=False):
+def _run_validation(path, config, output_dir, progress=None, cancelled=None, resume=False,
+                    execution=None, outer_fold=None, verified_folds=None):
     """Execute honest nested evaluation and return paths relative to output_dir.
 
     No dataset is downloaded or published. Fixed temporal settings in config are
@@ -1299,7 +1409,14 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
     config = audit["config"]
     if not audit["ok"] and resume:
         raise DatasetValidationError("Dataset/configuration audit failed before resuming; previous evidence was left unchanged: " + "; ".join(e["message"] for e in audit["errors"]), audit)
-    checkpoint_identity = (_prepare_checkpoints(out, config, audit["file_info"]["sha256"], resume)
+    runtime = _execution_identity(execution, config, {"loao", "full"})
+    if (outer_fold is not None or verified_folds is not None) and runtime is None:
+        raise ValueError("Sharded validation requires an explicit Apollo execution policy.")
+    if outer_fold is not None and verified_folds is not None:
+        raise ValueError("Use either one outer fold or a complete verified fold collection.")
+    fixed = runtime is not None and runtime["preset"] == "loao"
+    fit_model = partial(_fit, device=runtime["device"]) if runtime else _fit
+    checkpoint_identity = (_prepare_checkpoints(out, config, audit["file_info"]["sha256"], resume, runtime)
                            if audit["ok"] else None)
     _write_json(out / "config.json", config)
     _write_json(out / "audit.json", audit)
@@ -1314,34 +1431,49 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         audit["timestamp_reconstruction_disclosure"] = reconstruction["summary"]
         _write_json(out / "audit.json", audit)
     _write_sensor_excerpt(frame, config, out)
-    try:
-        import optuna
-    except ImportError as exc:
-        raise RuntimeError("Optuna is not installed. Install the Validation Studio requirements; tuning is never silently skipped.") from exc
+    if not fixed:
+        try:
+            import optuna
+        except ImportError as exc:
+            raise RuntimeError("Optuna is not installed. Install the Validation Studio requirements; tuning is never silently skipped.") from exc
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
     if "xgboost" in config["models"]:
         try:
             import xgboost  # noqa: F401
         except ImportError as exc:
             raise RuntimeError("XGBoost is not installed. Install the Validation Studio requirements.") from exc
-    optuna.logging.set_verbosity(optuna.logging.WARNING)
     # This optional validation accelerator is unnecessary for prediction bundles.
     build_features = extract_features
-    if Path(__file__).with_name("animal_cache.py").is_file():
+    if execution and execution.get("feature_cache"):
+        from .apollo_cache import apollo_partition_extractor
+        build_features = apollo_partition_extractor(frame, config, extract_features, directory=execution["feature_cache"],
+            source_sha=audit["file_info"]["sha256"], progress=progress)
+    elif Path(__file__).with_name("animal_cache.py").is_file():
         from .animal_cache import partition_extractor
         build_features = partition_extractor(frame, config, extract_features, progress=progress)
     rows = _eligible(frame, config)
     classes = sorted(set(_pooled_labels(rows.loc[_target_mask(rows["_label"], config), "_label"].to_numpy(), config)))
     outer = _folds(rows, config)
-    emit("split", f"Checking {len(outer)} outer folds and their inner training splits "
-         f"on {len(rows):,} eligible sensor rows.", rows=len(rows))
+    n_outer = len(outer)
+    if outer_fold is not None:
+        if type(outer_fold) is not int or not 1 <= outer_fold <= n_outer:
+            raise ValueError(f"Outer fold must be an integer from 1 to {n_outer}.")
+        outer = [outer[outer_fold - 1]]
+    if verified_folds is not None and set(verified_folds) != set(range(1, n_outer + 1)):
+        raise ValueError("Aggregation requires exactly one completed job per outer fold.")
+    emit("split", f"Checking {len(outer)} outer folds on {len(rows):,} eligible sensor rows.", rows=len(rows))
     split_summaries = [_fold_summary(fold, config) for fold in outer]
-    # Validate all inner split plans before spending time on any fitting.
-    # Validate every inner design without retaining outer × inner copies of a
-    # large canonical input table. The same deterministic plans are recreated
-    # only for the current outer fold below.
-    for item in outer:
-        _folds(item[1], config, inner=True)
-    del item
+    if not fixed and verified_folds is None:
+        for item in outer:
+            _folds(item[1], config, inner=True)
+        del item
+    if runtime and outer_fold is None:
+        # LOAO is losslessly encoded with one integer per source row. A row is
+        # held out in its assigned fold and trains in every other fold. Zero
+        # denotes exclusion from all folds under the frozen eligibility policy.
+        assignment = pd.Series(outer.test_fold, index=rows["_row_id"]).reindex(frame["_row_id"], fill_value=0)
+        pd.DataFrame({"row_id": frame["_row_id"].to_numpy(), "heldout_fold": assignment.to_numpy()}).to_csv(
+            out / "split_manifest.csv", index=False)
     (out / "models").mkdir(exist_ok=True)
     pd.DataFrame(feature_spec(config)).to_csv(out / "feature_definitions.csv", index=False)
     environment = {"python": sys.version, "platform": platform.platform(), "processor": platform.processor(),
@@ -1367,6 +1499,8 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             environment["packages"][package] = import_metadata.version(package)
         except import_metadata.PackageNotFoundError:
             environment["packages"][package] = None
+    if runtime:
+        environment["execution"] = runtime
     if resume and (out / "environment.json").is_file():
         prior_environment = json.loads((out / "environment.json").read_text(encoding="utf-8"))
         prior_environment.setdefault("resume_sessions", []).append(environment)
@@ -1380,32 +1514,42 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         "upstream_preprocessing_verified": False,
         "scope": "Executable checks cover newly applied processing and raw-row assignments only. Raw provenance is user-declared; prior smoothed inputs may already mix information and cannot be repaired by these checks."}
     predictions = {name: [] for name in config["models"]}
-    total_trials = (len(outer) + int(config["deployment"]["fit_final"])) * len(config["models"]) * int(config["tuning"]["trials"])
+    deployment_studies = int(outer_fold is None and config["deployment"]["fit_final"])
+    total_trials = (len(outer) + deployment_studies) * len(config["models"]) * int(config["tuning"]["trials"])
+    if fixed:
+        total_trials = 0
     completed_trials = 0
+    # Checkpoint JSON sorts keys. Fix the exported schema on both a first
+    # run and a resume, including the empty history for fixed parameters.
+    trial_columns = ["model", "phase", "outer_fold", "trial", "objective", "value", "inner_scores", "params", "seed"]
     manifest_first = True
     reused_folds, computed_folds = [], []
     for fold, train_rows, test_rows, embargo in outer:
         check()
         expected_summary = next(value for value in split_summaries if value["fold"] == fold)
-        emit("features", f"Fold {fold}/{len(outer)}: writing the raw split manifest. "
+        emit("features", f"Fold {fold}/{n_outer}. "
              f"Training {len(train_rows):,} rows, held out {len(test_rows):,} ({', '.join(expected_summary['test_animals'])}), "
-             f"embargo {len(embargo):,}.", fold-1, len(outer), fold=fold)
-        manifest_columns = {"_row_id": "row_id", "_animal": "animal_id", "_session": "session_id", "_timestamp": "timestamp",
-            "_segment": "segment_id", "_ordinal": "native_ordinal", "_block": "time_block_id", "_bout": "annotation_run_id"}
-        if config.get("timestamp_policy") == "uniform_within_second":
-            manifest_columns.update({"_source_line": "source_record_line_assuming_single_line", "_source_animal": "source_animal_id",
-                "_source_timestamp": "source_timestamp", "_source_bucket": "source_second_bucket", "_bucket_rank": "source_bucket_rank",
-                "_bucket_count": "source_bucket_count", "_sample_duration_seconds": "reconstructed_sample_duration_seconds"})
-        manifest = frame[list(manifest_columns)].rename(columns=manifest_columns).copy()
-        manifest["fold"] = fold
-        manifest["partition"] = "excluded_other"
-        for label, part in [("train", train_rows), ("test", test_rows), ("embargo", embargo)]:
-            manifest.loc[manifest["row_id"].isin(part["_row_id"]), "partition"] = label
-        manifest.to_csv(out / "split_manifest.csv", index=False, mode="w" if manifest_first else "a", header=manifest_first)
-        del manifest
-        manifest_first = False
-        cached = (_load_fold_checkpoint(out, checkpoint_identity, fold, config["models"], expected_summary)
-                  if resume else None)
+             f"embargo {len(embargo):,}.", fold-1, n_outer, fold=fold)
+        if runtime is None:
+            manifest_columns = {"_row_id": "row_id", "_animal": "animal_id", "_session": "session_id", "_timestamp": "timestamp",
+                "_segment": "segment_id", "_ordinal": "native_ordinal", "_block": "time_block_id", "_bout": "annotation_run_id"}
+            if config.get("timestamp_policy") == "uniform_within_second":
+                manifest_columns.update({"_source_line": "source_record_line_assuming_single_line", "_source_animal": "source_animal_id",
+                    "_source_timestamp": "source_timestamp", "_source_bucket": "source_second_bucket", "_bucket_rank": "source_bucket_rank",
+                    "_bucket_count": "source_bucket_count", "_sample_duration_seconds": "reconstructed_sample_duration_seconds"})
+            manifest = frame[list(manifest_columns)].rename(columns=manifest_columns).copy()
+            manifest["fold"] = fold
+            manifest["partition"] = "excluded_other"
+            for label, part in [("train", train_rows), ("test", test_rows), ("embargo", embargo)]:
+                manifest.loc[manifest["row_id"].isin(part["_row_id"]), "partition"] = label
+            manifest.to_csv(out / "split_manifest.csv", index=False, mode="w" if manifest_first else "a", header=manifest_first)
+            del manifest
+            manifest_first = False
+        if verified_folds is not None:
+            cached = _adopt_verified_fold(verified_folds[fold], out, checkpoint_identity, fold, config["models"], expected_summary)
+        else:
+            cached = (_load_fold_checkpoint(out, checkpoint_identity, fold, config["models"], expected_summary)
+                      if resume else None)
         if cached is not None:
             expected_summary.update(cached["summary"])
             for name in config["models"]:
@@ -1418,26 +1562,26 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             isolation_evidence["outer"].append(cached["partition_isolation"])
             completed_trials += len(cached["trial_rows"])
             reused_folds.append(fold)
-            pd.DataFrame(trial_rows).to_csv(out / "tuning_trials.csv", index=False)
+            pd.DataFrame(trial_rows, columns=trial_columns).to_csv(out / "tuning_trials.csv", index=False)
             pd.DataFrame(timing_rows).to_csv(out / "timings.csv", index=False)
             _write_json(out / "metrics_folds.json", fold_metrics)
             _write_json(out / "split_summary.json", split_summaries)
             _write_json(out / "feature_diagnostics.json", feature_diagnostics)
             _write_json(out / "partition_isolation.json", isolation_evidence)
-            emit("fold_reused", f"Reused verified fold {fold}/{len(outer)}; no model was refitted", fold, len(outer), fold=fold)
+            emit("fold_reused", f"Reused verified fold {fold}/{n_outer}; no model was refitted", fold, n_outer, fold=fold)
             continue
         pre_start = time.perf_counter()
         emit("feature_extract", f"Fold {fold}: preparing the outer training and held-out feature tables.",
-             fold-1, len(outer), fold=fold)
+             fold-1, n_outer, fold=fold)
         train, test = build_features(train_rows, config, check, training=True), build_features(test_rows, config, check)
         if train.X.empty or test.X.empty:
             raise DatasetValidationError(f"Fold {fold} has no usable training/test windows. Inspect gaps, labels, filter length and window duration.")
         fold_isolation = {"fold": fold, "raw_split": _split_isolation((fold, train_rows, test_rows, embargo), config),
             "training_features": _verify_feature_isolation(train_rows, train, config),
             "test_features": _verify_feature_isolation(test_rows, test, config), "inner": []}
-        inner_batches, inner_summaries = [], []
+        inner_scorers, inner_summaries, inner_diagnostics = [], [], []
         parent_ids = pd.Index(train_rows["_row_id"])
-        for inner_fold, inner_train, inner_test, inner_gap in _folds(train_rows, config, inner=True):
+        for inner_fold, inner_train, inner_test, inner_gap in (() if fixed else _folds(train_rows, config, inner=True)):
             if any((parent_ids.get_indexer(part["_row_id"]) < 0).any()
                    for part in (inner_train, inner_test, inner_gap)):
                 raise DatasetValidationError("An inner partition contains raw rows outside its outer-training partition.")
@@ -1450,13 +1594,16 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 "raw_split": inner_summary["isolation"],
                 "training_features": _verify_feature_isolation(inner_train, a, config),
                 "validation_features": _verify_feature_isolation(inner_test, b, config)})
-            inner_batches.append((inner_fold, a, b))
-        del parent_ids, inner_train, inner_test, inner_gap
+            inner_diagnostics.append({"fold": inner_fold, "train": a.diagnostics, "validation": b.diagnostics})
+            inner_scorers.append((inner_fold, _inner_trial_score(a, b, config, runtime, classes)))
+        del parent_ids
+        if not fixed:
+            del inner_train, inner_test, inner_gap, a, b
         isolation_evidence["outer"].append(fold_isolation)
         _write_json(out / "partition_isolation.json", isolation_evidence)
         feature_seconds = time.perf_counter() - pre_start
         feature_diagnostics.append({"fold": fold, "train": train.diagnostics, "test": test.diagnostics,
-            "inner": [{"fold": i, "train": a.diagnostics, "validation": b.diagnostics} for i, a, b in inner_batches]})
+            "inner": inner_diagnostics})
         summary = next(v for v in split_summaries if v["fold"] == fold)
         summary.update(train_windows=len(train.X), test_windows=len(test.X),
             train_class_windows={str(k): int(v) for k, v in pd.Series(train.y).value_counts().items()},
@@ -1466,26 +1613,23 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             retained_test_seconds=len(test.X) * float(config["features"]["window_seconds"]),
             inner_folds=inner_summaries)
         emit("feature_check", f"Fold {fold}: verified {len(train.X):,} training and {len(test.X):,} held-out windows, "
-             f"{train.X.shape[1]} features and {len(inner_batches)} inner splits in {feature_seconds:.2f} s.",
-             fold-1, len(outer), fold=fold)
+             f"{train.X.shape[1]} features and {len(inner_scorers)} inner splits in {feature_seconds:.2f} s.",
+             fold-1, n_outer, fold=fold)
         for model_index, name in enumerate(config["models"]):
             tune_start = time.perf_counter()
-            emit("tuning_start", f"Fold {fold}: tuning {name} across {config['tuning']['trials']} trials "
-                 f"with {len(inner_batches)} training-only splits per trial.", completed_trials, total_trials, model=name, fold=fold)
-            seed = int(config["validation"]["seed"]) + 100 * fold + model_index
+            if not fixed:
+                emit("tuning_start", f"Fold {fold}: tuning {name} across {config['tuning']['trials']} trials "
+                     f"with {len(inner_scorers)} training-only splits per trial.", completed_trials, total_trials, model=name, fold=fold)
+            seed = int(config["validation"]["seed"]) + 100 * fold + model_index + (runtime["model_index"] if runtime else 0)
             def objective(trial):
                 nonlocal completed_trials
                 check()
                 params = (_suggest_params(trial, name, config) if config["tuning"].get("search_space") == "expanded"
                           else _suggest_params(trial, name))
                 scores = []
-                for inner_fold, a, b in inner_batches:
+                for inner_fold, score in inner_scorers:
                     check()
-                    fitted = _fit(a, name, params, config, seed + inner_fold)
-                    predicted, _ = _predict(fitted, b.X, classes)
-                    score = (float(np.mean(predicted == b.y)) if config["tuning"]["metric"] == "accuracy" else
-                        float(f1_score(b.y, predicted, labels=np.unique(b.y), average="macro", zero_division=0)))
-                    scores.append(score)
+                    scores.append(score(name, params, seed + inner_fold))
                 result = float(np.mean(scores))
                 trial.set_user_attr("inner_scores", scores)
                 trial_rows.append({"model": name, "phase": "evaluation", "outer_fold": fold, "trial": trial.number,
@@ -1495,23 +1639,28 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 emit("tuning", f"{name}: outer fold {fold}, trial {trial.number+1}/{config['tuning']['trials']}",
                      completed_trials, total_trials, model=name, fold=fold)
                 return result
-            study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed))
-            study.optimize(objective, n_trials=int(config["tuning"]["trials"]), n_jobs=1, show_progress_bar=False)
-            tune_seconds = time.perf_counter() - tune_start
+            if fixed:
+                selected_params = runtime["fixed_params"][name]
+                inner_score, tune_seconds = None, 0.
+            else:
+                study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed))
+                study.optimize(objective, n_trials=int(config["tuning"]["trials"]), n_jobs=1, show_progress_bar=False)
+                selected_params, inner_score = study.best_params, study.best_value
+                tune_seconds = time.perf_counter() - tune_start
             check()
             emit("outer_fit", f"Fold {fold}: fitting {name} with the selected parameters on {len(train.X):,} training windows "
-                 f"({config['tuning']['threads']} threads).", fold-1, len(outer), model=name, fold=fold)
+                 f"({config['tuning']['threads']} threads).", fold-1, n_outer, model=name, fold=fold)
             fit_start = time.perf_counter()
-            fitted = _fit(train, name, study.best_params, config, seed)
+            fitted = fit_model(train, name, selected_params, config, seed)
             fit_seconds = time.perf_counter() - fit_start
             emit("predict", f"Fold {fold}: {name} fitted in {fit_seconds:.2f} s. Predicting {len(test.X):,} "
-                 f"held-out windows.", fold-1, len(outer), model=name, fold=fold)
+                 f"held-out windows.", fold-1, n_outer, model=name, fold=fold)
             predict_start = time.perf_counter()
             predicted, proba = _predict(fitted, test.X, classes)
             inference_seconds = time.perf_counter() - predict_start
             measured = evaluate(test.y, predicted, proba, classes, test.meta)
-            fold_metrics.append({"model": name, "fold": fold, "selected_params": study.best_params,
-                "inner_score": study.best_value, "metrics": measured,
+            fold_metrics.append({"model": name, "fold": fold, "selected_params": selected_params,
+                **({"fit_backend": fitted["fit_backend"]} if runtime else {}), "inner_score": inner_score, "metrics": measured,
                 "missing_training_classes": sorted(set(classes) - set(train.y)),
                 "training_balance": fitted["training_balance"],
                 "dropped_all_missing_features": fitted["dropped_all_missing_features"]})
@@ -1525,16 +1674,16 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 "input_sha256": audit["file_info"]["sha256"], "fold": fold,
                 "feature_definitions": feature_spec(config)}, out / "models" / f"{name}_fold_{fold:02d}.joblib")
             if config["importance"]["enabled"]:
-                emit("importance", f"Calculating held-out sensor-family importance for {name}, fold {fold}", fold-1, len(outer))
+                emit("importance", f"Calculating held-out sensor-family importance for {name}, fold {fold}", fold-1, n_outer)
                 importance_rows.extend(_importance(fitted, test, classes, config, fold, name, check,
                     lambda done,total,group: emit("importance", f"{name}: outer fold {fold}, importance {done}/{total}: {group}",
-                        fold-1+done/max(1,total), len(outer), model=name, fold=fold, group=group, group_index=done, group_total=total)))
+                        fold-1+done/max(1,total), n_outer, model=name, fold=fold, group=group, group_index=done, group_total=total)))
             timing_rows.append({"model": name, "fold": fold, "raw_train_rows": len(train_rows), "raw_test_rows": len(test_rows),
                 "train_windows": len(train.X), "test_windows": len(test.X), "preprocessing_seconds_shared": feature_seconds,
                 "tuning_seconds": tune_seconds, "fit_seconds": fit_seconds, "inference_seconds": inference_seconds,
                 "threads": config["tuning"]["threads"], "processor": environment["processor"],
                 "platform": environment["platform"], "timing_repetitions": 1})
-            pd.DataFrame(trial_rows).to_csv(out / "tuning_trials.csv", index=False)
+            pd.DataFrame(trial_rows, columns=trial_columns).to_csv(out / "tuning_trials.csv", index=False)
             pd.DataFrame(timing_rows).to_csv(out / "timings.csv", index=False)
         _write_json(out / "metrics_folds.json", fold_metrics)
         _write_json(out / "split_summary.json", split_summaries)
@@ -1547,7 +1696,10 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             "feature_diagnostics": feature_diagnostics[-1], "partition_isolation": isolation_evidence["outer"][-1],
         }, {name: predictions[name][-1] for name in config["models"]}, check)
         computed_folds.append(fold)
-        emit("fold_checkpoint", f"Saved complete fold {fold}/{len(outer)} for safe recovery", fold, len(outer), fold=fold)
+        emit("fold_checkpoint", f"Saved complete fold {fold}/{n_outer} for safe recovery", fold, n_outer, fold=fold)
+    if outer_fold is not None:
+        return {"status": "fold_completed", "fold": outer_fold, "computed_folds": computed_folds,
+                "reused_folds": reused_folds, "fingerprint": checkpoint_identity["fingerprint"]}
     emit("summary", "Combining held-out predictions and estimating conditional animal-cluster intervals")
     all_predictions, model_reports, per_class_rows, per_animal_rows = {}, {}, [], []
     for name, pieces in predictions.items():
@@ -1595,24 +1747,22 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 "raw_split": _split_isolation((inner_fold, a, b, gap), config, inner=True),
                 "training_features": _verify_feature_isolation(a, aa, config),
                 "validation_features": _verify_feature_isolation(b, bb, config)})
-            deployment_inner.append((inner_fold, aa, bb))
+            deployment_inner.append((inner_fold, _inner_trial_score(aa, bb, config, runtime, classes)))
+        del aa, bb, a, b, gap
         _write_json(out / "partition_isolation.json", isolation_evidence)
         shared_seconds = time.perf_counter() - feature_start
         for model_index, name in enumerate(config["models"]):
             check()
-            seed = int(config["validation"]["seed"]) + 10000 + model_index
+            seed = int(config["validation"]["seed"]) + 10000 + model_index + (runtime["model_index"] if runtime else 0)
             tune_start = time.perf_counter()
             def final_objective(trial):
                 nonlocal completed_trials
                 params = (_suggest_params(trial, name, config) if config["tuning"].get("search_space") == "expanded"
                           else _suggest_params(trial, name))
                 scores = []
-                for inner_fold, aa, bb in deployment_inner:
+                for inner_fold, score in deployment_inner:
                     check()
-                    candidate = _fit(aa, name, params, config, seed + inner_fold)
-                    prediction, _ = _predict(candidate, bb.X, classes)
-                    scores.append(float(np.mean(prediction == bb.y)) if config["tuning"]["metric"] == "accuracy" else
-                        float(f1_score(bb.y, prediction, labels=np.unique(bb.y), average="macro", zero_division=0)))
+                    scores.append(score(name, params, seed + inner_fold))
                 value = float(np.mean(scores))
                 trial_rows.append({"model": name, "phase": "deployment", "outer_fold": "final", "trial": trial.number,
                     "objective": config["tuning"]["metric"], "value": value, "inner_scores": json.dumps(scores),
@@ -1626,7 +1776,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             emit("deployment_fit", f"Fitting the final {name} model on all {len(all_batch.X):,} eligible windows.",
                  completed_trials, total_trials, model=name)
             fit_start = time.perf_counter()
-            bundle = _fit(all_batch, name, study.best_params, config, seed)
+            bundle = fit_model(all_batch, name, study.best_params, config, seed)
             fitting_seconds = time.perf_counter() - fit_start
             asset = f"models/{name}_final.joblib"
             joblib.dump({**bundle, "config": config, "classes": classes,
@@ -1646,7 +1796,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 "threads": config["tuning"]["threads"], "processor": environment["processor"],
                 "platform": environment["platform"], "timing_repetitions": 1})
         _write_json(out / "deployment_fits.json", deployment_fits)
-        pd.DataFrame(trial_rows).to_csv(out / "tuning_trials.csv", index=False)
+        pd.DataFrame(trial_rows, columns=trial_columns).to_csv(out / "tuning_trials.csv", index=False)
         pd.DataFrame(timing_rows).to_csv(out / "timings.csv", index=False)
     if importance_rows:
         importance = pd.DataFrame(importance_rows)
@@ -1669,13 +1819,15 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         means["positive_share_percent"] = np.where(denominator > 0, positive/denominator*100, np.nan)
         means.to_csv(out / "importance_normalised.csv", index=False)
     limitations = [notice["message"] for notice in audit["warnings"]] + [
-        "All hyperparameter selection uses inner folds. Temporal settings are fixed by this run's configuration; selecting a setting after inspecting outer results would require another independent evaluation.",
+        ("Every outer animal is evaluated using the same prespecified hyperparameters. No inner tuning was performed." if fixed else
+         "All hyperparameter selection uses inner folds. Temporal settings are fixed by this run's configuration; selecting a setting after inspecting outer results would require another independent evaluation."),
         "Outer folds share training animals/recordings. No naive t test, McNemar stability claim or p value is produced.",
         "Window labels use all native annotations in the physical window. Transition windows are dropped or majority-labelled as configured; ties are dropped. Scores apply to retained windows, not all recording time.",
         audit["bout_definition"],
         "Signal filters are centered and operate offline within each partition/run. This is not a validated causal real-time pipeline.",
         "The supplied VeDBA column is never used. When enabled, VeDBA is recomputed from retained acceleration after decimation; when disabled it is not computed. Static acceleration is estimated only when VeDBA or pose needs it. Previously smoothed acceleration cannot be made raw again.",
-        "New smoothing/static estimation and all feature-support bounds are verified inside their raw partitions at outer and inner levels. Fixed time blocks are annotation-independent recording intervals, not verified biological bouts; their duration does not prove temporal independence.",
+        ("Smoothing, static estimation and feature-support bounds are checked inside each outer raw partition." if fixed else
+         "New smoothing/static estimation and all feature-support bounds are verified inside their raw partitions at outer and inner levels. Fixed time blocks are annotation-independent recording intervals, not verified biological bouts; their duration does not prove temporal independence."),
         "Undefined higher moments are missing. Features undefined throughout training are removed; the remaining missing features are imputed from training medians only.",
         "Measured times are a single run on the recorded host. Preprocessing is shared between models and must not be counted twice; no 100-fold timing or battery-life claim is inferred.",
         ("A separate all-data deployment fit was tuned after the outer evaluation. Its inner selection score is not independent test performance; deployment validation remains necessary."
@@ -1717,7 +1869,9 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         "timestamp_policy": config.get("timestamp_policy", "exact"),
         "timestamp_reconstruction_file": "timestamp_reconstruction_audit.json" if config.get("timestamp_policy") == "uniform_within_second" else None,
         "deployment_fits": deployment_fits,
-        "scope": "One fixed temporal configuration, nested grouped model tuning and pooled outer predictions.", "limitations": limitations})
+        **({"execution": runtime, "split_manifest_layout": "One row per CSV row_id. heldout_fold=0 is excluded; otherwise this row trains in every other outer fold."} if runtime else {}),
+        "scope": ("Prespecified fixed-parameter animal holdouts with pooled outer predictions." if fixed else
+                  "One fixed temporal configuration, nested grouped model tuning and pooled outer predictions."), "limitations": limitations})
     resume_record = {"requested": bool(resume), "reused_folds": reused_folds, "computed_folds": computed_folds,
         "checkpoint_scope": "Complete outer folds, including every requested model. Partial folds and optional all-data deployment fits are fitted again.",
         "identity_fingerprint": checkpoint_identity["fingerprint"],
@@ -1743,6 +1897,10 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             "inner_folds_checked": sum(len(item["inner"]) for item in isolation_evidence["outer"]),
             "new_processing_checks_passed": True, "upstream_preprocessing_verified": False},
         "confusion_matrices": {name: record["pooled"]["confusion_matrix"] for name, record in model_reports.items()}}
+    if verified_folds is not None:
+        result["summary"]["elapsed_scope"] = "Assembly and any deployment fit in this process. Independent outer job times are recorded in timings.csv."
+    if runtime:
+        result.update(evaluation_kind="fixed_loao" if fixed else "nested_cv", execution=runtime)
     _write_json(out / "report.json", result)
     emit("completed", "Independent evaluation complete; review per-animal support and limitations", 1, 1)
     return _jsonable(result)

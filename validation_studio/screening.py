@@ -7,6 +7,7 @@ permutations are deliberately absent from this exploratory phase.
 from __future__ import annotations
 
 from copy import deepcopy
+from functools import partial
 from itertools import combinations
 import json
 from pathlib import Path
@@ -173,7 +174,7 @@ def _batch(rows, config, sha, check, training, cache, progress=None):
 
 
 def run_screening(path, config, output_dir, heldout_animals, progress=None,
-                  cancelled=None, resume=False, cache=None):
+                  cancelled=None, resume=False, cache=None, *, execution=None):
     """Fit once per model and write exact, separately labelled screening data.
 
     ``config`` is the frozen scientific design, including the later CV budget.
@@ -182,10 +183,10 @@ def run_screening(path, config, output_dir, heldout_animals, progress=None,
     """
     with engine._validation_output_lock(output_dir):
         return _run_screening(path, config, output_dir, heldout_animals, progress,
-                              cancelled, resume, cache)
+                              cancelled, resume, cache, execution)
 
 
-def _run_screening(path, config, output_dir, heldout_animals, progress, cancelled, resume, cache):
+def _run_screening(path, config, output_dir, heldout_animals, progress, cancelled, resume, cache, execution=None):
     started = time.perf_counter()
     path, out = Path(path), Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -193,6 +194,10 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     identity = {"protocol": PROTOCOL, "input_sha256": sha, "config": deepcopy(config),
                 "heldout_animals": list(heldout_animals), "fixed_params": FIXED_PARAMS,
                 "software": engine._checkpoint_source_fingerprint(), "screening_source": digest(Path(__file__))}
+    runtime = engine._execution_identity(execution, config, {"quick"})
+    if runtime:
+        identity["execution"] = runtime
+    fit_model = partial(engine._fit, device=runtime["device"]) if runtime else engine._fit
     signature = _signature(identity)
     previous = read_json(out / ".screening_identity.json")
     if previous is not None:
@@ -268,6 +273,8 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
                  "bootstrap_repeats": 0, "seed": int(config["validation"]["seed"]),
                  "planned_cv_tuning_trials": int(config["tuning"]["trials"]),
                  "source_sha256": sha, "identity_signature": signature}
+    if runtime:
+        screening["execution"] = runtime
     write_json(out / "screening.json", screening)
     write_json(out / "config.json", {**config, "screening_execution": screening})
     write_json(out / "audit.json", audit)
@@ -278,10 +285,17 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     threads = config["tuning"]["threads"]
     emit("features", f"Preparing training features from {len(train_rows):,} rows (CPU budget {threads})",
          0, 2)
-    train = _batch(train_rows, config, sha, check, True, cache, progress=progress)
+    if execution and execution.get("feature_cache"):
+        from .apollo_cache import apollo_partition_extractor
+        build = apollo_partition_extractor(frame, config, extract_features, directory=execution["feature_cache"],
+                                           source_sha=sha, progress=progress)
+    else:
+        def build(rows, settings, check_cancel, *, training=False):
+            return _batch(rows, settings, sha, check_cancel, training, cache, progress=progress)
+    train = build(train_rows, config, check, training=True)
     emit("features", f"Training table ready ({len(train.X):,} windows). "
          f"Preparing held-out features from {len(test_rows):,} rows", 1, 2)
-    test = _batch(test_rows, config, sha, check, False, cache, progress=progress)
+    test = build(test_rows, config, check)
     if train.X.empty or test.X.empty:
         raise engine.DatasetValidationError("The screening split has no eligible training or test windows. Review class duration and window settings.")
     isolation = {"strategy": strategy, "screening": True, "raw_split": summary["isolation"],
@@ -311,7 +325,7 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
              f"({FIXED_PARAMS[name]['n_estimators']} trees, {threads} threads).",
              model_index, len(config["models"]), model=name)
         begin = time.perf_counter()
-        bundle = engine._fit(train, name, deepcopy(FIXED_PARAMS[name]), config, int(config["validation"]["seed"]))
+        bundle = fit_model(train, name, deepcopy(FIXED_PARAMS[name]), config, int(config["validation"]["seed"]))
         fitting = time.perf_counter()-begin
         emit("predict", f"{name} fitted in {fitting:.2f} s. Predicting {len(test.X):,} held-out windows.",
              model=name, windows=len(test.X))
@@ -328,6 +342,7 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
             per_animal.append({"animal_id": str(animal), **evaluate(group["label"], group["prediction"],
                 group[["probability_"+str(i) for i in range(len(classes))]].to_numpy(), classes, group)})
         metrics[name] = {"pooled": pooled, "per_animal": per_animal,
+                         **({"fit_backend": bundle["fit_backend"]} if runtime else {}),
                          "bootstrap": {"intervals": {}, "repeats": 0,
                             "limitation": "No inferential uncertainty is estimated from a screening split."},
                          "training_balance": bundle["training_balance"], "missing_training_classes": missing_train}
