@@ -1,0 +1,12 @@
+{
+  "temporal_windows": [1, 2, 3],
+  "acquisition_hz": [10, 5, 2, 1],
+  "feature_sets": ["combined", "acceleration", "invariant"],
+  "sensor_ablations": ["without_magnetometer"],
+  "pose_addition": true,
+  "other_policies": [],
+  "temporal_holdout": false,
+  "skip_invalid": false,
+  "allow_preprocessed_rate_diagnostic": false,
+  "rate_filter_policy": "preserve_duration"
+}

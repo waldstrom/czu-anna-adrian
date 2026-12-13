@@ -613,6 +613,8 @@ def _save_class_summary(summary_df: pd.DataFrame, run_dir: str) -> None:
 
 
 def main(config_path: str = DEFAULT_CONFIG) -> None:
+    from validation_studio.legacy import require_legacy_opt_in
+    require_legacy_opt_in()
     with open(config_path) as f:
         all_cfg = yaml.safe_load(f)
 
@@ -679,3 +681,4 @@ if __name__ == "__main__":
     config_arg = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CONFIG
     main(config_arg)
     print("🐗 Processing complete! 🦌")
+

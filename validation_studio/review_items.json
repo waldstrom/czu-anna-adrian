@@ -1,0 +1,372 @@
+[
+  {
+    "id": "R01",
+    "number": 1,
+    "title": "Make code and data accessible",
+    "recommendation": "Release the exact code, data, labels, model, environment and worked example. Check reviewer access.",
+    "editIds": [
+      "E32",
+      "E36"
+    ]
+  },
+  {
+    "id": "R02",
+    "number": 2,
+    "title": "Test independent animals and recording blocks",
+    "recommendation": "Use grouped outer tests for the intended application. Keep original random-split estimates explicitly exploratory.",
+    "editIds": [
+      "E01",
+      "E02",
+      "E10",
+      "E18",
+      "E26",
+      "E31"
+    ]
+  },
+  {
+    "id": "R03",
+    "number": 3,
+    "title": "Keep Optuna away from the outer test",
+    "recommendation": "Inspect the code and perform all model/configuration selection inside outer training data. Rerun if necessary.",
+    "editIds": [
+      "E09",
+      "E10",
+      "E26"
+    ]
+  },
+  {
+    "id": "R04",
+    "number": 4,
+    "title": "Separate smoothing across train/test boundaries",
+    "recommendation": "Split raw groups or blocks first and control filter/feature support at every boundary.",
+    "editIds": [
+      "E08",
+      "E10",
+      "E26"
+    ]
+  },
+  {
+    "id": "R05",
+    "number": 5,
+    "title": "Explain how one-sample windows produce features",
+    "recommendation": "Verify whether duration means feature support or prediction stride. Document sample counts and degenerate-statistic handling.",
+    "editIds": [
+      "E08",
+      "E17",
+      "E35"
+    ]
+  },
+  {
+    "id": "R06",
+    "number": 6,
+    "title": "Recheck the short-window advantage",
+    "recommendation": "Repeat the temporal comparison using the same independent groups and clearly defined windows.",
+    "editIds": [
+      "E02",
+      "E08",
+      "E17",
+      "E25"
+    ]
+  },
+  {
+    "id": "R07",
+    "number": 7,
+    "title": "Do not equate 1 Hz output with 1 Hz recording",
+    "recommendation": "Withdraw the deployment recommendation or add a separate rate-specific raw-data experiment.",
+    "editIds": [
+      "E02",
+      "E03",
+      "E08",
+      "E24",
+      "E31"
+    ]
+  },
+  {
+    "id": "R08",
+    "number": 8,
+    "title": "Give RF comparable tuning",
+    "recommendation": "Use matched outer tests, comparable inner search effort and full parameters for both models.",
+    "editIds": [
+      "E09",
+      "E21",
+      "E27",
+      "E34"
+    ]
+  },
+  {
+    "id": "R09",
+    "number": 9,
+    "title": "Replace the repeated-split significance argument",
+    "recommendation": "Report paired per-animal effects and justified uncertainty; do not merely move the same t-test to grouped folds.",
+    "editIds": [
+      "E10",
+      "E21",
+      "E26",
+      "E34"
+    ]
+  },
+  {
+    "id": "R10",
+    "number": 10,
+    "title": "Show whether the improvement matters ecologically",
+    "recommendation": "Emphasise running, trotting and sleeping errors, support and the consequence for the ecological question.",
+    "editIds": [
+      "E11",
+      "E18",
+      "E19",
+      "E21",
+      "E22",
+      "E27",
+      "E28",
+      "E34"
+    ]
+  },
+  {
+    "id": "R11",
+    "number": 11,
+    "title": "Remove the generic imbalance advantage",
+    "recommendation": "Describe observed results under the actual loss, weights and sampling policy after a fair comparison.",
+    "editIds": [
+      "E04",
+      "E09",
+      "E27"
+    ]
+  },
+  {
+    "id": "R12",
+    "number": 12,
+    "title": "Explain 185 h of video versus 30.4 h of labels",
+    "recommendation": "Provide a data-flow explanation and an animal-by-behaviour duration/bout table.",
+    "editIds": [
+      "E06",
+      "E07",
+      "E23",
+      "E33"
+    ]
+  },
+  {
+    "id": "R13",
+    "number": 13,
+    "title": "Show independent support for running and trotting",
+    "recommendation": "Report durations, bouts, animals and undefined metrics. Do not assume which animals supplied the examples.",
+    "editIds": [
+      "E07",
+      "E18",
+      "E19",
+      "E22",
+      "E28",
+      "E33"
+    ]
+  },
+  {
+    "id": "R14",
+    "number": 14,
+    "title": "Put seven deer and 30.4 h in the abstract",
+    "recommendation": "Add them to the abstract and specify captive females.",
+    "editIds": [
+      "E01",
+      "E29",
+      "E33"
+    ]
+  },
+  {
+    "id": "R15",
+    "number": 15,
+    "title": "Moderate transferability claims",
+    "recommendation": "Distinguish the reusable workflow from the trained model and explain the need for target-setting validation.",
+    "editIds": [
+      "E01",
+      "E03",
+      "E05",
+      "E06",
+      "E22",
+      "E23",
+      "E29",
+      "E31"
+    ]
+  },
+  {
+    "id": "R16",
+    "number": 16,
+    "title": "Check whether magnetic heading acts as an enclosure cue",
+    "recommendation": "Explain heading dependence and, if feasible, test feature-family ablations under grouped validation.",
+    "editIds": [
+      "E15",
+      "E30"
+    ]
+  },
+  {
+    "id": "R17",
+    "number": 17,
+    "title": "Say whether pitch and roll were used",
+    "recommendation": "Confirm the feature list, then explain their inclusion or possible value without inventing an analysis.",
+    "editIds": [
+      "E30",
+      "E35"
+    ]
+  },
+  {
+    "id": "R18",
+    "number": 18,
+    "title": "Clarify what happened to Other",
+    "recommendation": "State exclusion stage and counts. If excluded, report seven-class metrics as conditional and acknowledge forced labels during deployment.",
+    "editIds": [
+      "E03",
+      "E07",
+      "E19",
+      "E23"
+    ]
+  },
+  {
+    "id": "R19",
+    "number": 19,
+    "title": "Reconcile 20-point versus five-point smoothing",
+    "recommendation": "Check both the table and code; distinguish VeDBA/static smoothing from Savitzky–Golay filtering.",
+    "editIds": [
+      "E08",
+      "E35"
+    ]
+  },
+  {
+    "id": "R20",
+    "number": 20,
+    "title": "Report annotators and time alignment",
+    "recommendation": "Supply the actual procedures and measured agreement/error, or state that these were not measured.",
+    "editIds": [
+      "E07",
+      "E33"
+    ]
+  },
+  {
+    "id": "R21",
+    "number": 21,
+    "title": "Fix accuracy",
+    "recommendation": "Use diagonal sum / total for multiclass accuracy and (TP + TN) / total for binary accuracy. Check code separately.",
+    "editIds": [
+      "E12"
+    ]
+  },
+  {
+    "id": "R22",
+    "number": 22,
+    "title": "Provide all metrics and confidence intervals",
+    "recommendation": "Add class support, model-specific metrics and clearly defined group-aware uncertainty. Do not manufacture intervals.",
+    "editIds": [
+      "E02",
+      "E10",
+      "E11",
+      "E14",
+      "E18",
+      "E34"
+    ]
+  },
+  {
+    "id": "R23",
+    "number": 23,
+    "title": "Define importance calculation and normalisation",
+    "recommendation": "Verify the actual method, score, held-out data, repetitions, aggregation and handling of negative values.",
+    "editIds": [
+      "E15",
+      "E35"
+    ]
+  },
+  {
+    "id": "R24",
+    "number": 24,
+    "title": "Make Figure 3 and the text agree",
+    "recommendation": "Correct the Results and caption; avoid comparing absolute importance across separately normalised bars.",
+    "editIds": [
+      "E16",
+      "E31"
+    ]
+  },
+  {
+    "id": "R25",
+    "number": 25,
+    "title": "Substantiate timings and explain the 1 s choice",
+    "recommendation": "Retain only verified timings and provide a controlled benchmark; call 1 s an operational choice.",
+    "editIds": [
+      "E17",
+      "E25",
+      "E34"
+    ]
+  },
+  {
+    "id": "R26",
+    "number": 26,
+    "title": "Correct “precision and recall >0.94”",
+    "recommendation": "Use the actual values and also correct the reversed running/trotting precision labels and foraging F1.",
+    "editIds": [
+      "E02",
+      "E19",
+      "E21"
+    ]
+  },
+  {
+    "id": "R27",
+    "number": 27,
+    "title": "Correct the duration range in the conclusion",
+    "recommendation": "Rewrite the trend and distinguish the highest-accuracy setting from the operational selection.",
+    "editIds": [
+      "E17",
+      "E31"
+    ]
+  },
+  {
+    "id": "R28",
+    "number": 28,
+    "title": "Define feature duration before Results",
+    "recommendation": "Define all three in Methods and use one term consistently for each.",
+    "editIds": [
+      "E08",
+      "E17",
+      "E25",
+      "E35"
+    ]
+  },
+  {
+    "id": "R29",
+    "number": 29,
+    "title": "State the specific research contribution",
+    "recommendation": "Frame the contribution around the multisensor red-deer workflow and its evaluation, with verified references.",
+    "editIds": [
+      "E04",
+      "E05",
+      "E27",
+      "E36"
+    ]
+  },
+  {
+    "id": "R30",
+    "number": 30,
+    "title": "Classify HMMs more carefully",
+    "recommendation": "Describe latent-state temporal modelling separately from the standard supervised-algorithm list.",
+    "editIds": [
+      "E04"
+    ]
+  },
+  {
+    "id": "R31",
+    "number": 31,
+    "title": "Unify references and repair missing citations",
+    "recommendation": "Resolve missing bibliography matches, duplicate-looking entries, figure numbering and all supplement references.",
+    "editIds": [
+      "E04",
+      "E13",
+      "E20",
+      "E35",
+      "E36"
+    ]
+  },
+  {
+    "id": "R32",
+    "number": 32,
+    "title": "Clarify “recollared”",
+    "recommendation": "Confirm animal identities and deployment dates, then use unambiguous wording and the per-animal table.",
+    "editIds": [
+      "E06",
+      "E29",
+      "E33"
+    ]
+  }
+]

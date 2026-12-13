@@ -1,24 +1,32 @@
-# Cross-validation scripts
+# Historical cross-validation scripts
 
-This folder contains the cross-validation workflow.
+Use the [Validation Studio](../docs/validation-studio.md) for the revised manuscript. It separates animals and recording blocks, tunes inside outer training partitions and records explicit splits.
 
-## Scripts
+These scripts are retained for understanding and reproducing the historical analysis. Their default workflow uses repeated random feature-window splits, rather than animal holdout. Preprocessing occurs before splitting. Adding an `animal_id` column does not make this path animal-aware: the historical feature extractor groups by timestamp alone.
 
-- `cv_preprocess.py`: Generate the shared feature dataset for CV.
-- `cv_train.py`: Train CV folds and collect per-fold metrics.
-- `cv_evaluation.py`: Run advanced CV evaluation on a completed CV run.
-- `cv_class_importance.py`: Compute class-wise feature importance for a specific CV fold.
+| Script | Historical function |
+|---|---|
+| `cv_preprocess.py` | Smooth and extract a shared feature dataset before splitting |
+| `cv_train.py` | Fit repeated stratified random-split evaluations |
+| `cv_evaluation.py` | Produce diagnostic plots, RF comparisons and statistical summaries |
+| `cv_class_importance.py` | Mean absolute SHAP-style prediction contributions by class |
 
-## Usage
-
-Run scripts from the repository root:
+The random-split entry points require explicit opt-in:
 
 ```bash
+# Linux/macOS, historical reproduction only
+export CZU_ALLOW_LEGACY_RANDOM_SPLIT=1
 python cv_scripts/cv_preprocess.py
 python cv_scripts/cv_train.py
-python cv_scripts/cv_evaluation.py --run-dir experiments_cv/<cv_run_folder>
-python cv_scripts/cv_class_importance.py --run-dir experiments_cv/<cv_run_folder> --fold 1
+python cv_scripts/cv_evaluation.py --run-dir experiments_cv/<historical_run>
+python cv_scripts/cv_class_importance.py --run-dir experiments_cv/<historical_run> --fold 1
 ```
 
-The CV scripts default to `configs/cv_config.yaml` unless you provide an
-alternate path.
+```powershell
+# Windows PowerShell, current session only
+$env:CZU_ALLOW_LEGACY_RANDOM_SPLIT = '1'
+```
+
+The scripts default to `configs/cv_config.yaml`. Enabling the guard does not address leakage, unmatched tuning budgets or fold dependence. Historical t-test and McNemar outputs should not establish an independently validated algorithm advantage or temporal stability in the revision.
+
+The class-importance and evaluation scripts implement different importance methods. Trace the actual plotting input before calling a manuscript figure permutation importance or SHAP. See the [source audit](../docs/validation-studio.md#what-the-source-code-audit-established).

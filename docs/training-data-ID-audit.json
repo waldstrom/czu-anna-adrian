@@ -1,0 +1,971 @@
+{
+  "schema_version": 2,
+  "audit_date": "2026-12-10",
+  "scope": "Complete structural/timing audit, followed by the explicit user-authorized approximate uniform-within-second policy. No model fits or source CSV changes.",
+  "sources": {
+    "uploaded_archive_name": "merge_train_data_ID.zip",
+    "uploaded_archive_bytes": 96082136,
+    "uploaded_archive_sha256": "0562c086196d18548314cdea7d99e556f5620231d69e49b4e6545a60fca2ae4c",
+    "repository_example_path": "example_data/merge_train_data_ID.zip",
+    "repository_example_sha256": "0562c086196d18548314cdea7d99e556f5620231d69e49b4e6545a60fca2ae4c",
+    "uploaded_and_repository_archive_identical": true
+  },
+  "csv_members": [
+    {
+      "name": "merge_train_data_ID/032_DT1_with_ID.csv",
+      "bytes": 31707399,
+      "sha256": "764b7ce4c3f9ec01efc714fe0afcfffdabfb4c5728ad5ceba2868eeaff9a0c48"
+    },
+    {
+      "name": "merge_train_data_ID/168_DT_with_ID.csv",
+      "bytes": 59679897,
+      "sha256": "f6db55bb15109edf0eee569a2149b288761774f030a559c5fd5bf1bd1449f8d3"
+    },
+    {
+      "name": "merge_train_data_ID/172_DT_with_ID.csv",
+      "bytes": 60131637,
+      "sha256": "cd5df2ea0cae877c10799cf1826276c892a82a55377477a8d4e586563f43e9b6"
+    },
+    {
+      "name": "merge_train_data_ID/182_DT_with_ID.csv",
+      "bytes": 48225038,
+      "sha256": "c3d65c27eea1077151ad513b1aee295d866c62082ffa8cedd6fd7ef0f5bb354f"
+    },
+    {
+      "name": "merge_train_data_ID/XGB_all_logger.csv",
+      "bytes": 199236621,
+      "sha256": "22a4f12db4b27f8383a2f99de2b27de982b9906d91c4c2444147903dc7ff86f7"
+    }
+  ],
+  "aggregate_equivalence": {
+    "aggregate_equals_components_in_original_order": true,
+    "canonical_shared_20_column_rows_sha256": "94bfc9a306eaa42419a7f580764a6045e8017a9be8f3336b5bb0b0b8666f7347",
+    "normalization": "Header omitted; every shared column retained as its original text value; rows encoded as compact UTF-8 JSON arrays followed by newline. Only entirely blank extra V20 columns are omitted.",
+    "component_rows": {
+      "032_DT1_with_ID.csv": 175362,
+      "168_DT_with_ID.csv": 331395,
+      "172_DT_with_ID.csv": 335867,
+      "182_DT_with_ID.csv": 268482,
+      "XGB_all_logger.csv": 1111106
+    },
+    "blank_extra_columns": {
+      "032_DT1_with_ID.csv": {
+        "V20": 175362
+      },
+      "168_DT_with_ID.csv": {
+        "V20": 331395
+      }
+    },
+    "safe_selected_member": "merge_train_data_ID/XGB_all_logger.csv"
+  },
+  "source_rows": 1111106,
+  "identity": {
+    "policy": "logger_individual_suffix",
+    "crosswalk": [
+      {
+        "source_animal_id": "032_DT1",
+        "animal_id": "DT1",
+        "logger_id": "032",
+        "rows": 175362
+      },
+      {
+        "source_animal_id": "168_DT2",
+        "animal_id": "DT2",
+        "logger_id": "168",
+        "rows": 28793
+      },
+      {
+        "source_animal_id": "168_DT5",
+        "animal_id": "DT5",
+        "logger_id": "168",
+        "rows": 302602
+      },
+      {
+        "source_animal_id": "172_DT3",
+        "animal_id": "DT3",
+        "logger_id": "172",
+        "rows": 32131
+      },
+      {
+        "source_animal_id": "172_DT6",
+        "animal_id": "DT6",
+        "logger_id": "172",
+        "rows": 303736
+      },
+      {
+        "source_animal_id": "182_DT4",
+        "animal_id": "DT4",
+        "logger_id": "182",
+        "rows": 19722
+      },
+      {
+        "source_animal_id": "182_DT7",
+        "animal_id": "DT7",
+        "logger_id": "182",
+        "rows": 248760
+      }
+    ],
+    "individual_count": 7,
+    "logger_count": 4,
+    "invalid_id_rows": 0,
+    "identifiers_are_predictors": false
+  },
+  "class_counts": {
+    "Foraging": 242042,
+    "Resting": 519246,
+    "Running": 2804,
+    "Sleeping": 100905,
+    "Trotting": 4807,
+    "Vigilance": 144609,
+    "Walking": 96693
+  },
+  "animal_class_counts": [
+    {
+      "source_animal_id": "032_DT1",
+      "label": "Foraging",
+      "rows": 41747
+    },
+    {
+      "source_animal_id": "032_DT1",
+      "label": "Resting",
+      "rows": 17271
+    },
+    {
+      "source_animal_id": "032_DT1",
+      "label": "Running",
+      "rows": 1833
+    },
+    {
+      "source_animal_id": "032_DT1",
+      "label": "Trotting",
+      "rows": 1774
+    },
+    {
+      "source_animal_id": "032_DT1",
+      "label": "Vigilance",
+      "rows": 83262
+    },
+    {
+      "source_animal_id": "032_DT1",
+      "label": "Walking",
+      "rows": 29475
+    },
+    {
+      "source_animal_id": "168_DT2",
+      "label": "Foraging",
+      "rows": 1894
+    },
+    {
+      "source_animal_id": "168_DT2",
+      "label": "Resting",
+      "rows": 6589
+    },
+    {
+      "source_animal_id": "168_DT2",
+      "label": "Running",
+      "rows": 30
+    },
+    {
+      "source_animal_id": "168_DT2",
+      "label": "Sleeping",
+      "rows": 6463
+    },
+    {
+      "source_animal_id": "168_DT2",
+      "label": "Trotting",
+      "rows": 391
+    },
+    {
+      "source_animal_id": "168_DT2",
+      "label": "Vigilance",
+      "rows": 10066
+    },
+    {
+      "source_animal_id": "168_DT2",
+      "label": "Walking",
+      "rows": 3360
+    },
+    {
+      "source_animal_id": "168_DT5",
+      "label": "Foraging",
+      "rows": 64715
+    },
+    {
+      "source_animal_id": "168_DT5",
+      "label": "Resting",
+      "rows": 155471
+    },
+    {
+      "source_animal_id": "168_DT5",
+      "label": "Running",
+      "rows": 298
+    },
+    {
+      "source_animal_id": "168_DT5",
+      "label": "Sleeping",
+      "rows": 47233
+    },
+    {
+      "source_animal_id": "168_DT5",
+      "label": "Trotting",
+      "rows": 446
+    },
+    {
+      "source_animal_id": "168_DT5",
+      "label": "Vigilance",
+      "rows": 14081
+    },
+    {
+      "source_animal_id": "168_DT5",
+      "label": "Walking",
+      "rows": 20358
+    },
+    {
+      "source_animal_id": "172_DT3",
+      "label": "Foraging",
+      "rows": 1371
+    },
+    {
+      "source_animal_id": "172_DT3",
+      "label": "Resting",
+      "rows": 11759
+    },
+    {
+      "source_animal_id": "172_DT3",
+      "label": "Running",
+      "rows": 62
+    },
+    {
+      "source_animal_id": "172_DT3",
+      "label": "Sleeping",
+      "rows": 4522
+    },
+    {
+      "source_animal_id": "172_DT3",
+      "label": "Trotting",
+      "rows": 329
+    },
+    {
+      "source_animal_id": "172_DT3",
+      "label": "Vigilance",
+      "rows": 7845
+    },
+    {
+      "source_animal_id": "172_DT3",
+      "label": "Walking",
+      "rows": 6243
+    },
+    {
+      "source_animal_id": "172_DT6",
+      "label": "Foraging",
+      "rows": 73985
+    },
+    {
+      "source_animal_id": "172_DT6",
+      "label": "Resting",
+      "rows": 180019
+    },
+    {
+      "source_animal_id": "172_DT6",
+      "label": "Running",
+      "rows": 258
+    },
+    {
+      "source_animal_id": "172_DT6",
+      "label": "Sleeping",
+      "rows": 12101
+    },
+    {
+      "source_animal_id": "172_DT6",
+      "label": "Trotting",
+      "rows": 990
+    },
+    {
+      "source_animal_id": "172_DT6",
+      "label": "Vigilance",
+      "rows": 16529
+    },
+    {
+      "source_animal_id": "172_DT6",
+      "label": "Walking",
+      "rows": 19854
+    },
+    {
+      "source_animal_id": "182_DT4",
+      "label": "Foraging",
+      "rows": 1923
+    },
+    {
+      "source_animal_id": "182_DT4",
+      "label": "Resting",
+      "rows": 9681
+    },
+    {
+      "source_animal_id": "182_DT4",
+      "label": "Running",
+      "rows": 72
+    },
+    {
+      "source_animal_id": "182_DT4",
+      "label": "Sleeping",
+      "rows": 6636
+    },
+    {
+      "source_animal_id": "182_DT4",
+      "label": "Trotting",
+      "rows": 72
+    },
+    {
+      "source_animal_id": "182_DT4",
+      "label": "Vigilance",
+      "rows": 151
+    },
+    {
+      "source_animal_id": "182_DT4",
+      "label": "Walking",
+      "rows": 1187
+    },
+    {
+      "source_animal_id": "182_DT7",
+      "label": "Foraging",
+      "rows": 56407
+    },
+    {
+      "source_animal_id": "182_DT7",
+      "label": "Resting",
+      "rows": 138456
+    },
+    {
+      "source_animal_id": "182_DT7",
+      "label": "Running",
+      "rows": 251
+    },
+    {
+      "source_animal_id": "182_DT7",
+      "label": "Sleeping",
+      "rows": 23950
+    },
+    {
+      "source_animal_id": "182_DT7",
+      "label": "Trotting",
+      "rows": 805
+    },
+    {
+      "source_animal_id": "182_DT7",
+      "label": "Vigilance",
+      "rows": 12675
+    },
+    {
+      "source_animal_id": "182_DT7",
+      "label": "Walking",
+      "rows": 16216
+    }
+  ],
+  "timing": {
+    "timestamp_source": "Date + Time hh:mm:ss",
+    "date_order": "day-first",
+    "timestamp_parse_failures": 0,
+    "fractional_timestamp_rows": 0,
+    "whole_second_timestamp_rows": 1111106,
+    "candidate_sampling_hz": 10.0,
+    "sampling_hz_verified": false,
+    "total_secs_present": true,
+    "total_secs_invalid_rows": 0,
+    "total_secs_vs_clock_mismatches": 0,
+    "total_secs_provides_additional_precision": false,
+    "animal_second_buckets": 107166,
+    "histogram": {
+      "8": 87,
+      "9": 4172,
+      "10": 63613,
+      "11": 38818,
+      "18": 19,
+      "19": 54,
+      "20": 233,
+      "21": 34,
+      "22": 136
+    },
+    "buckets_not_expected": 43553,
+    "rows_in_nonexpected_buckets": 474976,
+    "buckets_above_expected": 39294,
+    "buckets_multiple_labels": 152,
+    "buckets_multiple_bookmarks": 476,
+    "buckets_noncontiguous_in_source": 420,
+    "duplicate_exact_timestamp_buckets": 107166,
+    "rows_with_duplicate_exact_timestamp": 1111106,
+    "source_backwards_steps": 38,
+    "source_blocks": 2497,
+    "within_source_block_histogram": {
+      "8": 87,
+      "9": 4264,
+      "10": 64167,
+      "11": 39124
+    },
+    "interior_source_block_histogram": {
+      "9": 2649,
+      "10": 61797,
+      "11": 38325
+    },
+    "by_source_animal": {
+      "032_DT1": {
+        "rows": 175362,
+        "recorded_second_buckets": 17795,
+        "histogram": {
+          "8": 87,
+          "9": 3160,
+          "10": 14470,
+          "18": 14,
+          "19": 6,
+          "20": 58
+        },
+        "source_backwards_steps": 3,
+        "dates": [
+          "2019-02-28",
+          "2019-03-01",
+          "2019-03-14"
+        ],
+        "first_timestamp": "2019-02-28 14:59:14",
+        "last_timestamp": "2019-03-14 15:53:30"
+      },
+      "168_DT2": {
+        "rows": 28793,
+        "recorded_second_buckets": 2709,
+        "histogram": {
+          "9": 72,
+          "10": 1471,
+          "11": 1104,
+          "19": 2,
+          "20": 32,
+          "21": 3,
+          "22": 25
+        },
+        "source_backwards_steps": 3,
+        "dates": [
+          "2024-08-13",
+          "2024-08-14"
+        ],
+        "first_timestamp": "2024-08-13 19:15:44",
+        "last_timestamp": "2024-08-14 05:22:32"
+      },
+      "168_DT5": {
+        "rows": 302602,
+        "recorded_second_buckets": 28777,
+        "histogram": {
+          "9": 276,
+          "10": 15757,
+          "11": 12501,
+          "18": 2,
+          "19": 20,
+          "20": 114,
+          "21": 13,
+          "22": 94
+        },
+        "source_backwards_steps": 18,
+        "dates": [
+          "2024-08-16",
+          "2024-08-17",
+          "2024-08-18"
+        ],
+        "first_timestamp": "2024-08-16 16:50:39",
+        "last_timestamp": "2024-08-18 14:48:27"
+      },
+      "172_DT3": {
+        "rows": 32131,
+        "recorded_second_buckets": 3062,
+        "histogram": {
+          "9": 61,
+          "10": 1676,
+          "11": 1299,
+          "18": 1,
+          "19": 4,
+          "20": 10,
+          "21": 3,
+          "22": 8
+        },
+        "source_backwards_steps": 3,
+        "dates": [
+          "2024-08-12",
+          "2024-08-14"
+        ],
+        "first_timestamp": "2024-08-12 19:19:18",
+        "last_timestamp": "2024-08-14 00:45:45"
+      },
+      "172_DT6": {
+        "rows": 303736,
+        "recorded_second_buckets": 29104,
+        "histogram": {
+          "9": 331,
+          "10": 16036,
+          "11": 12705,
+          "18": 1,
+          "19": 11,
+          "20": 9,
+          "21": 7,
+          "22": 4
+        },
+        "source_backwards_steps": 6,
+        "dates": [
+          "2024-08-15",
+          "2024-08-19",
+          "2024-08-20"
+        ],
+        "first_timestamp": "2024-08-15 16:39:27",
+        "last_timestamp": "2024-08-20 14:45:53"
+      },
+      "182_DT4": {
+        "rows": 19722,
+        "recorded_second_buckets": 1895,
+        "histogram": {
+          "9": 49,
+          "10": 1041,
+          "11": 803,
+          "19": 2
+        },
+        "source_backwards_steps": 1,
+        "dates": [
+          "2024-08-14"
+        ],
+        "first_timestamp": "2024-08-14 00:37:51",
+        "last_timestamp": "2024-08-14 23:24:00"
+      },
+      "182_DT7": {
+        "rows": 248760,
+        "recorded_second_buckets": 23824,
+        "histogram": {
+          "9": 223,
+          "10": 13162,
+          "11": 10406,
+          "18": 1,
+          "19": 9,
+          "20": 10,
+          "21": 8,
+          "22": 5
+        },
+        "source_backwards_steps": 4,
+        "dates": [
+          "2024-08-21",
+          "2024-08-22",
+          "2024-08-23"
+        ],
+        "first_timestamp": "2024-08-21 16:32:20",
+        "last_timestamp": "2024-08-23 14:46:12"
+      }
+    },
+    "ordered_samples_reconstruction_eligible": false,
+    "uniform_within_second_eligible": true,
+    "proposed_reconstruction_policy": "uniform_within_second",
+    "reconstruction_formula": "original displayed second + original-order rank / actual row count in the animal + true-session + displayed-second bucket",
+    "reconstruction_uses_configured_hz_as_denominator": false,
+    "repeated_rows_policy": "retain_and_disclose",
+    "source_order_policy": "Preserve original CSV order within each bucket; use stable chronological order afterward.",
+    "timestamps_reconstructed": false,
+    "rows_dropped": 0,
+    "interpretation": "Buckets count exported rows per animal and displayed clock second. Repeated sensor values may be real quantized measurements or overlapping exports; counts alone do not identify duplicate physical samples. Calendar spans and bucket counts are not verified observation durations."
+  },
+  "duplicate_raw_values": {
+    "candidate_duplicate_raw_value_groups": 5517,
+    "groups_across_bookmarks": 4818,
+    "groups_across_labels": 1492,
+    "rows_in_multilabel_groups": 2988,
+    "groups_within_same_bookmark": 699,
+    "maximum_multiplicity": 4,
+    "interpretation": "Same raw six-axis values at the same displayed animal-second are not proof of duplicate physical samples; measurements may be quantized, and exact subsecond timing is absent. No automated deduplication is authorized or performed."
+  },
+  "exact_duplicate_counts": {
+    "full_row_duplicate_rows_including_first": 0,
+    "full_row_excess_duplicates": 0,
+    "animal_time_raw6_duplicate_rows_including_first": 11044,
+    "animal_time_raw6_excess_duplicates": 5527
+  },
+  "gaps_over_one_displayed_second": 1855,
+  "numeric_columns": [
+    {
+      "column": "Bookmark number",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": 1.0,
+      "maximum": 853.0,
+      "unique_values": 834
+    },
+    {
+      "column": "Acc_x",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -20.6284,
+      "maximum": 20.1262,
+      "unique_values": 6286
+    },
+    {
+      "column": "Acc_y",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -9.55249,
+      "maximum": 5.71094,
+      "unique_values": 6946
+    },
+    {
+      "column": "Acc_z",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -11.6855,
+      "maximum": 14.1599,
+      "unique_values": 4942
+    },
+    {
+      "column": "Mag_x",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -1.83984,
+      "maximum": 1.40234,
+      "unique_values": 11728
+    },
+    {
+      "column": "Mag_y",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -1.14136,
+      "maximum": 1.65234,
+      "unique_values": 6572
+    },
+    {
+      "column": "Mag_z",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -2.59619,
+      "maximum": 1.45728,
+      "unique_values": 11156
+    },
+    {
+      "column": "Total secs",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": 30.0,
+      "maximum": 84240.0,
+      "unique_values": 43516
+    },
+    {
+      "column": "Acc_x sm",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -1.36279,
+      "maximum": 1.81079,
+      "unique_values": 7093
+    },
+    {
+      "column": "Acc_y sm",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -2.14355,
+      "maximum": 0.199219,
+      "unique_values": 5063
+    },
+    {
+      "column": "Acc_z sm",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -1.27026,
+      "maximum": 0.960449,
+      "unique_values": 7443
+    },
+    {
+      "column": "VeDBA",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": 0.0,
+      "maximum": 23.2966,
+      "unique_values": 8282
+    },
+    {
+      "column": "Mag X smoothed",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -1.57764,
+      "maximum": 1.36841,
+      "unique_values": 11602
+    },
+    {
+      "column": "Mag Y smoothed",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -0.955078,
+      "maximum": 1.56299,
+      "unique_values": 6388
+    },
+    {
+      "column": "Mag Z smoothed",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": -2.4707,
+      "maximum": 1.42749,
+      "unique_values": 10927
+    },
+    {
+      "column": "VeDBA smoothed",
+      "missing_or_nonnumeric": 0,
+      "nonfinite": 0,
+      "minimum": 0.0012207,
+      "maximum": 6.23242,
+      "unique_values": 7532
+    }
+  ],
+  "interpretation": {
+    "timestamp_readiness": "ready_under_explicit_approximation_subject_to_engine_audit",
+    "safe_member": "merge_train_data_ID/XGB_all_logger.csv",
+    "identity_policy": "logger_individual_suffix",
+    "raw_candidate_axes": [
+      "Acc_x",
+      "Acc_y",
+      "Acc_z",
+      "Mag_x",
+      "Mag_y",
+      "Mag_z"
+    ],
+    "raw_physical_provenance_confirmed": false,
+    "nominal_frequency_confirmed": false,
+    "interior_2019_exported_rows_per_second": 9.842437977099237,
+    "interior_2024_exported_rows_per_second": 10.445542597351254,
+    "export_counts_are_hardware_rate_estimates": false,
+    "non10_affected_rows_percentage": 42.74803664096855,
+    "row_count_divided_by_nominal_10_hz_hours": 30.864055555555556,
+    "unique_displayed_second_bucket_hours": 29.768333333333334,
+    "these_are_verified_observation_durations": false,
+    "other_label_present": false,
+    "other_exclusion_stage_known": false,
+    "automatic_repair_performed": false,
+    "measured_subsecond_timing_available": false,
+    "explicitly_authorized_derived_timeline": true,
+    "reconstructed_support_hours": 29.768333333333334,
+    "nominal_row_count_hours_at_10hz": 30.864055555555556
+  },
+  "readiness": {
+    "status": "ready",
+    "can_run": true,
+    "reasons": [],
+    "scope": "Eligible under the explicitly selected timing policy, subject to the full engine audit. This is not verification of acquisition timing or raw provenance.",
+    "notes": [
+      "The user authorized an approximate within-second timeline and retaining repeated/overlapping rows. Exact source line numbers and assumptions are disclosed; no label arbitration is performed."
+    ]
+  },
+  "proposed_config": {
+    "columns": {
+      "animal_id": "Animal_ID",
+      "label": "Category",
+      "timestamp": null,
+      "date": "Date",
+      "time": "Time hh:mm:ss",
+      "session": null,
+      "acc_x": "Acc_x",
+      "acc_y": "Acc_y",
+      "acc_z": "Acc_z",
+      "mag_x": "Mag_x",
+      "mag_y": "Mag_y",
+      "mag_z": "Mag_z",
+      "supplied_vedba": "VeDBA"
+    },
+    "animal_id_policy": "logger_individual_suffix",
+    "expected_animals": 7,
+    "sampling_hz": 10.0,
+    "timestamp_format": "%d/%m/%Y %H:%M:%S",
+    "timestamp_policy": "uniform_within_second",
+    "input_stage": "raw",
+    "metadata": {
+      "study_data_profile": "red-deer-logger-individual-v2",
+      "raw_column_provenance_confirmed": false,
+      "sampling_hz_confirmed": false,
+      "timestamp_reconstruction_basis": "Explicit user choice: distribute rows evenly within each displayed second and disclose the approximation.",
+      "repeated_rows_policy": "retain_and_disclose",
+      "label_arbitration_performed": false,
+      "animal_identity_definition": "DT suffix = biological individual; numeric prefix = logger hardware. Source IDs remain unchanged."
+    }
+  },
+  "pending_author_evidence": [
+    "Original fractional times or acquisition sample counters would allow validation of the approximation, but are not a prerequisite under the authorized uniform_within_second policy.",
+    "Overlapping bookmarks and conflicting labels remain flagged and retained, as instructed; their annotation interpretation is not resolved by the approximation.",
+    "Confirm upstream filtering provenance when interpreting the original-axis columns scientifically."
+  ],
+  "author_identity_definition": "User-supplied biological identity is the DT suffix; numeric prefix is logger hardware. This definition is explicit and independent of CSV type inference.",
+  "no_model_fits_performed": true,
+  "source_rows_modified": 0,
+  "source_rows_dropped": 0,
+  "timestamps_synthesized": 1003940,
+  "initial_readiness_before_user_choice": {
+    "status": "blocked",
+    "can_run": false,
+    "reasons": [
+      "1,111,106 rows share an animal timestamp; actual subsecond timing is not supplied.",
+      "43,553 of 107,166 animal-second buckets differ from 10 rows, affecting 474,976 rows. These cannot be reconstructed by assigning row rank / sampling_hz.",
+      "38 backwards clock steps occur in the original animal row order; overlaps and bookmark boundaries require source reconciliation."
+    ],
+    "scope": "Import timing and structure only; the full engine audit is still required."
+  },
+  "profile_id": "red-deer-logger-individual-v2",
+  "row_retention": {
+    "source_rows": 1111106,
+    "retained_rows": 1111106,
+    "dropped_rows": 0,
+    "deduplicated_rows": 0,
+    "labels_changed": 0,
+    "source_csv_modified": false
+  },
+  "authorization": {
+    "date": "2026-12-10",
+    "timestamp_policy": "uniform_within_second",
+    "instruction": "Distribute rows evenly within the displayed second interval, disclose in an audit file; retain repeated/overlapping records and existing labels in train/test/validation and flag original source lines.",
+    "formula": "t + floor(rank * 1000000000 / actual bucket row count) nanoseconds; original rank within animal + real session + whole second, then stable chronological ordering",
+    "bookmark_is_session": false,
+    "repeated_rows_policy": "retain_and_disclose"
+  },
+  "source_labels_changed": 0,
+  "timestamp_note": "1,003,940 derived timestamps have a nonzero assigned fractional offset. Original source timestamps remain unchanged; all1,111,106rows are retained. This is an explicitly approximate timeline, not measured acquisition timing.",
+  "derived_timeline_audit": {
+    "schema_version": 2,
+    "policy": "uniform_within_second",
+    "approximate_timestamps": true,
+    "source_csv_name": "input.csv",
+    "source_csv_sha256": "22a4f12db4b27f8383a2f99de2b27de982b9906d91c4c2444147903dc7ff86f7",
+    "source_csv_modified": false,
+    "source_rows": 1111106,
+    "retained_rows": 1111106,
+    "dropped_rows": 0,
+    "deduplicated_rows": 0,
+    "labels_changed": 0,
+    "timestamp_rows_with_nonzero_assigned_offset": 1003940,
+    "buckets": 107166,
+    "bucket_row_count_histogram": {
+      "8": 87,
+      "9": 4172,
+      "10": 63613,
+      "11": 38818,
+      "18": 19,
+      "19": 54,
+      "20": 233,
+      "21": 34,
+      "22": 136
+    },
+    "configured_sampling_hz": 10.0,
+    "measured_native_frequency_verified": false,
+    "animal_count": 7,
+    "real_session_count": 7,
+    "formula": "derived timestamp = original displayed whole second + floor(original CSV-order rank * 1,000,000,000 / actual bucket row count) nanoseconds; group by animal + true session + displayed second; rank starts at 0",
+    "numeric_convention": "Integer floor to nanosecond resolution, identical at import and model preparation; this is an approximation, not measured timing precision.",
+    "denominator_is_actual_bucket_count": true,
+    "configured_hz_used_as_reconstruction_denominator": false,
+    "ordering": "Row audit stays in original CSV order. Model processing may use stable chronological order afterward; source row IDs remain unchanged.",
+    "line_numbering": {
+      "source_record_id": "Zero-based data-record position, excluding header.",
+      "source_csv_lines": "One-based inclusive physical line numbers; header is normally line 1. Exact ranges include multiline field records.",
+      "physical_lines_verified": true,
+      "method": "Unquoted source has exactly one header line plus one physical line per data record; verified by complete byte scan.",
+      "source_data_records": 1111106,
+      "source_physical_lines": 1111107
+    },
+    "repeat_detection_axes": [
+      "acc_x",
+      "acc_y",
+      "acc_z",
+      "mag_x",
+      "mag_y",
+      "mag_z"
+    ],
+    "repeat_key": [
+      "animal_id",
+      "real_session",
+      "original_timestamp",
+      "acc_x",
+      "acc_y",
+      "acc_z",
+      "mag_x",
+      "mag_y",
+      "mag_z"
+    ],
+    "repeated_raw_key_groups": 5517,
+    "rows_in_repeated_raw_key_groups": 11044,
+    "excess_rows_over_one_per_repeated_key": 5527,
+    "repeated_raw_key_groups_cross_label": 1492,
+    "rows_in_cross_label_repeated_raw_groups": 2988,
+    "repeated_raw_key_groups_cross_bookmark": 4818,
+    "source_blocks": 2497,
+    "overlapping_source_block_buckets": 476,
+    "overlapping_buckets_cross_label": 152,
+    "exact_repeated_source_sequence_groups": 1,
+    "blocks_in_exact_repeated_source_sequences": 2,
+    "source_block_definition": "Contiguous original-CSV run of the same animal, true session, bookmark and label. Annotation blocks are metadata, not independent biological bouts or physical sessions.",
+    "sequence_hash_definition": "Original timestamp nanoseconds and audit axes as little-endian int64 + float64, in source row order; labels/bookmarks excluded. Grouping remains within the same animal and true session.",
+    "retention_policy": "Keep every repeated/overlapping source row and its existing label. Flags never exclude, deduplicate, relabel, or force a different train/test/validation assignment.",
+    "preview_limit": 20,
+    "line_ranges_per_preview_limit": 20,
+    "files": [
+      {
+        "filename": "timestamp_row_audit.csv",
+        "rows": 1111106,
+        "bytes": 167450090,
+        "sha256": "9d94dcef121025ba7a37748f353304c249d8c31bed8f43c33b9478fb9290b88a"
+      },
+      {
+        "filename": "repeated_sensor_rows.csv",
+        "rows": 5517,
+        "bytes": 1373996,
+        "sha256": "08b8edb3a45189a0b34fc4342bed269a2e63f030eb2e535ba3bf4820305d9a22"
+      },
+      {
+        "filename": "source_blocks.csv",
+        "rows": 2497,
+        "bytes": 648572,
+        "sha256": "09bef4555396bd0c74654f335250c563c2991489eeb2c5f0a3f187439dc69df7"
+      },
+      {
+        "filename": "overlapping_source_blocks.csv",
+        "rows": 476,
+        "bytes": 169486,
+        "sha256": "a0012a1b140ee7741104a8f57bf034cd283060cabd51db853eef8d98e6c98753"
+      }
+    ],
+    "verification": {
+      "browser_import_and_engine_csv_hashes_identical": true,
+      "all_source_record_ids_in_original_order": true,
+      "all_physical_lines_exact": true,
+      "all_assigned_integer_offsets_exact": true,
+      "first_data_line": 2,
+      "last_data_line": 1111107,
+      "no_model_fits_performed": true
+    },
+    "exact_repeated_sequence_example": {
+      "animal_id": "DT7",
+      "displayed_second": "2024-08-21 19:17:46",
+      "rows_per_block": 9,
+      "blocks": [
+        {
+          "label": "Running",
+          "bookmark": "213",
+          "source_block": 2152,
+          "source_csv_lines": [
+            923166,
+            923174
+          ]
+        },
+        {
+          "label": "Vigilance",
+          "bookmark": "214",
+          "source_block": 2153,
+          "source_csv_lines": [
+            923175,
+            923183
+          ]
+        }
+      ],
+      "both_blocks_and_labels_retained": true
+    },
+    "feature_timing_scope": "Feature windows and static means use reconstructed elapsed time with variable row counts. Savitzky-Golay smoothing remains sample-index based with variable physical duration; target_hz controls row thinning, not verified acquisition frequency."
+  },
+  "feature_eligibility_check": {
+    "models_fitted": false,
+    "window_seconds": 1,
+    "transition_policy": "drop",
+    "eligible_windows": 107014,
+    "mixed_label_windows_excluded": 152,
+    "first_outer_train_windows": 89234,
+    "first_outer_test_windows": 17780,
+    "all_imported_rows_retained": 1111106,
+    "repeat_flags_cause_exclusion": false
+  }
+}

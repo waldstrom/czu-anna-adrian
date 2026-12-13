@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Explore behavior hypotheses with quick comparison pages, followed by background animal cross-validation.">
+  <title>Experiment workbench · Deer Validation Studio</title>
+  <link rel="stylesheet" href="/static/overnight.css">
+  <script src="/static/overnight.js" defer></script>
+  <link rel="stylesheet" href="/static/workbench.css">
+  <script src="/static/workbench.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to experiment workbench</a>
+  <header class="site-header">
+    <a class="brand" href="/overnight.html"><svg viewBox="0 0 42 42" fill="none" aria-hidden="true"><path d="M21 19v14m0-11-6-5m6 5 6-5M15 17l-5-2-2-6m7 8-1-9m13 9 5-2 2-6m-7 8 1-9M10 15l-5 1m27-1 5 1M14 10l-4-4m18 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15 21c0-3 12-3 12 0l-2 9c-.6 3.1-2 5-4 5s-3.4-1.9-4-5l-2-9Z" fill="currentColor"/></svg><span>Deer Validation <small>STUDIO</small></span></a>
+    <nav aria-label="Workspace"><a href="/revision-review.html" target="_blank" rel="noopener">Manuscript decisions ↗</a><a href="/index.html#data" class="advanced-link">Advanced workspace <span aria-hidden="true">↗</span></a></nav>
+  </header>
+  <main id="main">
+    <section class="intro wb-intro">
+      <div>
+        <span class="eyebrow">Experiment workbench</span>
+        <h1>Red deer behavior models</h1>
+        <p class="lead">Compare seven behaviors with a six-class task that groups Running and Trotting as Fast locomotion. Both tasks keep one prediction per second.</p>
+      </div>
+      <div class="intro-note">
+        <span id="wb-connection" class="pill neutral">Connecting to Studio</span>
+        <nav class="wb-jumps" aria-label="Workbench">
+          <a href="#wb-current-panel">Progress</a><a href="#wb-experiments">Experiments</a><a href="#wb-report-panel">Results</a>
+        </nav>
+      </div>
+    </section>
+    <section id="workbench" class="wb-workspace" aria-label="Scientific experiment controls">
+      <div id="wb-error" class="error" role="alert" hidden></div>
+      <button id="wb-reconnect" class="button secondary small-button" data-wb-action="reconnect" hidden>Reconnect to Studio</button>
+      <div id="wb-notice" class="notice" role="status" hidden></div>
+      <section class="card wb-launch" aria-labelledby="wb-launch-title">
+        <div class="card-top">
+          <span class="eyebrow">New analysis</span><span id="wb-source-status" class="pill neutral">Checking data</span>
+        </div>
+        <h2 id="wb-launch-title">Paper comparisons</h2>
+        <ol class="wb-route">
+          <li><b>Screen</b><span>Use the same representative holdout for all quick fits. Compare posture, gait and their combination. Test posture with and without magnetic inputs.</span></li>
+          <li><b>Validate</b><span>Tune Random Forest and XGBoost on training animals. Compare local and multiscale signals, 10 and 30 s of context, and the effect of magnetometry.</span></li>
+          <li><b>Export</b><span>Get one table with 95% intervals and paired tests. Keep the final models for inference.</span></li>
+        </ol>
+        <div class="wb-launch-grid">
+          <div class="wb-source-settings">
+            <label class="wb-field-label" for="wb-dataset">Data for the next run</label>
+            <select id="wb-dataset"><option value="">Latest revised continuous recordings</option></select>
+            <p id="wb-source-description" class="small muted">Reading available study data…</p>
+            <button class="button text-button small-button" data-wb-action="upload" id="wb-upload">Import TXT files + workbook, or ZIP</button>
+          </div>
+          <div class="wb-launch-actions">
+            <button id="wb-start" class="button primary" data-wb-action="start" disabled>Run paper comparisons</button>
+            <div class="wb-inline-actions">
+              <label class="wb-checkbox"><input id="wb-auto-cv-new" type="checkbox" checked> Start full CV automatically</label>
+              <label class="wb-checkbox"><input id="wb-smart-cv" type="checkbox" checked> Select the best qualifying feature set</label>
+            </div>
+            <p id="wb-strategy" class="small muted"></p>
+            <details class="wb-rule">
+              <summary>How Studio selects extra features</summary>
+              <p>Planned paper comparisons always qualify for CV. For extra features, Studio compares each addition against Motion on identical targets with the same sensors. The posture-only addition is tested both with and without magnetometry.</p>
+              <p>The mean Macro F1 gain across tasks must reach 0.005. Each task can lose at most 0.005 in Macro F1 and one percentage point of accuracy. Within 0.002 of the best gain, Studio favors fewer features. The same choice applies to both tasks.</p>
+              <p>These decisions guide exploration. You can request CV for any individual experiment. Keep the launcher running even if you close this tab.</p>
+            </details>
+          </div>
+        </div>
+        <div id="wb-preparation" class="wb-preparation" role="status" hidden></div>
+        <section id="wb-preparations-activity" class="wb-activity" aria-labelledby="wb-preparations-heading" hidden>
+          <div class="wb-activity-heading"><h3 id="wb-preparations-heading">Data and plan log</h3><div class="wb-inline-actions"><label class="wb-checkbox"><input id="wb-preparations-follow" type="checkbox" checked> Follow latest</label><a id="wb-preparations-history" aria-label="Open saved data and plan log" target="_blank" rel="noopener" hidden>Open saved log ↗</a></div></div>
+          <div id="wb-preparations-events" class="wb-event-list" role="log" aria-labelledby="wb-preparations-heading" aria-live="off" tabindex="0"></div>
+          <p id="wb-preparations-note" class="small muted" role="status" hidden></p>
+        </section>
+        <details class="wb-settings"><summary>Screening, CV and machine settings for a new run</summary><div class="wb-settings-grid">
+          <label>Quick holdout<select id="wb-screening-count"><option value="1" selected>Most typical animal</option><option value="2">2 animals</option><option value="3">3 animals</option></select></label>
+          <label>CV tuning trials per fold<input id="wb-trials" type="number" min="1" max="100" step="1" value="12"></label>
+          <label>Inner tuning folds<input id="wb-inner-splits" type="number" min="2" max="6" step="1" value="3"></label>
+          <label>CPU threads for features and models<input id="wb-threads" type="number" min="1" max="256" step="1" value="2"></label>
+        </div><p class="small muted">Studio ranks animals by how closely their behavior proportions match the other animals’ average. It preserves every observed class in training. Quick fits use fixed settings. Temporal reviewer checks use one within-animal time block split. Each new run records its source and settings.</p></details>
+      </section>
+      <section id="wb-current-panel" class="card wb-current" aria-labelledby="wb-current-title">
+        <div class="wb-current-top"><div><span class="eyebrow">Saved runs and live progress</span><h2 id="wb-current-title">The next comparison starts here</h2></div><label class="wb-run-picker">Selected run<select id="wb-run-select"><option value="">No workbench run yet</option></select></label></div>
+        <div id="wb-current-source" class="small muted"></div>
+        <div id="wb-current-progress" class="wb-current-progress" aria-live="polite"><p>Select the source above and start the hypothesis sequence.</p></div>
+        <div class="wb-inline-actions wb-global-controls"><button id="wb-pause" class="button secondary small-button" data-wb-action="pause-run" hidden>Pause queue after current work</button><button id="wb-resume" class="button secondary small-button" data-wb-action="resume-run" hidden>Resume queue</button><label id="wb-auto-cv-live-label" class="wb-checkbox" hidden><input id="wb-auto-cv-live" type="checkbox"> Automatic background CV</label><button id="wb-rerun-all" class="button text-button small-button" data-wb-action="rerun-all" hidden>Rerun these experiments on selected data</button><a id="wb-download" class="button text-button small-button" hidden>Download saved run</a></div>
+        <section id="wb-runs-activity" class="wb-activity" aria-labelledby="wb-runs-heading" hidden>
+          <div class="wb-activity-heading"><h3 id="wb-runs-heading">Selected run log</h3><div class="wb-inline-actions"><label class="wb-checkbox"><input id="wb-runs-follow" type="checkbox" checked> Follow latest</label><a id="wb-runs-history" aria-label="Open saved selected run log" target="_blank" rel="noopener" hidden>Open saved log ↗</a></div></div>
+          <div id="wb-runs-events" class="wb-event-list" role="log" aria-labelledby="wb-runs-heading" aria-live="off" tabindex="0"></div>
+          <p id="wb-runs-note" class="small muted" role="status" hidden></p>
+          <details id="wb-worker-console" class="wb-worker-console" hidden><summary>Worker output · last 16 KiB</summary><pre id="wb-worker-output" tabindex="0" aria-label="Worker output"></pre></details>
+        </section>
+        <details id="wb-holdout" class="wb-settings" hidden>
+          <summary id="wb-holdout-title">Quick holdout</summary>
+          <div id="wb-holdout-detail"></div>
+        </details>
+        <details id="wb-choices" class="wb-settings" hidden>
+          <summary id="wb-choice-title">CV selection</summary>
+          <div id="wb-choice-detail"></div>
+        </details>
+        <details id="wb-frozen-design" class="wb-settings" hidden><summary>Frozen design and control history</summary><div id="wb-design"></div><div id="wb-history"></div></details>
+      </section>
+      <section id="wb-exports" class="card wb-exports" aria-labelledby="wb-exports-title" hidden>
+        <div class="wb-section-heading">
+          <div>
+            <span class="eyebrow">Paper results</span>
+            <h2 id="wb-exports-title">Model comparisons</h2>
+          </div>
+          <div id="wb-export-links" class="wb-inline-actions"></div>
+        </div>
+        <p id="wb-export-summary" class="small muted"></p>
+        <details id="wb-bundles" class="wb-settings" hidden>
+          <summary id="wb-bundles-title">Final models</summary>
+          <p>Each ZIP contains models fitted with all eligible animals and the files to run inference. The table uses predictions from held-out animals. Only load trusted model archives.</p>
+          <div id="wb-bundles-list"></div>
+        </details>
+      </section>
+      <section id="wb-experiments" class="card wb-experiments" aria-labelledby="wb-experiments-title">
+        <div class="wb-section-heading">
+          <div><span class="eyebrow">Experiment queue</span><h2 id="wb-experiments-title">Screening and cross-validation</h2></div>
+          <div class="wb-inline-actions">
+            <span id="wb-selection-count" class="pill neutral">Loading selection</span>
+            <button id="wb-start-selected" class="button secondary small-button" data-wb-action="start-selected" disabled>Run selection</button>
+          </div>
+        </div>
+        <div class="wb-filterbar">
+          <div class="wb-tabs" role="group" aria-label="Experiment family">
+            <button id="wb-show-current" class="wb-tab" data-wb-action="filter" data-filter="current" aria-pressed="false" hidden>Selected run</button>
+            <button class="wb-tab is-active" data-wb-action="filter" data-filter="hypothesis" aria-pressed="true">Paper plan</button>
+            <button id="wb-show-optional" class="wb-tab" data-wb-action="filter" data-filter="optional" aria-pressed="false">Other hypotheses</button>
+            <button class="wb-tab" data-wb-action="filter" data-filter="reviewer" aria-pressed="false">Reviewer checks</button>
+            <button class="wb-tab" data-wb-action="filter" data-filter="all" aria-pressed="false">All</button>
+          </div>
+          <div class="wb-inline-actions">
+            <select id="wb-task" aria-label="Number of behavior classes">
+              <option value="">Both tasks</option><option value="7">7 classes</option><option value="6">6 classes</option>
+            </select>
+            <button class="button text-button small-button" data-wb-action="select-visible">Select visible</button>
+            <button class="button text-button small-button" data-wb-action="clear-selection">Clear selection</button>
+          </div>
+        </div>
+        <p id="wb-experiment-help" class="small muted">Checkboxes set up a new custom run. Pause, skip and CV controls apply to the selected saved run. Screening results are exploratory.</p>
+        <div id="wb-experiment-list" class="wb-experiment-list"><p class="muted">Loading the experiment catalog…</p></div>
+      </section>
+      <section id="wb-report-panel" class="card wb-report-panel" aria-labelledby="wb-report-title">
+        <div class="wb-section-heading"><div><span class="eyebrow">Results workspace</span><h2 id="wb-report-title">Comparison pages appear here</h2></div><div class="wb-inline-actions"><button id="wb-paper" class="button secondary small-button" data-wb-action="paper" hidden>Paper table</button><button id="wb-overview" class="button secondary small-button" data-wb-action="overview" hidden>Comparison overview</button><button id="wb-report-refresh" class="button text-button small-button" data-wb-action="refresh-report" hidden>Refresh page</button><a id="wb-report-open" class="button text-button small-button" target="_blank" rel="noopener" hidden>Open full page ↗</a></div></div>
+        <p id="wb-report-context" class="small muted">The overview updates when saved evidence changes. Open a quick screen or CV detail page to keep reading while calculations continue.</p>
+        <div id="wb-report-empty" class="wb-report-empty"><span aria-hidden="true">↗</span><h3>A page for each hypothesis</h3><p>Confusion matrices, precision and recall, behavior support, measured feature importance and matched comparisons. Quick and full CV results remain separate.</p></div>
+        <iframe id="wb-report-frame" title="Selected experiment report" sandbox="allow-scripts allow-downloads" hidden></iframe>
+      </section>
+      <section class="card wb-legacy-evidence" aria-labelledby="wb-legacy-title">
+        <div class="wb-section-heading"><div><span class="eyebrow">Earlier evidence</span><h2 id="wb-legacy-title">Original runs and saved reports</h2></div><label class="wb-run-picker">Earlier run<select id="wb-legacy-select"><option value="">Choose a saved run</option></select></label></div>
+        <div id="wb-legacy-evidence"><p class="muted">Earlier source data and results remain attached to their original runs. Select a run to inspect its stage pages here. Use Reviewer checks above to repeat an analysis on the selected source.</p></div>
+      </section>
+    </section>
+    <details id="legacy-workflow" class="card wb-legacy-workflow"><summary>Original overnight workflow and recovery controls</summary><p class="small muted">Use these controls to inspect or resume a saved overnight revision or its earlier follow-up tests. New experiments use the workbench above.</p>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <div id="error" class="error" role="alert" hidden></div>
+    <div class="workspace-grid">
+      <section class="card control-panel" aria-labelledby="run-title">
+        <div class="card-top"><span class="eyebrow">Tonight</span><span id="connection" class="pill neutral">Connecting</span></div>
+        <h2 id="run-title">Ready when you are</h2>
+        <div id="source" class="source"><span class="source-label">Study data</span><strong>Checking your existing workspace…</strong><p>No previous successful run is required.</p></div>
+        <div id="active-notice" class="active-notice" hidden></div>
+        <div id="progress-region" class="progress-region" hidden>
+          <div class="progress-caption"><strong id="progress-title">Preparing the queue</strong><span id="progress-count"></span></div>
+          <progress id="progress" max="1" value="0" aria-label="Overnight queue progress"></progress>
+          <p id="progress-message" aria-live="polite"></p>
+          <p id="elapsed" class="muted small"></p>
+        </div>
+        <button id="primary" class="button primary" data-action="start" disabled>Connecting to Studio…</button>
+        <button id="stop" class="button secondary" data-action="pause" hidden>Pause after the current fold</button>
+        <p id="action-help" class="action-help">Checking the local service. If this does not change, <a href="/diagnostics">open startup diagnostics</a>.</p>
+        <div class="run-rules"><div><span class="rule-icon" aria-hidden="true">✓</span><span>Completed folds are saved for resumption.</span></div><div><span class="rule-icon" aria-hidden="true">✓</span><span>Every result stays attached to its data and settings.</span></div><div><span class="rule-icon" aria-hidden="true">✓</span><span>The primary analysis is chosen before results arrive.</span></div></div>
+        <details class="settings"><summary>Data and machine settings</summary><div class="settings-body"><label for="hours">Time budget <span class="muted">hours</span></label><input id="hours" name="hours" type="number" min="0.25" max="168" step="0.25" value="12" inputmode="decimal"><p class="small muted">The queue pauses at a fold boundary. A fold already in progress may finish after this budget. Resume continues from verified completed work.</p><p id="threads" class="small"></p><div class="settings-actions"><button class="button secondary small-button" id="choose-file" data-action="upload">Use a different CSV or ZIP</button><button class="button text-button small-button" id="new-run" data-action="new-run" hidden>Prepare a new run</button></div><p class="small muted">All scientific choices come from the revision preset. Existing custom analyses remain available in the advanced workspace.</p></div></details>
+        <section id="temporal-panel" class="temporal-panel" aria-labelledby="temporal-title">
+          <span class="eyebrow">Optional follow-up</span><h3 id="temporal-title">Additional temporal-context test</h3>
+          <p>Keep 1-second predictions and compare XGBoost with added 3-, 10- and 30-second context. The same seven behaviors and held-out animals stay in the test.</p>
+          <button id="temporal-add" class="button secondary" data-action="temporal-add" disabled>Add after the overnight run</button>
+          <p id="temporal-help" class="small muted">Start or select an overnight run first. This separate comparison waits until every overnight stage has finished.</p>
+          <div id="temporal-progress" class="temporal-progress" aria-live="polite" hidden></div>
+          <div class="temporal-actions"><button id="temporal-pause" class="button secondary small-button" data-action="temporal-pause" hidden>Pause after this fold</button><button id="temporal-resume" class="button secondary small-button" data-action="temporal-resume" hidden>Resume additional test</button><button id="temporal-cancel" class="button text-button small-button" data-action="temporal-cancel" hidden>Stop additional test</button></div>
+          <div id="temporal-outputs" class="temporal-outputs"></div>
+          <p class="small muted">Exploratory comparison with fixed settings. Both results are kept; the original revision remains unchanged. Centered context is intended for offline analysis.</p>
+        </section>
+        <section id="revision-lab-panel" class="revision-lab-panel" aria-labelledby="lab-title">
+          <div class="card-top"><span class="eyebrow">Next experiments</span><span id="lab-status" class="pill neutral">7 fixed tests</span></div>
+          <h3 id="lab-title">Make use of the full recording</h3>
+          <p>Test richer movement features, rare-behavior training and a separate Running + Trotting class. Keep XGBoost and 1-second predictions.</p>
+          <div id="lab-source" class="lab-source"><strong>Checking the revised data…</strong><span>The TXT recordings and their explanation workbook are imported together.</span></div>
+          <div id="lab-error" class="error lab-error" role="alert" hidden></div>
+          <button id="lab-start" class="button primary" data-action="lab-start" disabled>Checking the next tests…</button>
+          <p id="lab-help" class="small muted">One fixed sequence. The tests wait for the current worker to finish.</p>
+          <div id="lab-progress-region" class="lab-progress" aria-live="polite" hidden>
+            <div class="progress-caption"><strong id="lab-progress-title"></strong><span id="lab-progress-count"></span></div>
+            <progress id="lab-progress" max="1" value="0" aria-label="Next experiment progress"></progress>
+            <p id="lab-progress-message"></p><p id="lab-elapsed" class="small muted"></p>
+          </div>
+          <div class="lab-actions"><button id="lab-pause" class="button secondary small-button" data-action="lab-pause" hidden>Pause after this fold</button><button id="lab-resume" class="button secondary small-button" data-action="lab-resume" hidden>Resume next tests</button><button id="lab-cancel" class="button text-button small-button" data-action="lab-cancel" hidden>Stop next tests</button></div>
+          <details class="lab-design"><summary>Seven tests, in this order <span id="lab-stage-count"></span></summary><ol id="lab-stages" class="lab-stage-list"></ol><p class="small muted">Every comparison holds out the same animals. The pooled test is compared in the same six-class label space. All results are retained.</p><p class="small muted">24 tuning trials per outer fold in every test; 12-hour session with a pause before the next fold. A running fold may finish later. Resume keeps saved folds.</p><p class="small muted">An outer fold tests one unseen animal. Inner folds tune settings using only the other animals.</p></details>
+          <div id="lab-outputs" class="lab-outputs"></div>
+          <div class="lab-data-actions"><button id="lab-upload" class="button text-button small-button" data-action="lab-upload">Use revised TXT files + workbook, or ZIP</button></div>
+          <p class="small muted">OTHER / 0 supplies sensor context only. Supervised targets remain labelled behaviors. Importance and paper figures are saved with each completed test.</p>
+        </section>
+      </section>
+      <div class="evidence-column">
+        <section class="card queue-panel" aria-labelledby="queue-title"><div class="card-top"><span class="eyebrow">Priority order</span><span id="queue-count" class="pill neutral">Fixed revision plan</span></div><h2 id="queue-title">The biggest reviewer wins first</h2><p class="section-intro">The original feature family and a 1-second output epoch anchor the comparison. Lower-priority checks never determine which primary result is reported.</p><ol id="stages" class="stage-list"><li class="loading">Loading the fixed analysis plan…</li></ol><div id="plan-warning" class="plan-warning" hidden></div></section>
+        <section class="card outputs-panel" aria-labelledby="outputs-title"><div class="card-top"><span class="eyebrow">Tomorrow</span><span id="outputs-status" class="pill neutral">Prepared incrementally</span></div><h2 id="outputs-title">A revision package you can use</h2><div id="outputs" class="outputs"><p class="muted">Completed stages will appear here while the remaining queue continues.</p><div class="output-preview"><div><strong>Results and figures</strong><span>Exact tables, per-animal results, confusion matrices, and matched comparisons.</span></div><div><strong>Manuscript and responses</strong><span>Methods from the frozen plan, results from completed stages, and reviewer-to-evidence links.</span></div><div><strong>What still needs your input</strong><span>Author facts and unresolved checks stay visible alongside the evidence.</span></div></div></div></section>
+      </div>
+    </div>
+    <details class="card disclosure" id="assumptions"><summary>What the preset assumes and what it can establish</summary><div id="assumption-content"><p>The data audit and fixed plan will identify timing reconstruction, retained repeated records, class exclusions, and the limits of each comparison.</p></div></details>
+    <details class="card disclosure" id="history"><summary>Previous runs <span id="history-count"></span></summary><div id="history-content"><p class="muted">Loading saved runs…</p></div></details>
+    </details>
+    <footer><span id="version">Deer Validation Studio · local workspace</span><a href="/diagnostics" target="_blank" rel="noopener">Startup diagnostics ↗</a></footer>
+  </main>
+  <input id="wb-revision-files" type="file" accept=".txt,.xlsx,.zip,text/plain,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
+  <input id="dataset-file" type="file" accept=".csv,.zip,text/csv,application/zip" hidden>
+  <input id="revision-files" type="file" accept=".txt,.xlsx,.zip,text/plain,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
+  <noscript><div class="noscript">Enable JavaScript to start or monitor the overnight workflow. Your existing analyses remain stored locally. <a href="/diagnostics">Open startup diagnostics</a>.</div></noscript>
+</body>
+</html>
