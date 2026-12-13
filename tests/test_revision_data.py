@@ -262,10 +262,16 @@ def test_parallel_progress_works_when_windows_denies_progress_file_access(inputs
     imported = rd.import_revision_dataset(raw, output, explanation, chunksize=1, progress=observe)
     assert imported["audit"]["rows"] == 10
     assert [file["sha256"] for file in imported["provenance"]["files"]] == [digest(path) for path in paths]
-    assert {update["workers"] for update in updates} == {2}
-    assert {update["file_index"] for update in updates} == {1, 2, 3}
+    completed_files = [u for u in updates if u.get("event") == "file_complete"]
+    assert {u["workers"] for u in completed_files} == {2}
+    assert {u["file_index"] for u in completed_files} == {1, 2, 3}
+    assert {u["source_file"]: u["file_rows"] for u in completed_files} == {
+        info["filename"]: info["rows"] for info in imported["provenance"]["files"]}
     assert all(a["rows"] <= b["rows"] for a, b in zip(updates, updates[1:]))
     assert updates[-1]["completed"] == 3 and updates[-1]["rows"] == 10
+    assert updates[0]["stage"] == "import_setup" and updates[0]["workers"] == 2
+    assert [u["stage"] for u in updates[-3:]] == ["assembling_csv", "import_checksum", "import_complete"]
+    assert imported["audit"]["source"]["sha256"] in updates[-1]["message"]
 
 
 def test_parallel_import_reports_worker_data_error_and_discards_partial_output(inputs, monkeypatch):

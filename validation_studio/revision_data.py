@@ -461,16 +461,23 @@ def _parse_sources(sources, parts, mapping, chunksize, progress):
     counts = [0] * len(sources)
     finished = 0
     results = [None] * len(sources)
+    if progress:
+        execution = f"with {workers} parallel workers" if workers > 1 else "in one process"
+        progress({"stage": "import_setup", "message": f"Reading {len(sources)} source files {execution}, up to {chunksize:,} rows per chunk.",
+                  "workers": workers, "chunk_rows": chunksize, "completed": 0, "total": len(sources), "rows": 0})
 
     def update(index, rows, done=False):
         nonlocal finished
         counts[index] = rows
         finished += int(done)
         if progress:
-            message = (f"Imported {sources[index].name}; all labeled and unlabelled sensor rows retained."
-                       if done else f"Importing {sources[index].name}: {rows:,} source rows; {sum(counts):,} total rows retained.")
-            progress({"stage": "importing", "message": message, "completed": finished, "total": len(sources),
-                      "rows": sum(counts), "file_index": index + 1, "files_total": len(sources), "workers": workers})
+            total_rows = sum(counts)
+            message = (f"Imported {sources[index].name} ({rows:,} rows). {finished}/{len(sources)} files complete."
+                       if done else f"Reading {sources[index].name} ({rows:,} rows so far).")
+            progress({"stage": "importing", "event": "file_complete" if done else "file_progress",
+                      "message": f"{message} {total_rows:,} rows across all files.",
+                      "source_file": sources[index].name, "file_rows": rows, "completed": finished, "total": len(sources),
+                      "rows": total_rows, "file_index": index + 1, "files_total": len(sources), "workers": workers})
 
     if workers == 1:
         for i, source in enumerate(sources):
@@ -535,6 +542,11 @@ def _audit_candidates(temporary, files, parts, candidates, chunksize, progress, 
     # including all its earlier rows and reversals, against the same SQLite index.
     audit = _OverlapAudit(temporary)
     try:
+        checked = 0
+        to_check = sum(info["rows"] for info in files if info["filename"] in candidates)
+        if progress:
+            progress({"stage": "overlap_audit", "message": f"Checked recording intervals. {len(candidates)} files ({to_check:,} rows) require an overlap scan.",
+                      "rows": rows, "completed": 0, "total": to_check})
         for info, part in zip(files, parts):
             if info["filename"] not in candidates:
                 continue
@@ -547,8 +559,10 @@ def _audit_candidates(temporary, files, parts, candidates, chunksize, progress, 
                     audit.add(info["animal_id"], times, axes, info["filename"],
                               chunk["Source_line"].to_numpy(dtype=np.int64), chunk["Original_event_code"].to_numpy(dtype=np.int64))
                     if progress:
-                        progress({"stage": "overlap_audit", "message": f"Checking repeated timestamps in {info['filename']}.",
-                                  "completed": len(files), "total": len(files), "rows": rows})
+                        checked += len(chunk)
+                        progress({"stage": "overlap_audit", "source_file": info["filename"],
+                                  "message": f"Checking repeated timestamps in {info['filename']}. Scanned {checked:,}/{to_check:,} candidate rows.",
+                                  "completed": checked, "total": to_check, "rows": rows})
         return {"repeated_animal_timestamp_rows": audit.rows, "same_raw_axes_as_first_rows": audit.same_raw,
                 "original_label_disagreement_rows": audit.label_disagreements,
                 "comparison_basis": "Every later record at an animal timestamp is compared with its first observed record; all source files and lines are listed. No records are removed."}
@@ -607,6 +621,10 @@ def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=N
                                                   "action": "retain files as separate recording supports; all remain grouped by animal"})
             overlap_summary = _audit_candidates(temporary, files, parts, candidates, chunksize, progress, rows)
             output = temporary / "input.csv"
+            if progress:
+                repeats = overlap_summary["repeated_animal_timestamp_rows"]
+                progress({"stage": "assembling_csv", "rows": rows, "completed": 0, "total": len(files),
+                          "message": f"Overlap audit found {repeats:,} repeated timestamp rows. Joining {len(files)} file parts in source order and writing recording boundaries."})
             _join_parts(parts, output)
             _join_parts([part.with_suffix(".boundaries.csv") for part in parts], temporary / "boundaries.csv")
             interval_count = sum(intervals.values())
@@ -634,6 +652,9 @@ def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=N
                           "other_codes_mapped_to_zero": mapping["other_codes"], "archive": archive,
                           "source_rows_retained": rows, "rows_dropped": 0, "timestamps_reconstructed": False,
                           "derived_input_columns_used": False, "file_boundaries_preserved": True}
+            if progress:
+                progress({"stage": "import_checksum", "rows": rows,
+                          "message": f"Computing SHA-256 of the assembled CSV ({output.stat().st_size:,} bytes) and writing its import audit."})
             audit = {"schema_version": 1, "profile_id": PROFILE_ID, "source": {"filename": target.name, "sha256": digest(output), "bytes": output.stat().st_size},
                      "rows": rows, "labelled_rows": rows - unlabelled, "unlabelled_rows": unlabelled,
                      "animals": sorted(animal_counts), "animal_row_counts": dict(animal_counts), "class_counts": dict(counts),
@@ -660,6 +681,9 @@ def import_revision_dataset(paths, output_csv, workbook_path=None, *, progress=N
                     with source.open("rb") as incoming, destination.open("xb") as outgoing:
                         published.append(destination)
                         shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
+            if progress:
+                progress({"stage": "import_complete", "rows": rows, "completed": len(files), "total": len(files),
+                          "message": f"Saved the CSV and three audit files. {rows:,} rows across {len(animal_counts)} animals, including {unlabelled:,} unlabelled rows. CSV SHA-256 {audit['source']['sha256']}."})
             return {"csv_path": str(target), "profile": profile, "provenance": provenance, "audit": audit,
                     "sidecars": {key: str(path) for key, path in sidecars.items()}}
     except Exception:
