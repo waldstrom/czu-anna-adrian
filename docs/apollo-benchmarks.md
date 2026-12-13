@@ -21,6 +21,14 @@ The faster layout depended on model size. Two one-thread workers improved 64-tre
 
 On a separate real 10,534-row subset spanning seven deer, a complete seven-fold fixed-parameter CPU XGBoost LOAO experiment took **27.99 s** including fold models, held-out predictions, metrics, importance and checkpoint writes. A second call in the same Python process reopened and verified the on-disk checkpoints in **0.76 s**. It reported folds 1 through 7 reused. This timing applies to the subset. The experiment uses every eligible window in its input CSV even if `--max-windows` caps the throughput test.
 
+## End-to-end SSH launcher acceptance
+
+A cold `./apollo.sh start --preset quick --experiments local --cpu-only` on the full revised CSV completed in **70.62 s** from invocation through the saved combined report, using four CPU threads. This run included data registration, the raw cache fill, preparation, feature extraction and a fixed 200-tree seven-class XGBoost fit. It held out DT5 and exported 28,357 one-second predictions. The run continued in a separate session after the launcher command returned.
+
+On the 10,534-row seven-deer subset, a separate two-worker LOAO run was stopped while later fold jobs were active. After `resume`, all seven folds, the assembly job and the combined report completed. The two previously committed fold receipts retained their original digests and modification times. The single-threaded FULL acceptance used one trial and two grouped inner splits for each of seven outer folds. All 765 held-out prediction records and their class probabilities matched an ordinary Studio CPU run. The final all-animal inference bundle was exported.
+
+The scheduler tests exercised four concurrent GPU assignments using four real subprocesses with simulated GPU telemetry. Actual XGBoost CPU fits covered training and prediction. GPU throughput and CPU/GPU prediction differences require the native hardware benchmark below.
+
 ## Measure Apollo
 
 After setup, run the following from the checkout. Choose CPU and GPU budgets matching the SSH session or batch allocation.
