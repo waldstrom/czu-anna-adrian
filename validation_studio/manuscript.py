@@ -20,7 +20,8 @@ from pathlib import Path
 import re
 from urllib.parse import quote, urlsplit
 
-from .features import effective_sensor_flags
+from .features import effective_sensor_flags, context_description
+from .multitemporal_features import context_width_text
 from .publication_metadata import author_facts_and_stages
 from .runtime import digest, read_json
 
@@ -322,10 +323,10 @@ def _sections(primary, selected, analysis, out, metadata, demo):
     text["validation"] = strategy_text + " " + inner_text + " Outer scores were not used by the recorded pipeline to select model hyperparameters. Selecting a configuration after seeing these scores would still require independent confirmation."
     text["prediction_resolution"] = (f"The retained predictions summarize {f['window_seconds']:g}-s feature windows spaced at "
         f"{f['stride_seconds']:g}-s intervals. Repeating a window prediction at a finer output interval does not create independently evaluated subwindow behavior estimates.")
-    context_text = ("The exploratory context_v1 representation retained the 49 local features and added 55 duration-weighted sensor-context features over centered 3-, 10- and 30-second neighborhoods (104 candidate columns). The local statistics, static estimator and sample-index filtering remained unchanged. Earlier and later sensor observations supplied offline context; the one-second target does not describe the full predictor-support duration or real-time latency. Within the input retained by the unchanged Other policy, neighboring labels and annotation bouts did not define context. Recording and partition boundaries clipped context, and available duration and full processing support remained audit metadata rather than predictors."
+    context_text = (context_description(config) + " The local statistics, static estimator and sample-index filtering remained unchanged. Earlier and later sensor observations supplied offline context; the one-second target does not describe the full predictor-support duration or real-time latency. Within the input retained by the unchanged Other policy, neighboring labels and annotation bouts did not define context. Recording and partition boundaries clipped context, and available duration and full processing support remained audit metadata rather than predictors."
                     if f.get("multitemporal", "off") == "context_v1" else "")
     if context_text:
-        text["prediction_resolution"] = ("Behavioral targets and outputs remained one second apart. Predictors also used centered 3-, 10- and 30-second sensor contexts, plus the contributing filter support. This is offline classification, not real-time one-second latency. Neighboring outputs share context and are not independent observations.")
+        text["prediction_resolution"] = (f"Behavioral targets and outputs remained one second apart. Predictors also used centered {context_width_text(f)} sensor contexts, plus the contributing filter support. This is offline classification, not real-time one-second latency. Neighboring outputs share context and are not independent observations.")
     if isolation.get("outer"):
         outer_checks = isolation["outer"]
         passed = all(row.get("raw_split", {}).get("passed") and row.get("training_features", {}).get("passed")

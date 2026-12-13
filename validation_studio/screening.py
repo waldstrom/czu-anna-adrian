@@ -29,49 +29,58 @@ FIXED_PARAMS = {
                 "subsample": .85, "colsample_bytree": .85, "min_child_weight": 2.,
                 "reg_alpha": 0., "reg_lambda": 1., "gamma": 0.},
     "random_forest": {"n_estimators": 200, "max_depth": 12,
-                      "min_samples_leaf": 2, "max_features": .8, "class_weight": None},
+                      "min_samples_leaf": 2, "max_features": "sqrt", "class_weight": None},
 }
 
 
-def select_screening_animals(audit, count=2):
-    """Select a reproducible cohort from support, never from model performance.
+def screening_cohort(audit, count=1):
+    """Find the most typical behavioral time budget without using model scores.
 
-    Preserve every observed target class and at least two animals in training.
-    Prefer coverage of all classes, then capped support for the three focal
-    behaviors. If necessary, reduce cohort size to preserve training coverage.
-    This is a development split, not a representative population sample.
+    Each individual contributes one distribution regardless of recording length.
+    Distance is total variation against the other animals' mean proportions.
+    Choose the nearest feasible individuals, retaining every label in training.
     """
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 3:
         raise ValueError("Screening animal count must be an integer from 1 to 3.")
-    classes = set(audit.get("summary", {}).get("modelled_classes", []))
-    animals = sorted({str(row["animal_id"]) for row in audit.get("animals", [])})
-    if not animals:
-        animals = sorted({str(row["animal_id"]) for row in audit.get("coverage", [])})
+    classes = sorted(set(audit.get("summary", {}).get("modelled_classes", [])))
+    animals = sorted({str(r["animal_id"]) for r in audit.get("animals") or audit.get("coverage", [])})
     if len(animals) < 3 or not classes:
         raise ValueError("Screening requires at least three animals with labelled behavior coverage.")
-    support = {animal: {label: 0. for label in classes} for animal in animals}
+    support = {a: dict.fromkeys(classes, 0.) for a in animals}
     for row in audit.get("coverage", []):
         animal, label = str(row["animal_id"]), str(row["label"])
         if animal in support and label in classes:
             support[animal][label] += max(0., float(row.get("seconds", row.get("samples", 0)) or 0))
-    for size in range(min(count, len(animals)-2), 0, -1):
-        candidates = []
-        for cohort in combinations(animals, size):
-            rest = set(animals) - set(cohort)
-            if any(sum(support[a][label] for a in rest) <= 0 for label in classes):
-                continue
-            heldout = {label: sum(support[a][label] for a in cohort) for label in classes}
-            focal = [heldout.get(label, 0.) for label in ("Running", "Trotting", "Vigilance") if label in classes]
-            score = (sum(value > 0 for value in heldout.values()),
-                     sum(value >= 5 for value in focal),
-                     sum(min(value, 60.) for value in focal),
-                     sum(min(value, 60.) for value in heldout.values()))
-            candidates.append((score, cohort))
-        if candidates:
-            # combinations were lexically ordered: equal scores keep that order.
-            best = max(candidates, key=lambda row: row[0])
-            return list(best[1])
+    totals = {a: sum(support[a].values()) for a in animals}
+    usable = [a for a in animals if totals[a] > 0]
+    if len(usable) < 3:
+        raise ValueError("Screening requires at least three animals with positive labelled support.")
+    proportions = {a: {k: support[a][k] / totals[a] for k in classes} for a in usable}
+
+    def keeps_training(cohort):
+        train = [a for a in usable if a not in cohort]
+        return len(train) >= 2 and all(any(support[a][k] > 0 for a in train) for k in classes)
+
+    ranking = []
+    for animal in usable:
+        others = {k: sum(proportions[a][k] for a in usable if a != animal)/(len(usable)-1)
+                  for k in classes}
+        distance = .5 * sum(abs(proportions[animal][k] - others[k]) for k in classes)
+        ranking.append({"animal_id": animal, "distance": distance, "eligible": keeps_training([animal]),
+                        "labelled_seconds": totals[animal], "proportions": proportions[animal],
+                        "other_animal_mean": others, "classes_present": sum(v > 0 for v in proportions[animal].values())})
+    ranking.sort(key=lambda r: (round(r["distance"], 12), -r["classes_present"], -r["labelled_seconds"], r["animal_id"]))
+    for size in range(min(count, len(usable)-2), 0, -1):
+        groups = (g for g in combinations([r for r in ranking if r["eligible"]], size)
+                  if keeps_training({r["animal_id"] for r in g}))
+        best = min(groups, key=lambda g: round(sum(r["distance"] for r in g), 12), default=None)
+        if best:
+            return [r["animal_id"] for r in best], ranking
     raise ValueError("No screening cohort leaves every observed behavior in training. Inspect animal-by-behavior coverage before screening.")
+
+
+def select_screening_animals(audit, count=1):
+    return screening_cohort(audit, count)[0]
 
 
 def _signature(value):
@@ -88,35 +97,53 @@ def _prepared(path, config, sha, cache):
     relevant = deepcopy(resolved)
     for section in ("training", "tuning", "importance", "uncertainty", "deployment", "metadata", "models"):
         relevant.pop(section, None)
+    # The six-class task applies its mapping only after pure one-second
+    # targets have been identified. Share the original seven-label audit.
+    shared = cache is not None and resolved.get("timestamp_policy") == "exact_elapsed"
+    if shared:
+        relevant.pop("label_pooling", None)
     key = _signature({"source": sha, "preparation": relevant})
     saved = cache.get("prepared") if cache is not None else None
     if saved and saved[0] == key:
         frame, audit = saved[1], deepcopy(saved[2])
+    else:
+        original = {**resolved, "label_pooling": "off"} if shared else resolved
+        frame, audit = engine._prepare(path, original)
+        if cache is not None and audit["ok"]:
+            cache["prepared"] = (key, frame, deepcopy(audit))
+    if audit["ok"]:
+        resolved["columns"] = audit["config"]["columns"]
         audit["config"] = resolved
-        return frame, audit
-    frame, audit = engine._prepare(path, resolved)
-    if cache is not None and audit["ok"]:
-        cache["prepared"] = (key, frame, deepcopy(audit))
+        if shared and resolved.get("label_pooling") == "locomotion":
+            labels = audit["summary"]["modelled_classes"]
+            audit["summary"]["modelled_classes"] = sorted(set(engine._pooled_labels(labels, resolved).tolist()))
     return frame, audit
 
 
 def _batch(rows, config, sha, check, training, cache):
+    share_labels = cache is not None and config.get("timestamp_policy") == "exact_elapsed"
     relevant = {"features": config["features"], "sampling_hz": config["sampling_hz"],
                 "timestamp_policy": config.get("timestamp_policy"), "input_stage": config["input_stage"],
                 "unlabelled_policy": config.get("unlabelled_policy"), "other_policy": config["other_policy"],
-                "label_pooling": config.get("label_pooling"),
+                "label_pooling": "off" if share_labels else config.get("label_pooling"),
                 "augmentation": bool(training and config.get("training", {}).get("rare_phase_augmentation"))}
     key = _signature({"source": sha, "rows": engine._row_digest(rows), "settings": relevant})
     batches = cache.setdefault("batches", {}) if cache is not None else {}
     if key not in batches:
-        batch = extract_features(rows, config, check, training=training)
+        source_config = {**config, "label_pooling": "off"} if share_labels else config
+        batch = extract_features(rows, source_config, check, training=training)
         if cache is not None:
             # Bound memory, retaining the recent shared motion/weight matrices.
             while len(batches) >= 4:
                 batches.pop(next(iter(batches)))
             batches[key] = batch
-        return batch
-    return batches[key]
+    else:
+        batch = batches[key]
+    if share_labels and config.get("label_pooling") == "locomotion" and len(batch.y):
+        labels = engine._pooled_labels(batch.y, config)
+        meta = batch.meta.assign(original_label=batch.y.copy(), label=labels)
+        return FeatureBatch(batch.X, labels, meta, batch.diagnostics)
+    return batch
 
 
 def run_screening(path, config, output_dir, heldout_animals, progress=None,

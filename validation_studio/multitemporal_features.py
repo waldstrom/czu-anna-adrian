@@ -30,12 +30,41 @@ CONTRAST_STATISTICS = (
 )
 
 
+def context_widths(features):
+    """The short arm also omits every contrast depending on the 30-s window."""
+    maximum = features.get("context_max_seconds", 30)
+    if maximum not in (10, 30):
+        raise ValueError("features.context_max_seconds must be 10 or 30.")
+    return tuple(width for width in CONTEXT_SECONDS if width <= maximum)
+
+
+def context_width_text(features):
+    return "3- and 10-second" if context_widths(features)[-1] == 10 else "3-, 10- and 30-second"
+
+
+def _statistics(names, with_mag):
+    return [s for s in names if with_mag or not s.startswith("mag_")]
+
+
 def context_config_errors(config: dict) -> list[str]:
     """Fail closed when the optional fixed feature schema is not supported."""
     f = config["features"]
     mode = f.get("multitemporal", "off")
     if mode not in ("off", "context_v1"):
         return ["features.multitemporal must be 'off' or 'context_v1'."]
+    if f.get("context_max_seconds", 30) not in (10, 30):
+        return ["features.context_max_seconds must be 10 or 30."]
+    if any(not isinstance(f.get(key, False), bool) for key in ("relative_posture", "raw_gait")):
+        return ["features.relative_posture and features.raw_gait must be booleans."]
+    if f.get("relative_posture") or f.get("raw_gait"):
+        if (mode != "context_v1" or f.get("motion") != "motion_v1"
+                or f.get("motion_source", "filtered") != "filtered"
+                or config.get("timestamp_policy") != "exact_elapsed"):
+            return ["Relative posture and gait require exact_elapsed and filtered motion_v1 with context_v1."]
+        if f.get("raw_gait") and config.get("input_stage") != "raw":
+            return ["features.raw_gait requires input_stage=raw."]
+    if f.get("context_max_seconds") == 10 and (mode == "off" or config.get("timestamp_policy") != "exact_elapsed"):
+        return ["The short context requires context_v1 and exact_elapsed."]
     if mode == "off":
         return []
     errors = []
@@ -43,8 +72,10 @@ def context_config_errors(config: dict) -> list[str]:
         errors.append("context_v1 requires uniform_within_second or exact_elapsed timing; sample-count clocks are not supported by this preset.")
     if config.get("validation", {}).get("strategy") != "leave_one_animal_out":
         errors.append("context_v1 requires leave_one_animal_out validation with animal-grouped inner folds; temporal validation is not supported.")
-    if f.get("feature_set") != "combined" or not f.get("include_magnetometer", True) or not f.get("include_vedba", True) or f.get("include_pose", False):
-        errors.append("context_v1 requires the unchanged combined 49-feature baseline with magnetometer and VeDBA enabled and include_pose=false.")
+    if f.get("feature_set") != "combined" or not f.get("include_vedba", True) or f.get("include_pose", False):
+        errors.append("context_v1 requires combined features with derived VeDBA and include_pose=false.")
+    if not f.get("include_magnetometer", True) and config.get("timestamp_policy") != "exact_elapsed":
+        errors.append("The context magnetometer ablation requires exact_elapsed.")
     if f.get("transition_policy") != "drop":
         errors.append("context_v1 requires transition_policy='drop' for the one-second center targets; context itself never uses labels.")
     try:
@@ -58,7 +89,7 @@ def context_config_errors(config: dict) -> list[str]:
 
 
 def context_feature_spec(config: dict) -> list[dict]:
-    """55 named additions, with their weighting and undefined-value rules."""
+    """Duration-weighted additions for the selected scales and sensors."""
     f = config["features"]
     if f.get("multitemporal", "off") == "off":
         return []
@@ -83,6 +114,8 @@ def context_feature_spec(config: dict) -> list[dict]:
         "vedba_half_change": "duration-weighted mean VeDBA after minus before the original center midpoint",
     }
     metadata = config.get("metadata", {})
+    with_mag = f.get("include_magnetometer", True)
+    widths = context_widths(f)
     result = []
     def descriptor(name, statistic, width, formula):
         family = "magnetometry" if statistic.startswith("mag_") else "VeDBA" if statistic.startswith("vedba_") else "acceleration"
@@ -97,14 +130,14 @@ def context_feature_spec(config: dict) -> list[dict]:
             "smoothing_samples": f["smoothing_samples"], "smoothing_polyorder": f["smoothing_polyorder"],
             "smoothing_time_basis": "unchanged baseline sample-index SG; variable physical duration",
             "static_window_seconds": f["static_window_seconds"] if family == "VeDBA" else 0,
-            "include_magnetometer": True, "include_vedba": True,
+            "include_magnetometer": with_mag, "include_vedba": True,
             "missing_rule": "Clip context to the continuous partition-local run. Empty halves and angles with a mean-vector norm <= 1e-12 are NaN. Zero-norm samples are omitted only from unit-vector dispersion; no valid directions means NaN. Never zero-fill an undefined direction. Training-only column selection and imputation remain unchanged.",
             "derivation": "Centered OFFLINE sensor context, including neighboring mixed-label windows. Split halves at the original center midpoint even after clipping. Sensor-vector direction is not calibrated anatomical posture or true heading. Coverage and support are metadata, never predictors."}
-    for width in CONTEXT_SECONDS:
-        for statistic in CONTEXT_STATISTICS:
+    for width in widths:
+        for statistic in _statistics(CONTEXT_STATISTICS, with_mag):
             result.append(descriptor(f"ctx_{width}s__{statistic}", statistic, width, formulas[statistic]))
-    for width in (10, 30):
-        for statistic in CONTRAST_STATISTICS:
+    for width in widths[1:]:
+        for statistic in _statistics(CONTRAST_STATISTICS, with_mag):
             result.append(descriptor(f"ctx_3s_minus_{width}s__{statistic}", statistic, width,
                                      f"3-second {statistic} minus {width}-second {statistic}; signed difference of the same weighted statistic"))
     return result
@@ -231,7 +264,7 @@ def _vector_angles(first, second):
 
 
 def build_context_features(sample_starts, sample_ends, acceleration, magnetometry,
-                           vedba, window_starts, window_ends):
+                           vedba, window_starts, window_ends, *, widths=CONTEXT_SECONDS):
     """Return predictor arrays, coverage metadata, and sensor support indices.
 
     Context support indices refer to the supplied *filtered/derived* signals.
@@ -239,9 +272,11 @@ def build_context_features(sample_starts, sample_ends, acceleration, magnetometr
     the only inputs: annotation changes cannot change context predictors.
     """
     starts, ends = np.asarray(sample_starts, dtype=np.int64), np.asarray(sample_ends, dtype=np.int64)
-    acc, mag, vedba = np.asarray(acceleration, dtype=float), np.asarray(magnetometry, dtype=float), np.asarray(vedba, dtype=float)
+    acc, vedba = np.asarray(acceleration, dtype=float), np.asarray(vedba, dtype=float)
+    with_mag = magnetometry is not None
+    mag = np.asarray(magnetometry, dtype=float) if with_mag else None
     center_starts, center_ends = np.asarray(window_starts, dtype=np.int64), np.asarray(window_ends, dtype=np.int64)
-    if starts.ndim != 1 or not len(starts) or ends.shape != starts.shape or acc.shape != (len(starts), 3) or mag.shape != acc.shape or vedba.shape != starts.shape:
+    if starts.ndim != 1 or not len(starts) or ends.shape != starts.shape or acc.shape != (len(starts), 3) or (with_mag and mag.shape != acc.shape) or vedba.shape != starts.shape:
         raise ValueError("Context signals and reconstructed intervals have inconsistent shapes.")
     if np.any(ends <= starts) or np.any(starts[1:] != ends[:-1]):
         raise ValueError("Context requires one continuous reconstructed run; gaps, overlaps and missing intervals must split runs first.")
@@ -249,52 +284,54 @@ def build_context_features(sample_starts, sample_ends, acceleration, magnetometr
         raise ValueError("context_v1 requires one-second center intervals.")
     if np.any(center_starts < starts[0]) or np.any(center_ends > ends[-1]):
         raise ValueError("A center interval is outside its assigned continuous run.")
-    if not (np.isfinite(acc).all() and np.isfinite(mag).all() and np.isfinite(vedba).all()):
+    if not (np.isfinite(acc).all() and (not with_mag or np.isfinite(mag).all()) and np.isfinite(vedba).all()):
         raise ValueError("Context signals must be finite before feature construction.")
-    acc_norm, mag_norm = np.linalg.norm(acc, axis=1), np.linalg.norm(mag, axis=1)
-    moments = _DurationMoments(starts, ends, np.column_stack([vedba, acc_norm, mag_norm, acc, mag]))
-    acc_valid, mag_valid = acc_norm > VECTOR_NORM_EPS, mag_norm > VECTOR_NORM_EPS
-    acc_unit = np.divide(acc, acc_norm[:,None], out=np.zeros_like(acc), where=acc_valid[:,None])
-    mag_unit = np.divide(mag, mag_norm[:,None], out=np.zeros_like(mag), where=mag_valid[:,None])
-    directions = _DurationIntegral(starts, ends, np.column_stack([acc_unit, mag_unit, acc_valid, mag_valid]))
+    # In the ablation the tree has no magnetic channels, including placeholders.
+    vectors = [acc, mag] if with_mag else [acc]
+    norms = [np.linalg.norm(x, axis=1) for x in vectors]
+    valid = [length > VECTOR_NORM_EPS for length in norms]
+    units = [np.divide(x, n[:, None], out=np.zeros_like(x), where=ok[:, None])
+             for x, n, ok in zip(vectors, norms, valid)]
+    moments = _DurationMoments(starts, ends, np.column_stack([vedba, *norms, *vectors]))
+    directions = _DurationIntegral(starts, ends, np.column_stack([*units, *valid]))
     center_mean, _, _ = moments.query(center_starts, center_ends)
     midpoint = center_starts+(center_ends-center_starts)//2
     features, metadata = {}, {}
     support_first = np.full(len(midpoint), len(starts)-1, dtype=np.int64)
     support_last = np.zeros(len(midpoint), dtype=np.int64)
-    for width in CONTEXT_SECONDS:
+    for width in widths:
         half_ns = width*1_000_000_000//2
         left, right = np.maximum(starts[0], midpoint-half_ns), np.minimum(ends[-1], midpoint+half_ns)
         mean, variance, _ = moments.query(left, right)
         early, _, _ = moments.query(left, midpoint)
         late, _, _ = moments.query(midpoint, right)
         integrals = directions.query(left, right)
-        dispersion = []
-        for columns, weight_column in [(slice(0,3), 6), (slice(3,6), 7)]:
-            weights = integrals[:,weight_column]
-            unit_mean = np.divide(integrals[:,columns], weights[:,None], out=np.full((len(left),3), np.nan), where=weights[:,None] > 0)
-            dispersion.append(np.clip(1-np.linalg.norm(unit_mean, axis=1), 0, 1))
         values = {
             "vedba_mean": mean[:,0], "vedba_std": np.sqrt(variance[:,0]),
-            "acc_magnitude_mean": mean[:,1], "acc_magnitude_std": np.sqrt(variance[:,1]),
-            "acc_vector_rms": np.sqrt(variance[:,3:6].sum(axis=1)),
-            "mag_magnitude_mean": mean[:,2], "mag_magnitude_std": np.sqrt(variance[:,2]),
-            "mag_vector_rms": np.sqrt(variance[:,6:9].sum(axis=1)),
-            "acc_direction_dispersion": dispersion[0], "mag_direction_dispersion": dispersion[1],
-            "acc_center_angle": _vector_angles(center_mean[:,3:6], mean[:,3:6]),
-            "mag_center_angle": _vector_angles(center_mean[:,6:9], mean[:,6:9]),
-            "acc_half_angle": _vector_angles(early[:,3:6], late[:,3:6]),
-            "mag_half_angle": _vector_angles(early[:,6:9], late[:,6:9]),
             "vedba_half_change": late[:,0]-early[:,0],
         }
-        features.update({f"ctx_{width}s__{statistic}": values[statistic] for statistic in CONTEXT_STATISTICS})
+        for i, sensor in enumerate(("acc", "mag") if with_mag else ("acc",)):
+            weights = integrals[:, 3*len(vectors)+i]
+            unit_mean = np.divide(integrals[:, 3*i:3*i+3], weights[:, None],
+                                  out=np.full((len(left), 3), np.nan), where=weights[:, None] > 0)
+            offset = 1 + len(vectors) + 3*i
+            axes = slice(offset, offset + 3)
+            values.update({
+                sensor+"_magnitude_mean": mean[:, i+1],
+                sensor+"_magnitude_std": np.sqrt(variance[:, i+1]),
+                sensor+"_vector_rms": np.sqrt(variance[:, axes].sum(axis=1)),
+                sensor+"_direction_dispersion": np.clip(1-np.linalg.norm(unit_mean, axis=1), 0, 1),
+                sensor+"_center_angle": _vector_angles(center_mean[:, axes], mean[:, axes]),
+                sensor+"_half_angle": _vector_angles(early[:, axes], late[:, axes]),
+            })
+        features.update({f"ctx_{width}s__{s}": values[s] for s in _statistics(CONTEXT_STATISTICS, with_mag)})
         metadata.update({f"context_{width}s_start_ns": left, f"context_{width}s_end_ns": right,
                          f"context_{width}s_seconds": (right-left)/1e9,
                          f"context_{width}s_fraction": (right-left)/(width*1e9)})
         support_first = np.minimum(support_first, np.searchsorted(ends, left, side="right"))
         support_last = np.maximum(support_last, np.searchsorted(starts, right, side="left")-1)
-    for width in (10, 30):
-        for statistic in CONTRAST_STATISTICS:
+    for width in widths[1:]:
+        for statistic in _statistics(CONTRAST_STATISTICS, with_mag):
             features[f"ctx_3s_minus_{width}s__{statistic}"] = features[f"ctx_3s__{statistic}"]-features[f"ctx_{width}s__{statistic}"]
     return features, metadata, support_first, support_last
 
@@ -302,7 +339,12 @@ def build_context_features(sample_starts, sample_ends, acceleration, magnetometr
 def context_diagnostics(meta, config=None) -> dict:
     """Coverage audit, deliberately separate from the feature matrix."""
     coverage = {}
-    for width in CONTEXT_SECONDS:
+    f = (config or {}).get("features", {})
+    widths = context_widths(f)
+    with_mag = f.get("include_magnetometer", True)
+    n_context = (len(_statistics(CONTEXT_STATISTICS, with_mag))*len(widths)
+                 + len(_statistics(CONTRAST_STATISTICS, with_mag))*(len(widths)-1))
+    for width in widths:
         values = meta.get(f"context_{width}s_seconds")
         coverage[str(width)] = {"nominal_seconds": width,
             "windows": len(values) if values is not None else 0,
@@ -312,8 +354,9 @@ def context_diagnostics(meta, config=None) -> dict:
     recorded_time = (config or {}).get("timestamp_policy") == "exact_elapsed"
     if config is None and "timestamp_policy" in meta:
         recorded_time = bool(len(meta) and meta["timestamp_policy"].eq("exact_elapsed").all())
-    return {"mode": "context_v1", "additional_feature_count": 55, "total_feature_count": 104,
-        "context_seconds": list(CONTEXT_SECONDS), "coverage": coverage, "offline_centered": True,
+    return {"mode": "context_v1", "additional_feature_count": n_context,
+        "total_feature_count": (49 if with_mag else 28) + n_context,
+        "context_seconds": list(widths), "coverage": coverage, "offline_centered": True,
         "weighting": ("Recorded sample-interval overlap duration. Each interval ends at the next recorded sample; the final sample uses the continuous segment's median spacing, or the nominal interval for a singleton. Population standard deviations (ddof=0)." if recorded_time else
                       "Reconstructed interval overlap duration; each complete source second totals one second, independently of row count. Population standard deviations (ddof=0)."),
         "support": "Context and all contributing baseline SG/static support are clipped within the assigned continuous raw run. Mixed-label neighbors contribute sensors; labels and bouts never define context.",

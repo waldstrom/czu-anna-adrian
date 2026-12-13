@@ -34,7 +34,7 @@ from sklearn.metrics import f1_score
 from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 from sklearn.preprocessing import LabelEncoder
 
-from .features import FeatureBatch, extract_features, feature_spec, effective_sensor_flags
+from .features import FeatureBatch, extract_features, feature_spec, effective_sensor_flags, context_description
 from .multitemporal_features import context_config_errors
 from .motion_features import motion_feature_spec
 from .metrics import evaluate, cluster_bootstrap, paired_comparison, finite
@@ -172,6 +172,8 @@ def _checkpoint_source_fingerprint():
     """Numerical implementation and package versions required for safe reuse."""
     root = Path(__file__).resolve().parent
     modules = ["engine.py", "features.py", "multitemporal_features.py", "motion_features.py", "importance.py", "metrics.py", "study_data.py", "__init__.py"]
+    if (root / "animal_cache.py").is_file():
+        modules.append("animal_cache.py")
     packages = {}
     for name in ["numpy", "pandas", "scipy", "scikit-learn", "xgboost", "xgboost-cpu", "optuna", "joblib"]:
         try:
@@ -472,10 +474,16 @@ def _prepare(path, supplied, for_inference=False):
         if not mapping.get(key) or mapping[key] not in header:
             errors.append({"code": "missing_column", "message": f"Map the required {key} column to an existing CSV header."})
     inactive = {"supplied_vedba"}
+    if for_inference:
+        # A training CSV can contain labels or additional date/time columns
+        # alongside its timestamp. New sensor recordings need none of those.
+        inactive.add("label")
+        if mapping.get("timestamp"):
+            inactive.update({"date", "time"})
     if not sensor_flags["include_magnetometer"]:
         inactive.update({"mag_x", "mag_y", "mag_z"})
     for key, name in mapping.items():
-        if key in inactive or (for_inference and key == "label"):
+        if key in inactive:
             continue
         if name and name not in header:
             errors.append({"code": "unknown_column", "message": f"The mapped {key} column {name!r} is not present."})
@@ -712,7 +720,7 @@ def _prepare(path, supplied, for_inference=False):
     if config["features"].get("include_pose"):
         notices.append({"code": "pose_calibration", "message": "Pitch/roll describe the declared sensor axes and assume a usable gravity estimate. They require calibrated axes and collar-placement interpretation; no anatomical orientation is inferred automatically."})
     if config["features"].get("multitemporal", "off") == "context_v1":
-        notices.append({"code": "multitemporal_offline", "message": "context_v1 adds 55 duration-weighted sensor-context features at centered 3/10/30-second scales to the unchanged 49 local features. This is an offline, animal-held-out experiment. Context uses all sensors in each assigned continuous run, including mixed-label neighbors, and clips at real boundaries. Coverage and expanded SG/static/context support are metadata only. Directions describe sensor vectors, not calibrated posture or true heading."})
+        notices.append({"code": "multitemporal_offline", "message": context_description(config) + " This is an offline, animal-held-out experiment. Context uses enabled sensors in each assigned continuous run, including mixed-label neighbors, and clips at real boundaries. Coverage and expanded SG/static/context support are metadata only. Directions describe sensor vectors, not calibrated posture or true heading."})
     if config["validation"]["strategy"] == "blocked_time":
         notices.append({"code": "fixed_time_blocks", "message": f"The {config['validation']['block_seconds']:g}-second groups are fixed recording intervals, not verified biological bouts. A separate {config['validation']['gap_seconds']:g}-second embargo removes nearby training rows. Temporal dependence beyond these boundaries can remain; this design does not hold out whole animals."})
     notices.append({"code": "small_sample", "message": f"{len(animals)} animals give limited independent replication. Report per-animal and bout support; conditional bootstrap intervals do not include retraining uncertainty."})
@@ -996,7 +1004,10 @@ def _training_weights(batch, config):
     multipliers = {label: min(2., np.sqrt(float(original.max())/count)) if policy.get("class_weight") == "mild" else 1.
                    for label,count in original.items()}
     normalizer = sum(original[label]*weight for label,weight in multipliers.items())/int(original.sum())
-    weights = np.array([multipliers[label]/normalizer*original[label]/expanded[label] for label in batch.y])
+    # Compute each class ratio once per fit, avoiding two Series lookups
+    # for every second of every inner trial.
+    ratios = {label: multipliers[label]/normalizer*original[label]/expanded[label] for label in original.index}
+    weights = pd.Series(batch.y).map(ratios).to_numpy(dtype=float)
     audit = {"original_targets": int(original.sum()), "expanded_targets": len(batch.y),
              "original_class_counts": {str(k):int(v) for k,v in original.items()},
              "expanded_class_counts": {str(k):int(v) for k,v in expanded.items()},
@@ -1147,6 +1158,11 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         except ImportError as exc:
             raise RuntimeError("XGBoost is not installed. Install the Validation Studio requirements.") from exc
     optuna.logging.set_verbosity(optuna.logging.WARNING)
+    # This optional validation accelerator is unnecessary for prediction bundles.
+    build_features = extract_features
+    if Path(__file__).with_name("animal_cache.py").is_file():
+        from .animal_cache import partition_extractor
+        build_features = partition_extractor(frame, config, extract_features)
     rows = _eligible(frame, config)
     classes = sorted(set(_pooled_labels(rows.loc[_target_mask(rows["_label"], config), "_label"].to_numpy(), config)))
     outer = _folds(rows, config)
@@ -1171,7 +1187,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         cpu_match = re.search(r"^model name\s*:\s*(.+)$", cpu_text, flags=re.MULTILINE)
         if cpu_match:
             environment["processor"] = cpu_match.group(1).strip()
-    environment["timing_scope"] = {"preprocessing_seconds_shared": "Outer and inner feature construction, cached and shared by models in each outer fold.",
+    environment["timing_scope"] = {"preprocessing_seconds_shared": "Outer and inner feature preparation shared by models in each fold. For eligible complete-animal designs, a first extraction includes the cost of features reused later in this run.",
         "tuning_seconds": "All inner fits, predictions and objective evaluations for the declared search budget.",
         "fit_seconds": "Selected model fit on the complete outer-training partition (or all data for final).",
         "inference_seconds": "Class predictions and probability predictions on the held-out feature matrix.",
@@ -1239,7 +1255,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             emit("fold_reused", f"Reused verified fold {fold}/{len(outer)}; no model was refitted", fold, len(outer), fold=fold)
             continue
         pre_start = time.perf_counter()
-        train, test = extract_features(train_rows, config, check, training=True), extract_features(test_rows, config, check)
+        train, test = build_features(train_rows, config, check, training=True), build_features(test_rows, config, check)
         if train.X.empty or test.X.empty:
             raise DatasetValidationError(f"Fold {fold} has no usable training/test windows. Inspect gaps, labels, filter length and window duration.")
         fold_isolation = {"fold": fold, "raw_split": _split_isolation((fold, train_rows, test_rows, embargo), config),
@@ -1251,7 +1267,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         for inner_fold, inner_train, inner_test, inner_gap in inner_plan:
             if not (set(inner_train["_row_id"]) | set(inner_test["_row_id"]) | set(inner_gap["_row_id"])) <= parent_ids:
                 raise DatasetValidationError("An inner partition contains raw rows outside its outer-training partition.")
-            a, b = extract_features(inner_train, config, check, training=True), extract_features(inner_test, config, check)
+            a, b = build_features(inner_train, config, check, training=True), build_features(inner_test, config, check)
             if a.X.empty or b.X.empty:
                 raise DatasetValidationError(f"Outer fold {fold}, inner fold {inner_fold} has no usable windows. Change the prespecified split/window policy or provide longer recordings.")
             fold_isolation["inner"].append({"fold": inner_fold, "within_outer_training": True,
@@ -1382,11 +1398,11 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
     if config["deployment"]["fit_final"]:
         emit("deployment", "Tuning a separate all-data deployment fit; outer scores are already fixed", completed_trials, total_trials)
         feature_start = time.perf_counter()
-        all_batch = extract_features(rows, config, check, training=True)
+        all_batch = build_features(rows, config, check, training=True)
         isolation_evidence["deployment_features"] = _verify_feature_isolation(rows, all_batch, config)
         deployment_inner = []
         for inner_fold, a, b, gap in _folds(rows, config, inner=True):
-            aa, bb = extract_features(a, config, check, training=True), extract_features(b, config, check)
+            aa, bb = build_features(a, config, check, training=True), build_features(b, config, check)
             if aa.X.empty or bb.X.empty:
                 raise DatasetValidationError("The separate all-data fit has an empty inner fold; no final model was created.")
             isolation_evidence["deployment_inner"].append({"fold": inner_fold,
@@ -1430,6 +1446,8 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 "input_sha256": audit["file_info"]["sha256"], "selected_params": study.best_params,
                 "feature_definitions": feature_spec(config)}, out / asset)
             deployment_fits.append({"model": name, "asset": asset, "selected_params": study.best_params,
+                "feature_order": bundle["feature_names"], "dropped_all_missing_features": bundle["dropped_all_missing_features"],
+                "fitted_classes": bundle["label_encoder"].classes_.tolist(),
                 "training_windows": len(all_batch.X), "inner_selection_score": study.best_value,
                 "warning": "Selection score is not an independent evaluation of the final model. Use the outer evaluation to characterize the training procedure; external deployment validation remains necessary."})
             timing_rows.append({"model": name, "fold": "final", "raw_train_rows": len(rows), "raw_test_rows": 0,
@@ -1482,9 +1500,9 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
     if config.get("timestamp_policy") == "exact_elapsed":
         limitations.append("Recorded subsecond times are retained without reconstruction. Each raw sample interval ends at the next recorded timestamp; the final sample in a continuous segment uses its median spacing, or the nominal period for a singleton. Local statistics and static means summarize recorded samples; context_v1 moments use actual interval durations. Clock precision alone does not certify physical acquisition rate or raw sensor provenance.")
     if config["features"].get("motion") == "motion_v1":
-        limitations.append("motion_v1 adds 36 fixed movement and sensor-direction statistics to the 104-feature context representation. Jerk and turning use actual timestamp differences. Spectral summaries at 3 and 10 seconds use explicit within-run 10-Hz interpolation, at least 80% coverage and a native-spacing frequency cap. Undefined features remain missing; frequency peaks describe dynamic acceleration magnitude and are not validated anatomical stride frequencies.")
-        limitations.append("The 36 motion features use recorded acceleration before the new Savitzky-Golay filter, with a separate partition-local static estimate. The original 104 local/context predictors remain filtered. This isolates sensitivity to filtering the added motion branch; previously applied sensor or export filtering cannot be reversed." if config["features"].get("motion_source") == "raw" else
-            "The 36 motion features use the same newly filtered acceleration as the local/context representation. A separate fixed raw-motion sensitivity is needed to assess whether this filtering suppresses useful brief motion peaks; filtering effects are not inferred from class scores alone.")
+        limitations.append("The motion_v1 baseline adds 36 movement and sensor-direction statistics to the selected context representation. Jerk and turning use actual timestamp differences. Spectral summaries at 3 and 10 seconds use explicit within-run 10-Hz interpolation, at least 80% coverage and a native-spacing frequency cap. Undefined features remain missing; frequency peaks describe dynamic acceleration magnitude and are not validated anatomical stride frequencies.")
+        limitations.append("The 36 motion features use recorded acceleration before the new Savitzky-Golay filter, with a separate partition-local static estimate. Local and context predictors remain filtered. This isolates sensitivity to filtering the added motion branch; previously applied sensor or export filtering cannot be reversed." if config["features"].get("motion_source") == "raw" else
+            "The 36 motion features use the same newly filtered acceleration as the local/context representation. Additional raw gait predictors, when enabled, leave this baseline intact.")
     if config.get("training", {}).get("class_weight") == "mild":
         limitations.append("Mild class weights use sqrt(largest original training-class support / this class's original support), capped at 2 before normalization. Each fit estimates weights only from its own unaugmented training targets. Total effective training mass is preserved; class weights do not add biological replication.")
     if config.get("training", {}).get("rare_phase_augmentation"):
@@ -1516,7 +1534,11 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         "verified": "Dataset bytes, resolved configuration, numerical source, package versions, deterministic raw splits and all checkpoint artifact hashes.",
         "timing_note": "Reused folds retain their original measured runtime and hardware fields; current elapsed time includes recovery and newly computed work."}
     _write_json(out / "resume.json", resume_record)
-    artifacts = [{"filename": str(p.relative_to(out)), "label": p.name, "size_bytes": p.stat().st_size,
+    if deployment_fits:
+        from .model_bundle import export_inference_bundle
+        inference = export_inference_bundle(out, config, deployment_fits, classes, environment, audit["file_info"]["sha256"])
+    # Manifests and browser URLs use the same portable names on Windows and Unix.
+    artifacts = [{"filename": p.relative_to(out).as_posix(), "label": p.name, "size_bytes": p.stat().st_size,
                   "sha256": _sha(p)} for p in sorted(out.rglob("*")) if p.is_file()
                  and not any(part.startswith(".") for part in p.relative_to(out).parts)
                  and p.name not in {"report.json", "studio_result.json"}]
@@ -1525,6 +1547,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         "strategy": config["validation"]["strategy"], "input_sha256": audit["file_info"]["sha256"]},
         "metrics": model_reports, "models": model_reports, "folds": split_summaries, "deployment_fits": deployment_fits,
         "paired_comparisons": comparisons, "artifacts": artifacts, "limitations": limitations,
+        **({"inference": inference} if deployment_fits else {}),
         "warnings": audit["warnings"], "runtime": timing_rows, "resume": resume_record,
         "partition_isolation": {"file": "partition_isolation.json", "outer_folds_checked": len(isolation_evidence["outer"]),
             "inner_folds_checked": sum(len(item["inner"]) for item in isolation_evidence["outer"]),
@@ -1556,13 +1579,22 @@ def predict_csv(path, model_path, output_path=None, columns=None) -> pd.DataFram
     if batch.X.empty:
         raise DatasetValidationError("No complete prediction windows were available in the new recording.")
     predicted, probabilities = _predict(bundle, batch.X, bundle["classes"])
-    result = batch.meta.drop(columns=["label", "bout_ids"]).copy()
+    result = batch.meta.drop(columns=["label", "original_label", "bout_ids"], errors="ignore").copy()
     result["prediction"] = predicted
     result["maximum_probability"] = probabilities.max(axis=1)
     for i, label in enumerate(bundle["classes"]):
         result["probability_" + str(i)] = probabilities[:, i]
     result.attrs["probability_columns"] = {"probability_" + str(i): label for i, label in enumerate(bundle["classes"])}
     result.attrs["warnings"] = audit["warnings"]
+    result.attrs["model_sha256"] = _sha(model_path)
+    result.attrs["training_input_sha256"] = bundle.get("input_sha256")
+    result.attrs["inference_input_sha256"] = audit["file_info"]["sha256"]
+    result.attrs["fitted_classes"] = bundle["label_encoder"].classes_.tolist()
+    missing = sorted(set(bundle["classes"]) - set(result.attrs["fitted_classes"]))
+    if missing:
+        result.attrs["warnings"].append({"code": "unsupported_labels",
+            "message": "No eligible training windows for these classes. Output probabilities are zero.",
+            "classes": missing})
     result.attrs["scope"] = "Forced-label predictions, not a validated unknown-behaviour rejection scheme. Actual labels were not used."
     if output_path is not None:
         result.to_csv(output_path, index=False)

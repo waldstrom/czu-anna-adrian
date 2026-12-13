@@ -8,6 +8,7 @@ They describe the exported timestamped signal, not a verified gait frequency.
 from __future__ import annotations
 
 import numpy as np
+from .multitemporal_features import _vector_angles
 
 MOTION_WIDTHS = (1, 3, 10)
 MOTION_STATISTICS = (
@@ -17,6 +18,30 @@ MOTION_STATISTICS = (
 )
 PERIODIC_STATISTICS = ("periodicity_strength", "dominant_frequency")
 STATIC_STATISTICS = ("static_direction_dispersion", "static_vector_rms")
+POSTURE = {
+    "center_deviation": ("degrees", "angle between mean static unit direction in the 1-s center and the average of the two flanking means, excluding that center"),
+    "flank_turn": ("degrees", "angle between mean static unit directions before and after the 1-s center, excluding that center"),
+    "static_dispersion": ("dimensionless", "one minus norm of the mean static unit direction"),
+    "parallel_energy_share": ("dimensionless", "sum of squared projections of filtered dynamic acceleration onto the local static unit direction divided by total dynamic energy, using valid directions"),
+}
+GAIT = {
+    "peak_jerk": ("acceleration units/second", "maximum norm of successive raw acceleration differences divided by timestamp spacing inside the interval"),
+    "dynamic_peak": ("acceleration units", "maximum norm of raw acceleration minus filtered static estimate"),
+    "sg_residual_rms": ("acceleration units", "root mean square norm of raw minus SG-filtered acceleration"),
+    "peak_excess": ("acceleration units", "maximum minus median of raw acceleration magnitude"),
+}
+GAIT_SPECTRUM = {
+    "dominant_frequency": ("Hz", "frequency of peak summed raw-axis spectral power in the eligible band"),
+    "upper_band_share": ("dimensionless", "fraction of eligible summed raw-axis spectral power at frequencies >=2 Hz"),
+}
+
+
+def _extensions(f, width):
+    """Enabled extra statistics, shared by the dictionary and the extractor."""
+    if f.get("relative_posture") and width in (3, 10):
+        yield "posture", POSTURE
+    if f.get("raw_gait") and width in (1, 3):
+        yield "gait", GAIT if width == 1 else {**GAIT, **GAIT_SPECTRUM}
 
 
 def motion_feature_spec(config):
@@ -70,10 +95,68 @@ def motion_feature_spec(config):
                 "missing_rule": "NaN below 80% physical-window coverage, insufficient samples, zero denominators or unusable directions. Periodicity requires >=80% of the uniform grid and nonzero tapered power.",
                 "derivation": "Sensor-only centered offline context. Actual timestamp differences for jerk/direction rate. Static directions are sensor frame, not anatomically calibrated posture. Labels, identity and coverage are never predictors.",
                 "frequency_basis": "Explicit within-run 10-Hz linear interpolation, with no extrapolation or gap crossing; tapered FFT only at3/10s, not1s." if periodic else "Recorded elapsed time; sample-distribution summaries are not duration-weighted quantiles."})
+    f = config["features"]
+    for width in MOTION_WIDTHS:
+        for group, statistics in _extensions(f, width):
+            for name, (units, formula) in statistics.items():
+                spectral = name in GAIT_SPECTRUM
+                filtered = group == "posture" or name in {"dynamic_peak", "sg_residual_rms"}
+                result.append({
+                    "feature": f"{group}_{width}s__{name}", "source": group+"_"+name,
+                    "family": "posture" if group == "posture" else "acceleration",
+                    "units": units, "formula": formula, "window_seconds": width,
+                    "center_window_seconds": 1., "motion": "motion_v1",
+                    "motion_source": "filtered" if group == "posture" else "raw+filtered" if filtered else "raw",
+                    "smoothing_samples": f["smoothing_samples"] if filtered else 1,
+                    "static_window_seconds": static_seconds if group == "posture" or name == "dynamic_peak" else 0,
+                    "samples_per_window": "recorded samples or interpolated spectral grid",
+                    "minimum_coverage_fraction": .8, "minimum_samples_for_statistic": 24 if spectral else 2,
+                    "missing_rule": "NaN below 80% coverage, at zero denominators or with insufficient observations. Direction means require at least two valid directions in each relevant interval. Spectra require 24 grid points and positive band power.",
+                    "derivation": "Centered offline sensor summaries invariant to a fixed rotation of all three acceleration axes. No calibration to anatomical posture or gait.",
+                    "frequency_basis": ("Within-run 10-Hz linear interpolation. Sum of Hann-tapered periodogram power over three demeaned raw axes, 0.3 to min(4,0.45/p95_native_dt) Hz. Both bands required."
+                                        if spectral else "Recorded samples on the elapsed-time clock.")})
     return result
 
 
-def build_motion_features(times, sample_ends, acc, static, window_starts, window_ends, check_cancel=None):
+def _relative_posture(times, directions, dynamic, begin, end):
+    """Compute rotation-invariant summaries in blocks of equal sample count."""
+    valid = np.isfinite(directions).all(axis=2)
+    vectors = np.where(valid[:, :, None], directions, 0.)
+
+    def mean(mask):
+        selected = mask & valid
+        total = np.sum(vectors, axis=1, where=selected[:, :, None])
+        count = selected.sum(axis=1, keepdims=True)
+        return np.divide(total, count, out=np.full_like(total, np.nan), where=count >= 2)
+
+    before = mean(times < begin[:, None])
+    after = mean(times >= end[:, None])
+    center = mean((times >= begin[:, None]) & (times < end[:, None]))
+    dispersion = 1.-np.linalg.norm(mean(valid), axis=1)
+    parallel = np.sum(dynamic*vectors, axis=2)
+    energy = np.sum(dynamic**2, axis=(1, 2), where=valid[:, :, None])
+    share = np.divide((parallel**2).sum(axis=1), energy, out=np.full_like(energy, np.nan),
+                      where=(energy > 1e-18) & (valid.sum(axis=1) >= 2))
+    return {"center_deviation": _vector_angles(center, (before+after)*.5),
+            "flank_turn": _vector_angles(before, after),
+            "static_dispersion": np.clip(dispersion, 0, 1),
+            "parallel_energy_share": np.clip(share, 0, 1)}
+
+
+def _gait_spectrum(axes, frequencies, band):
+    """Sum across axes *after* taking power so axis rotation preserves the spectrum."""
+    y = (axes-axes.mean(axis=1, keepdims=True))*np.hanning(axes.shape[1])[None, :, None]
+    power = np.sum(np.abs(np.fft.rfft(y, axis=1))**2, axis=2)[:, band]
+    total = power.sum(axis=1)
+    peak = frequencies[band][power.argmax(axis=1)]
+    high = frequencies[band] >= 2
+    share = np.divide(power[:, high].sum(axis=1), total, out=np.full_like(total, np.nan),
+                      where=(total > 1e-18) & high.any() & (~high).any())
+    return np.where(total > 1e-18, peak, np.nan), share
+
+
+def build_motion_features(times, sample_ends, acc, static, window_starts, window_ends, check_cancel=None,
+                          *, relative_posture=False, raw_gait_acc=None):
     times = np.asarray(times, dtype=np.int64)
     sample_ends = np.asarray(sample_ends, dtype=np.int64)
     relative = (times-times[0]).astype(float)/1e9
@@ -91,6 +174,13 @@ def build_motion_features(times, sample_ends, acc, static, window_starts, window
     turning = np.r_[np.nan, np.degrees(np.arccos(np.clip(cosines, -1, 1)))/delta]
     uniform_times = np.arange(0., relative[-1]+1e-10, .1)
     uniform_dynamic = np.interp(uniform_times, relative, dynamic)
+    switches = {"relative_posture": relative_posture, "raw_gait": raw_gait_acc is not None}
+    if raw_gait_acc is not None:
+        raw_magnitude = np.linalg.norm(raw_gait_acc, axis=1)
+        raw_dynamic = np.linalg.norm(raw_gait_acc-static, axis=1)
+        raw_jerk = np.linalg.norm(np.diff(raw_gait_acc, axis=0), axis=1)/delta
+        residual_energy = np.sum((raw_gait_acc-acc)**2, axis=1)
+        uniform_axes = np.column_stack([np.interp(uniform_times, relative, axis) for axis in raw_gait_acc.T])
     freq_max = min(4., .45/float(np.percentile(delta, 95))) if len(delta) else 0.
     center = window_starts+(window_ends-window_starts)//2
     feature, metadata = {}, {}
@@ -109,6 +199,9 @@ def build_motion_features(times, sample_ends, acc, static, window_starts, window
         valid = (coverage >= .8) & (count >= 2)
         stats = MOTION_STATISTICS + (PERIODIC_STATISTICS if width > 1 else STATIC_STATISTICS)
         values = {name: np.full(len(center), np.nan) for name in stats}
+        for group, additions in _extensions(switches, width):
+            for name in additions:
+                feature[f"{group}_{width}s__{name}"] = np.full(len(center), np.nan)
         for size in np.unique(count[valid]):
             chosen = np.flatnonzero(valid & (count == size))
             for offset in range(0, len(chosen), 4096):
@@ -116,6 +209,17 @@ def build_motion_features(times, sample_ends, acc, static, window_starts, window
                     check_cancel()
                 ix = chosen[offset:offset+4096]
                 positions = left[ix,None] + np.arange(size)
+                if relative_posture and width > 1:
+                    block = _relative_posture(times[positions], static_units[positions],
+                                              acc[positions]-static[positions], window_starts[ix], window_ends[ix])
+                    for name, column in block.items():
+                        feature[f"posture_{width}s__{name}"][ix] = column
+                if raw_gait_acc is not None and width <= 3:
+                    raw = raw_magnitude[positions]
+                    feature[f"gait_{width}s__peak_jerk"][ix] = raw_jerk[positions[:, :-1]].max(axis=1)
+                    feature[f"gait_{width}s__dynamic_peak"][ix] = raw_dynamic[positions].max(axis=1)
+                    feature[f"gait_{width}s__sg_residual_rms"][ix] = np.sqrt(residual_energy[positions].mean(axis=1))
+                    feature[f"gait_{width}s__peak_excess"][ix] = raw.max(axis=1)-np.median(raw, axis=1)
                 mag, dyn, j, turn = magnitude[positions], dynamic[positions], jerk[positions], turning[positions]
                 q25, q50, q75, q95 = np.percentile(mag, [25,50,75,95], axis=1)
                 means = np.mean(mag, axis=1)
@@ -151,6 +255,11 @@ def build_motion_features(times, sample_ends, acc, static, window_starts, window
                     if check_cancel:
                         check_cancel()
                     ix = selected[offset:offset+4096]
+                    if raw_gait_acc is not None and width == 3:
+                        axes = uniform_axes[uleft[ix, None]+np.arange(size)]
+                        peak, share = _gait_spectrum(axes, frequencies, band)
+                        feature["gait_3s__dominant_frequency"][ix] = peak
+                        feature["gait_3s__upper_band_share"][ix] = share
                     x = uniform_dynamic[uleft[ix,None]+np.arange(size)]
                     x = (x-np.mean(x, axis=1, keepdims=True))*np.hanning(int(size))
                     power = np.abs(np.fft.rfft(x, axis=1))**2

@@ -277,7 +277,12 @@ def _matched(current, baseline, out, phase):
             source=folder/"partial"/"predictions_oof.csv"
         if not source.is_file():
             return {"status":"pending","reason":"Held-out predictions have not been exported."}
-        table=pd.read_csv(source,keep_default_na=False,dtype={"animal_id":str,"session_id":str,"label":str,"prediction":str})
+        if record.get("verified") and record.get("status") == "completed":
+            expected = next((asset["sha256"] for asset in analysis.get("artifacts", [])
+                             if asset.get("filename") == "predictions_oof.csv"), None)
+            if expected and digest(source) != expected:
+                return {"status":"unmatched","reason":"Prediction checksum changed."}
+        table=pd.read_csv(source,keep_default_na=False,usecols=lambda k: k in keys + ["model","label","prediction"],dtype={"animal_id":str,"session_id":str,"label":str,"prediction":str})
         table=table.loc[table["model"].eq("xgboost")]
         if table.empty or not all(k in table for k in keys) or table.duplicated(keys).any():
             return {"status":"unmatched","reason":"Unique XGBoost target identities are unavailable."}
@@ -291,7 +296,7 @@ def _matched(current, baseline, out, phase):
                    {row["label"] for value in (aa,bb) for row in value.get("metrics",{}).get("xgboost",{}).get("pooled",{}).get("per_class",[])})
     if pooled:
         classes=sorted({"Fast locomotion" if name in {"Running","Trotting"} else name for name in classes})
-    measured=[evaluate(t["label"],t["prediction"],None,classes,t) for t in tables]
+    measured=[evaluate(t["label"],t["prediction"],None,classes) for t in tables]
     per_class=[]
     bclass={row["label"]:row for row in measured[1]["per_class"]}
     for row in measured[0]["per_class"]:
@@ -316,6 +321,31 @@ def write_workbench_report(result, out):
           '<span class="badge">Screening and CV kept separate</span></header>'
           '<p class="notice">Quick results use a shared development holdout and fixed model settings. A favorable difference is a reason to investigate further. CV on these same animals remains exploratory.</p>'
           '<nav><ul class="nav"><li><a href="#screening">Quick comparison</a></li><li><a href="#cv">Background CV</a></li><li><a href="#decisions">Study decisions</a></li></ul></nav>')
+    paper = None
+    if result.get("paper_specs"):
+        from .paper_results import write_paper_results
+        paper = write_paper_results(result, out)
+        body += ('<section class="card"><h2>Paper comparisons</h2>'
+                 '<p>Only completed animal holdouts enter the combined table. Compare both tasks using '
+                 'paired animal estimates, 95% intervals and multiplicity-adjusted tests.</p>'
+                 '<div class="nav"><a href="../paper/index.html">Open full table</a>'
+                 '<a href="../paper/comparisons.csv" download>CSV</a><a href="../paper/comparisons.json" download>JSON</a></div></section>')
+    selection = result.get("selection", {}).get("decisions", {})
+    if selection:
+        rows = []
+        for stage in stages:
+            item = selection.get(stage["id"])
+            if not item:
+                continue
+            forced = result.get("controls", {}).get("stages", {}).get(stage["id"], {}).get("cv_requested")
+            rows.append([_e(stage["label"]), _signed(item.get("delta_f1")),
+                         "Requested manually" if forced else "Full CV" if item["promote"] else "Screen only",
+                         _e(item["reason"])])
+        body += ('<section class="card"><h2>Automatic selection</h2>'
+                 '<p>Changes use the Motion reference with matching sensors in each label task. '
+                 'The screening rule controls scheduling only. Manual controls take precedence.</p>'
+                 + _table(["Experiment", "Δ Macro F1", "Recommendation", "Reason"], rows) +
+                 '<p><a href="../selection.json">Selection and thresholds</a></p></section>')
     overall=[];comparisons=[]
     cached=read_json(folder/"paired_comparisons.json",[])
     cache={(r.get("stage_id"),r.get("baseline_id"),r.get("phase")):r for r in cached}
@@ -326,6 +356,8 @@ def write_workbench_report(result, out):
             analysis=_phase_analysis(record)
             report=None if record.get("integrity_failure") else record.get("report_html") or record.get("partial_report_html")
             label=f'<a href="../{_e(report)}">{_e(stage["label"])}</a>' if report else _e(stage["label"])
+            if phase == "cv" and record.get("verified") and analysis.get("inference", {}).get("archive"):
+                label += f' · <a href="../{_e(record["artifacts_path"])}/inference_bundle.zip" download>Final models</a>'
             metrics=analysis.get("metrics",{}).get("xgboost",{}).get("pooled",{})
             cls={r["label"]:r for r in metrics.get("per_class",[])}
             f1=lambda name:_number(cls.get(name,{}).get("f1"))
@@ -397,5 +429,5 @@ def write_workbench_report(result, out):
     write_json(folder/"paired_comparisons.json",comparisons)
     write_json(folder/"stage_status.json",[{"id":s["id"],"label":s["label"],**{p:{k:v for k,v in s.get(p,{}).items() if k not in {"result","partial_result"}} for p in ("screening","cv")}} for s in stages])
     _atomic_text(folder/"index.html",_document("Hypotheses and observed results",body))
-    return {"report_html":"workbench/index.html","overall_csv":"workbench/overall.csv",
+    return {**({"paper": paper} if paper else {}), "report_html":"workbench/index.html","overall_csv":"workbench/overall.csv",
             "comparisons_json":"workbench/paired_comparisons.json","stage_status_json":"workbench/stage_status.json"}

@@ -21,10 +21,11 @@
   const pill = status => `<span class="pill ${esc(status || 'neutral')}">${esc(statuses[status] || status || 'Ready')}</span>`;
   const PREVIEW = [
     {id:'primary',label:'Independent validation of the primary model',reason:'1-second output, all study animals held out in turn, with a matched Random Forest comparison.',required:true},
-    {id:'without_magnetometer',label:'Remove the magnetometer',reason:'Keep acceleration and derived VeDBA; measure the contribution of the magnetometer.',required:true},
-    {id:'without_vedba',label:'Remove derived VeDBA',reason:'Keep the same validation and measure the contribution of the derived feature family.',required:true},
-    {id:'blocked_15s',label:'Check temporal separation',reason:'Prespecified 15-second and 60-second blocked sensitivities with exclusion gaps.',required:true},
-    {id:'secondary',label:'Complete the remaining sensitivity checks',reason:'2- and 3-second output epochs, followed by acceleration axes only.',required:false}
+    {id:'no-magnetometer',label:'Remove the magnetometer',reason:'Keep acceleration and derived VeDBA to measure the contribution of the magnetometer.',required:true},
+    {id:'temporal-15s',label:'15-second recording blocks',reason:'Check within-animal temporal separation with exclusion gaps.',required:true},
+    {id:'temporal-60s',label:'60-second recording blocks',reason:'Repeat the temporal check with longer intervals.',required:true},
+    {id:'window-2s',label:'2-second output intervals',reason:'Compare behavior prediction at a longer output interval.',required:false},
+    {id:'window-3s',label:'3-second output intervals',reason:'Check the effect of increasing the output interval to three seconds.',required:false}
   ];
   const LAB_STAGES = [
     {id:'local',label:'Local reference on the revised data',features:49,classes:7,reason:'A fresh reference on the same continuous input.'},

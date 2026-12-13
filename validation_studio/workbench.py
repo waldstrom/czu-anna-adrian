@@ -15,32 +15,32 @@ import traceback
 from .overnight import (automatic_threads, fingerprint, run_lock, verify_stage,
                         _stage_files, analysis_identity as base_identity)
 from .runtime import digest, now, read_json, write_json
+from . import paper_plan
 
 KIND = "workbench"
-PROTOCOL = "screen-first-workbench-v1"
-DEFAULT_IDS = ("local", "context", "motion", "weighted", "rare-phase", "pooled", "raw-motion")
+PROTOCOL = "matched-paper-workbench-v2"
+DEFAULT_IDS = paper_plan.PAPER_IDS
 PHASES = ("screening", "cv")
 DECISIONS = ("undecided", "promising", "not_supported", "inconclusive")
 CATALOG = (
-    ("local", "Local reference on revised data", "49 local predictors on the selected source; the matched reference for new features.", "hypothesis", False),
-    ("context", "Full recording context", "104 predictors including 3-, 10- and 30-second neighboring signal.", "hypothesis", True),
-    ("motion", "Movement and sensor direction", "140 predictors with bursts, change rates, stability and periodicity.", "hypothesis", True),
+    *paper_plan.paper_catalog(),
     ("weighted", "Mild class weights", "The movement model with capped weights from original training support.", "hypothesis", True),
     ("rare-phase", "Rare-behavior training alignments", "Running and Trotting gain 0.25-second training offsets; evaluation stays at one second.", "hypothesis", True),
     ("pooled", "Running + Trotting pooled", "A six-class Fast locomotion task, compared in the same six-class label space.", "hypothesis", True),
     ("raw-motion", "Raw movement peaks", "Only the 36 motion additions use unsmoothed acceleration; compare with filtered movement.", "hypothesis", True),
     ("primary", "XGBoost and Random Forest reference", "Rerun the original one-second model comparison on the selected source.", "reviewer", False),
     ("no-magnetometer", "Remove magnetometer", "Acceleration and its derived VeDBA on matched animal holdouts.", "reviewer", False),
-    ("no-vedba", "Remove derived VeDBA", "Measure the contribution of the derived acceleration representation.", "reviewer", False),
-    ("axes-only", "Acceleration axes only", "Remove magnetometer and derived VeDBA together.", "reviewer", False),
     ("temporal-15s", "15-second recording blocks", "Within-animal temporal sensitivity with a three-second boundary exclusion.", "reviewer", False),
     ("temporal-60s", "60-second recording blocks", "Longer within-animal held-out intervals, with a three-second boundary exclusion.", "reviewer", False),
     ("window-2s", "2-second output intervals", "Rerun the original output-resolution sensitivity on the selected source.", "reviewer", False),
     ("window-3s", "3-second output intervals", "Rerun the original output-resolution sensitivity on the selected source.", "reviewer", False),
 )
-COMPARISONS = (("context", "local"), ("motion", "context"), ("weighted", "motion"),
-               ("rare-phase", "weighted"), ("pooled", "rare-phase"), ("raw-motion", "motion"),
-               ("no-magnetometer", "local"), ("no-vedba", "local"), ("axes-only", "local"))
+COMPARISONS = (
+    *((name + suffix, baseline + suffix) for name, baseline in paper_plan.BASELINE.items() for suffix in ("", "-6")),
+    # On the same six-label task, compare a direct fit to post-hoc pooling.
+    *((name + "-6", name) for name in paper_plan.CORE + paper_plan.CANDIDATES),
+    ("weighted", "motion"), ("rare-phase", "weighted"), ("pooled", "rare-phase"),
+    ("raw-motion", "motion"), ("no-magnetometer", "local"))
 
 
 class PhasePaused(RuntimeError):
@@ -54,7 +54,7 @@ def catalog():
 
 
 def defaults():
-    return {"auto_cv": True, "screening_animal_count": 2, "trials": 24,
+    return {"auto_cv": True, "smart_cv": True, "screening_animal_count": 1, "trials": 12,
             "inner_splits": 3, "threads": automatic_threads()}
 
 
@@ -62,7 +62,7 @@ def analysis_identity():
     value = base_identity()
     value["protocol"] = PROTOCOL
     folder = Path(__file__).parent
-    for name in ("workbench.py", "screening.py", "revision_data.py", "multitemporal_features.py", "motion_features.py", "importance.py", "__init__.py"):
+    for name in ("workbench.py", "paper_plan.py", "animal_cache.py", "model_bundle.py", "screening.py", "revision_data.py", "multitemporal_features.py", "motion_features.py", "importance.py", "__init__.py"):
         if (folder / name).is_file():
             value["source"][name] = digest(folder / name)
     return value
@@ -78,7 +78,7 @@ def checked_options(options=None):
         value = result[name]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise ValueError(f"{name} must be an integer between {low} and {high}.")
-    for name in ("auto_cv", "fresh_run"):
+    for name in ("auto_cv", "smart_cv", "fresh_run"):
         if name in result and not isinstance(result[name], bool):
             raise ValueError(f"{name} must be a boolean.")
     chosen = result.setdefault("experiment_ids", list(DEFAULT_IDS))
@@ -95,6 +95,8 @@ def stage_config(base, identifier):
     from .revision_lab import STAGES
     value = deepcopy(base)
     if identifier in DEFAULT_IDS:
+        paper_plan.configure(value, identifier)
+    elif identifier in {"weighted", "rare-phase", "pooled", "raw-motion"}:
         definition = next(row for row in STAGES if row[0] == identifier)
         _, _, context, motion, weights, dense, pooling, _ = definition
         value["features"].update(multitemporal=context, motion=motion,
@@ -103,10 +105,8 @@ def stage_config(base, identifier):
         value["label_pooling"] = pooling
     if identifier == "primary":
         value["models"] = ["xgboost", "random_forest"]
-    if identifier in {"no-magnetometer", "axes-only"}:
+    if identifier == "no-magnetometer":
         value["features"]["include_magnetometer"] = False
-    if identifier in {"no-vedba", "axes-only"}:
-        value["features"]["include_vedba"] = False
     if identifier.startswith("temporal-"):
         value["validation"].update(strategy="blocked_time", n_splits=5,
             block_seconds=15. if identifier == "temporal-15s" else 60., gap_seconds=3.)
@@ -120,7 +120,7 @@ def build_plan(path, dataset, *, parent_run_id=None, options=None):
     from .engine import audit_dataset, _config_errors
     from .features import feature_spec
     from .overnight import fixed_config
-    from .screening import select_screening_animals, FIXED_PARAMS
+    from .screening import screening_cohort, FIXED_PARAMS
     options = checked_options(options)
     path = Path(path).resolve()
     config = fixed_config(dataset.get("profile", {}), threads=options["threads"])
@@ -139,7 +139,7 @@ def build_plan(path, dataset, *, parent_run_id=None, options=None):
     animals = sorted(str(item["animal_id"]) for item in audit["animals"])
     if options["screening_animal_count"] >= len(animals):
         raise ValueError("Screening must leave at least one complete animal for training.")
-    screening_animals = select_screening_animals(audit, count=options["screening_animal_count"])
+    screening_animals, ranking = screening_cohort(audit, count=options["screening_animal_count"])
     continuous = config.get("timestamp_policy") == "exact_elapsed" and config.get("unlabelled_policy") == "context_only"
     descriptions = {item["id"]: item for item in catalog()}
     stages = []
@@ -148,18 +148,20 @@ def build_plan(path, dataset, *, parent_run_id=None, options=None):
         if description["requires_continuous"] and not continuous:
             raise ValueError(f"{description['label']} requires the revised continuous TXT recordings. Original reviewer tests and Local reference can use the older CSV.")
         supplied = stage_config(config, identifier)
+        if supplied["label_pooling"] == "locomotion" and not {"Running", "Trotting"} <= set(audit["summary"]["modelled_classes"]):
+            raise ValueError("Pooled comparisons require Running and Trotting in the source.")
         errors = _config_errors(supplied)
         if errors:
             raise ValueError(description["label"] + ": " + "; ".join(item["message"] for item in errors))
         stages.append({**description, "config": supplied, "features": len(feature_spec(supplied)),
-            "classes": 6 if supplied.get("label_pooling") == "locomotion" else len(audit["summary"]["modelled_classes"]),
+            "classes": len(audit["summary"]["modelled_classes"]) - int(supplied["label_pooling"] == "locomotion"),
             "expected_outer_folds": supplied["validation"]["n_splits"] if supplied["validation"]["strategy"] == "blocked_time" else len(animals),
             "screening": {"status": "pending", "artifacts_path": "screening/" + identifier},
             "cv": {"status": "pending", "artifacts_path": "cv/" + identifier}})
     comparisons = []
     selected = set(options["experiment_ids"])
     for candidate, baseline in COMPARISONS:
-        if candidate in {"no-magnetometer", "no-vedba", "axes-only"} and baseline not in selected and "primary" in selected:
+        if candidate == "no-magnetometer" and baseline not in selected and "primary" in selected:
             # The original reviewer package calls its local XGBoost reference
             # primary; its additional RF predictions do not enter these pairs.
             baseline = "primary"
@@ -172,15 +174,21 @@ def build_plan(path, dataset, *, parent_run_id=None, options=None):
         "audit_summary": audit["summary"], "source_coverage": audit.get("coverage", []), "animals": animals,
         "screening": {"animal_ids": screening_animals, "count": len(screening_animals), "fits_per_model": 1,
             "fixed_params": FIXED_PARAMS, "tuning_trials": 0,
-            "selection": "Deterministic annotation-coverage selection without model scores; one complete-animal cohort. Temporal sensitivities use one fixed time-block fold."},
+            "ranking": ranking, "selection": "Smallest total variation distance between an animal’s labelled time budget and the mean proportions of the other animals. Equal animal weights. All observed classes must remain in training. Temporal checks use one fixed time-block fold."},
+        "paper_specs": paper_plan.paper_specs(stages), "selection_policy": paper_plan.POLICY,
         "comparisons": comparisons,
         "workload": {"screening_model_fits": sum(len(s["config"]["models"]) for s in stages),
             "cv_model_fits": sum(s["expected_outer_folds"] * len(s["config"]["models"]) * (options["trials"] * options["inner_splits"] + 1) for s in stages),
-            "duration_guaranteed": False},
+            "final_model_fits": sum(len(s["config"]["models"]) * (options["trials"] * options["inner_splits"] + 1)
+                                    for s in stages if s["config"]["deployment"]["fit_final"]),
+            "upper_bound_before_selection": True, "duration_guaranteed": False},
         "assumptions": [
             "All quick hypotheses are attempted before automatic CV begins. Screening is exploratory and uses fixed settings without inner tuning.",
             "Quick screening, partial CV and completed CV are separate evidence. A quick fit cannot satisfy a nested CV fold.",
-            "The held-out screening cohort is selected from annotation coverage before models are fitted. Sparse or missing behavior support limits conclusions.",
+            "The holdout minimizes the distance to the other animals’ mean behavior proportions before fitting. Sparse or missing behaviors limit conclusions.",
+            "Core paper comparisons are retained whatever their quick score. Optional posture and gait combinations use a prespecified screening rule when automatic selection is enabled.",
+            "Short and long context use maximum widths of 10 and 30 seconds on the same one-second grid. VeDBA is derived from acceleration in both.",
+            "After each paper validation, the final models are tuned separately on all eligible data. Their training scores are not validation results.",
             "All data, splits, feature definitions and CV budgets are frozen. Pause, skip, priority and scientific decisions are separately recorded scheduler actions.",
             "Inspecting screening or previous animal results can guide exploration, but later CV on those animals does not erase model-selection bias. The original manuscript primary analysis is preserved.",
             "Running/Trotting pooling is compared in the same six-class space on identical targets. Different epoch lengths or split strategies are not reported as paired improvements.",
@@ -218,7 +226,7 @@ def initialize_run(directory, path, dataset, plan, *, metadata=None, request_id=
     return state
 
 
-def verify_request(directory, request=None):
+def verify_request(directory, request=None, *, reports_only=False):
     directory = Path(directory)
     request = request or read_json(directory / "request.json", {})
     if request.get("kind") != KIND:
@@ -226,7 +234,7 @@ def verify_request(directory, request=None):
     plan = request["plan"]
     if fingerprint(plan) != fingerprint(read_json(directory / "artifacts/workbench_plan.json")):
         raise ValueError("The frozen workbench plan changed. Its previous evidence is preserved.")
-    if plan["analysis_identity"] != analysis_identity():
+    if not reports_only and plan["analysis_identity"] != analysis_identity():
         raise ValueError("Numerical code or packages changed. Start a new workbench run; the previous results stay available.")
     path = Path(request["dataset_path"])
     if not path.is_file() or digest(path) != plan["source"]["sha256"]:
@@ -321,7 +329,35 @@ def _required_phase_files(stage, phase, analysis=None):
         required.add("split_manifest.csv")
         folds = (analysis or {}).get("folds", [])
         required.update(f"models/{name}_fold_{fold['fold']:02d}.joblib" for fold in folds for name in stage["config"]["models"])
+        if stage["config"].get("deployment", {}).get("fit_final"):
+            required.update({"deployment_fits.json", "inference_bundle.zip"})
+            required.update(f"models/{name}_final.joblib" for name in stage["config"]["models"])
     return required
+
+
+def _phase_inventory(stage, folder, phase, analysis):
+    """Check the engine's original digests before sealing a phase.
+
+    Old Windows CV reports used native separators, unlike screening and fold
+    manifests. Normalize only in memory so the saved numerical report is intact.
+    """
+    expected = {}
+    for item in analysis.get("artifacts", []):
+        name = item["filename"].replace("\\", "/")
+        if ":" in name or any(part in {"", ".", ".."} for part in name.split("/")) or name in expected:
+            raise ValueError(f"Invalid or duplicate numerical artifact path: {name}")
+        # On retries the engine may have seen a previous workbench wrapper.
+        # _stage_files independently hashes the current wrapper below.
+        if name != "analysis_result.json":
+            expected[name] = item["sha256"]
+    inventory = _stage_files(folder, {"artifacts": [{"filename": name} for name in expected]})
+    missing = _required_phase_files(stage, phase, analysis) - {item["path"] for item in inventory}
+    if missing:
+        raise ValueError("Missing required numerical artifacts: " + ", ".join(sorted(missing)))
+    for item in inventory:
+        if item["path"] != "analysis_result.json" and expected[item["path"]] != item["sha256"]:
+            raise ValueError("Numerical artifact checksum changed: " + item["path"])
+    return inventory
 
 
 def verify_phase(stage, folder, plan, phase):
@@ -452,12 +488,32 @@ def execute(directory):
                 fingerprint([_frozen_stage_design(s) for s in result["stages"]]) !=
                 fingerprint([_frozen_stage_design(s) for s in plan["stages"]])):
             raise ValueError("The saved experiment design differs from its frozen plan.")
+        result["paper_specs"] = plan.get("paper_specs", [])
         state = read_json(directory / "status.json", {})
         state.update(status="running", error=None, started_at=state.get("started_at") or now(), finished_at=None)
         result.update(status="running", error=None)
         result["sessions"].append({"started_at": now()})
         by_id = {s["id"]: s for s in result["stages"]}
         cache = {}
+        selection_key = None
+
+        def choose():
+            nonlocal selection_key
+            # Changing a screen invalidates the decision, changing an outer
+            # score never can. On restart verification has already run.
+            key = [(stage["id"], stage["screening"]["status"], stage["screening"].get("finished_at"))
+                   for stage in result["stages"]]
+            if selection_key != key:
+                def compare(candidate, baseline):
+                    from .workbench_reports import _matched
+                    try:
+                        return _matched(candidate, baseline, out, "screening")
+                    except (OSError, KeyError, ValueError):
+                        return {"status": "unavailable"}
+                result["selection"] = paper_plan.select_for_cv(result["stages"], plan["options"]["smart_cv"], compare)
+                write_json(out / "selection.json", result["selection"])
+                selection_key = key
+            return result["selection"]["decisions"]
 
         def controls():
             return read_json(directory / "controls.json", initial_controls(plan))
@@ -516,6 +572,11 @@ def execute(directory):
                 # A screening phase explicitly resumed while CV runs takes the
                 # next slot, before another expensive experiment begins.
                 for phase in PHASES:
+                    if phase == "cv":
+                        # Release large raw frames and screening matrices before
+                        # allocating the nested training partitions.
+                        cache.clear()
+                        decisions = choose()
                     for identifier in setting["order"]:
                         stage, choice = by_id[identifier], setting["stages"][identifier]
                         record = stage[phase]
@@ -529,6 +590,11 @@ def execute(directory):
                             continue
                         if choice[phase] == "pause":
                             record["status"] = "paused"
+                            continue
+                        if (phase == "cv" and not choice["cv_requested"] and not decisions[identifier]["promote"]
+                                and record["status"] in {"pending", "screen_only", "skipped", "paused"}
+                                and not record.get("started_at")):
+                            record["status"] = "screen_only"
                             continue
                         if phase == "cv" and not (setting["auto_cv"] or choice["cv_requested"]):
                             if record["status"] not in {"completed", "failed"}:
@@ -581,9 +647,7 @@ def execute(directory):
                     _verify_analysis(analysis, stage, plan, phase)
                     if not (folder / "completion.json").is_file():
                         write_json(folder / "analysis_result.json", analysis)
-                        inventory = _stage_files(folder, analysis)
-                        if not _required_phase_files(stage, phase, analysis) <= {item["path"] for item in inventory}:
-                            raise ValueError("Numerical phase finished without its required auditable artifacts.")
+                        inventory = _phase_inventory(stage, folder, phase, analysis)
                         write_json(folder / "completion.json", {"phase": phase, "config_hash": fingerprint(stage["config"]), "files": inventory})
                     record.update(status="completed", result=analysis, verified=True, finished_at=now(),
                         completed_folds=len(analysis.get("folds", [])))
@@ -611,7 +675,7 @@ def execute(directory):
                     traceback.print_exc()
                 save(packet=True)
             statuses = [s[p]["status"] for s in result["stages"] for p in PHASES]
-            final = "completed" if all(x in {"completed", "skipped"} for x in statuses) else "needs_attention" if "failed" in statuses else "paused"
+            final = "completed" if all(x in {"completed", "skipped", "screen_only"} for x in statuses) else "needs_attention" if "failed" in statuses else "paused"
             if result.get("packet_error") or any(s[p].get("publication_error") for s in result["stages"] for p in PHASES):
                 final = "needs_attention"
             result["status"] = state["status"] = final

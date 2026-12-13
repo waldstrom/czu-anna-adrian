@@ -1,9 +1,34 @@
 # Progressive workbench verification
 
+## Studio 0.7.0
+
+The [DT5 screen](paper-screen-dt5.md) uses the revised recordings. The software checks below use fixtures.
+
+### Saved results and run status
+
+The Windows regression uses a numerical export with backslashes in the inventory and an earlier analysis identity. It exercises recovery through the service, forbids numerical fitting and checks rejection of damaged files. Recovery has to verify the original export on the computer where it is stored. The original Windows workspace was unavailable for testing.
+
+An intermittent upload test exposed a separate issue. A poll could see the run list before the worker created a run, then read the completed preparation after publication. A deterministic test now publishes the run in the middle of that poll. It reproduced the original failure. Both revision and workbench endpoints now read preparation state before run discovery. The 18 API tests for these routes passed after the correction.
+
+### End-to-end rehearsal
+
+A seven-animal synthetic dataset supplied 147 eligible windows. The default experiment list ran 20 screening fits. No optional variant met the scheduling rule on this fixture. All 12 planned model and task combinations completed seven outer folds, followed by independent all-data tuning and refitting. The rehearsal used one tuning trial and two inner folds for speed. It disabled importance and generated the full legacy publication figures for one stage only. The main comparison table used 1,000 bootstrap draws.
+
+- All numerical phase inventories verified. The table contained 20 rows and all ten planned paired tests. The report flagged the minimum attainable p-value of 0.015625.
+- All ten ZIP archives passed integrity checks. The two Motion archives contained both learners, giving 12 final estimators across the ten archives.
+- Four offline prediction commands ran from extracted archives outside Studio. XGBoost accepted acceleration-only inputs. Random Forest accepted acceleration and magnetometry. All four produced 27 predictions per unlabelled recording across the two label tasks without a supplied VeDBA column.
+- The Chromium workbench check passed 16 scenarios. The workbench and overnight JavaScript tests passed 16 and 25 scenarios. The rendered comparison page kept horizontal scrolling inside the table at viewport widths of 375, 1,366 and 1,860 pixels. Its print layout fit within the A3 landscape width in Chromium.
+
+### Test suite
+
+All 472 Python tests passed across the final checks. Four disjoint groups covered all 38 test modules. They passed 83, 215, 82 and 91 tests, with ten additional subtests and one browser-dependent skip. Running the entire five-test additional-review module with Chromium and Playwright enabled also passed, including the previously skipped case. The checks ran on Linux with Windows-style paths reproduced in fixtures.
+
+## Archived verification for Studio 0.6.0
+
 This record covers the Studio 0.6.0 workflow update. It records software checks,
 not new performance estimates for the deer study.
 
-## Numerical and scientific checks
+### Numerical and scientific checks
 
 The combined targeted gate passed **99 Python tests**:
 
@@ -51,7 +76,7 @@ The seven-fit screen still needs import, feature extraction, predictions,
 grouped importance and rendering. Its fit-count reduction is not a claimed
 wall-clock speedup.
 
-## Interface and service checks
+### Interface and service checks
 
 ```bash
 node tests/workbench_ui_contract.cjs
@@ -76,7 +101,7 @@ Chromium installation. It was not run successfully in this environment because
 the installed Chromium launcher has no underlying browser binary. No browser
 pixel/layout verification or screenshots are claimed.
 
-## Scope and deployment
+### Scope and deployment
 
 The full revised study and the user's Windows workspace were not run here.
 No study score, accepted hypothesis, gain in rare-behavior recognition or

@@ -30,9 +30,7 @@ def heldout_multiscale_importance(bundle, batch, classes, config, fold, model_na
         if column not in live:
             continue
         groups.setdefault(("sensor_family", record["family"]), []).append(column)
-        if column.startswith("motion_"):
-            scale = column.split("__",1)[0]
-        elif column.startswith("ctx_"):
+        if column.startswith(("motion_", "ctx_", "posture_", "gait_")):
             scale = column.split("__",1)[0]
         else:
             scale = "local_1s"

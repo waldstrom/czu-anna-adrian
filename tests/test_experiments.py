@@ -45,17 +45,19 @@ class CampaignTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def test_review_preset_has_eleven_unique_runs_without_point_one_outputs(self):
+    def test_review_preset_has_nine_unique_runs_and_retains_derived_vedba(self):
         config = deepcopy(self.config)
         config["models"] = ["xgboost", "random_forest"]
         config["tuning"]["trials"] = 20
         config["validation"]["inner_splits"] = 3
         plan = plan_experiments(self.path, config, default_plan())
         self.assertTrue(plan["can_run"], plan)
-        self.assertEqual(plan["workload"]["runs"], 11)
-        self.assertEqual(plan["workload"]["optimisation_trials"], 3080)
-        self.assertEqual(plan["workload"]["inner_fits_estimate"], 9240)
-        self.assertEqual(plan["workload"]["model_fits"], 9394)
+        self.assertEqual(plan["plan"]["sensor_ablations"], ["without_magnetometer"])
+        self.assertTrue(all(s["config"]["features"]["include_vedba"] for s in plan["scenarios"]))
+        self.assertEqual(plan["workload"]["runs"], 9)
+        self.assertEqual(plan["workload"]["optimisation_trials"], 2520)
+        self.assertEqual(plan["workload"]["inner_fits_estimate"], 7560)
+        self.assertEqual(plan["workload"]["model_fits"], 7686)
         self.assertNotIn("window-0p1s", {s["id"] for s in plan["scenarios"]})
         baseline = next(s for s in plan["scenarios"] if s["id"] == "baseline")
         self.assertEqual({a["requested_id"] for a in baseline["aliases"]}, {"window-1s", "rate-10hz", "sensors-combined"})
