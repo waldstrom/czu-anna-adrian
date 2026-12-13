@@ -58,8 +58,9 @@ The program does not update the existing live workbench queue or replace any sav
 ## Outputs and decision rule
 
 - `scores.csv`: Macro F1, accuracy and MCC per held-out animal / label space / variant.
-- `paired_deltas.csv`: within-task matched score changes. The compact magnetic variants use `no_mag` as their reference; other variants use `full_mag`.
+- `paired_deltas.csv`: within-task matched score changes for each ablation, magnetic-index addition, and pruning step against the directly preceding comparable variant.
 - `feature_decisions.csv`: retained and discarded predictor names for every fold, including correlation partners and train-only gain.
+- `per_class_scores.csv`: support, precision, recall and F1 for every behavior, particularly rare Running and Trotting.
 - `design.json`: full source SHA-256, feature plan, frozen fit settings, selection controls, interpretation limitations.
 - When `--all-animals` is used, `all_animal_scores.csv` includes pooled scores and conditional 95% animal-cluster bootstrap intervals. No bootstrapped interval is claimed for DT5-only screening.
 
