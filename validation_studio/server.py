@@ -634,6 +634,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.get("/api/revision-lab")
     def revision_lab_home():
         from .revision_lab import analysis_identity
+        # Publication makes the run available before marking preparation complete.
+        # Read in the opposite order so a poll cannot promise a missing run.
+        preparation = latest_preparation()
         values = [read_json(path, {}) for path in runs.glob("*/status.json")]
         latest = max([value for value in values if value.get("kind") == "revision_lab"],
                      key=lambda item: item.get("created_at", ""), default=None)
@@ -643,7 +646,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             compatible = saved == analysis_identity()
             run["compatibility"] = {"compatible": compatible, "can_create_new": not compatible and run["status"] not in ACTIVE,
                                     "reason": None if compatible else "The saved next-test queue uses earlier numerical code. Prepare a compatible fixed queue while preserving its files."}
-        return {"source": revision_source(), "run": run, "preparation": latest_preparation()}
+        return {"source": revision_source(), "run": run, "preparation": preparation}
 
     @app.post("/api/revision-lab/start")
     def start_revision_lab(payload: dict = Body(default=None)):

@@ -213,6 +213,35 @@ def test_multiple_raw_uploads_register_in_background_without_starting_models(lab
         assert len(Process.calls) == 1
 
 
+def test_poll_during_run_publication_never_reports_completion_without_the_run(lab, monkeypatch):
+    root, _, _ = lab
+    with connect(root) as client:
+        client.headers["X-Studio-Token"] = client.get("/api/bootstrap").json()["session_token"]
+        assert client.post("/api/revision-lab/start", json={}).status_code == 200
+        completed = wait_preparation(client)["preparation"]
+        assert completed["status"] == "completed"
+        state = root / "revision_preparations" / completed["id"] / "status.json"
+        run = root / "runs" / completed["run_id"]
+        # Replay publication between the run scan and the end of a poll.
+        pending = root / "pending-publication"
+        run.rename(pending)
+        write_json(state, {**completed, "status": "running", "run_id": None})
+        discover = revision_data.discover_revision_inputs
+
+        def publish_during_discovery(*args, **kwargs):
+            if pending.exists():
+                pending.rename(run)
+                write_json(state, completed)
+            return discover(*args, **kwargs)
+
+        monkeypatch.setattr(revision_data, "discover_revision_inputs", publish_during_discovery)
+        during = client.get("/api/revision-lab").json()
+        assert during["preparation"]["status"] == "running" or during["run"] is not None
+        after = client.get("/api/revision-lab").json()
+        assert after["preparation"]["status"] == "completed"
+        assert after["run"]["id"] == completed["run_id"]
+
+
 def test_fixed_settings_and_csrf_cannot_be_bypassed(lab):
     root, _, _ = lab
     with connect(root) as client:
