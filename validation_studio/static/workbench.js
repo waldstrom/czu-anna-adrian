@@ -351,7 +351,105 @@
     $('wb-report-title').textContent='Comparison pages appear here';
     $('wb-report-context').textContent='The overview updates as each experiment finishes.';
   }
-  function render(){
+  const activityTime=new Intl.DateTimeFormat(undefined,{
+    year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',
+  });
+  const activityName=value=>String(value||'').replace(/[_-]+/g,' ');
+  function activityRow(event){
+    const time=new Date(event.at),valid=event.at&&Number.isFinite(time.getTime());
+    const severity=['error','warning'].includes(event.level)?event.level:'';
+    const stage=activityName(event.stage),heading=[severity,stage].filter(Boolean).join(' · ');
+    const context=[];
+    if(event.completed!=null&&event.total!=null)context.push(count(event.completed)+' / '+count(event.total));
+    for(const [key,value] of Object.entries(event)){
+      if(['at','message','stage','level'].includes(key)||value==null||value===''||typeof value==='object')continue;
+      if(['completed','total'].includes(key)&&event.completed!=null&&event.total!=null)continue;
+      context.push(activityName(key)+' '+(typeof value==='number'?count(value):value));
+    }
+    return `<div class="wb-event wb-event-${severity||'info'}"><time${valid?` datetime="${esc(event.at)}"`:''}>${valid?esc(activityTime.format(time)):'Time unavailable'}</time><div>${heading?`<strong>${esc(heading)} · </strong>`:''}<span class="wb-event-message">${esc(event.message)}</span>${context.length?`<small>${esc(context.join(' · '))}</small>`:''}</div></div>`;
+  }
+  function activityPanel(scope){
+    const panel=$('wb-'+scope+'-activity'),list=$('wb-'+scope+'-events'),follow=$('wb-'+scope+'-follow'),note=$('wb-'+scope+'-note');
+    const consolePanel=scope==='runs'?$('wb-worker-console'):null;
+    let currentId=null,latestSubject=null,pending=null,keys=[],failed=false,hasJournal=false,terminalRevision=null;
+    follow.addEventListener('change',()=>{if(follow.checked)list.scrollTop=list.scrollHeight;});
+    list.addEventListener('scroll',()=>{if(list.scrollHeight-list.clientHeight-list.scrollTop>8)follow.checked=false;});
+    function showRows(events){
+      const next=events.map(event=>JSON.stringify(event));
+      // Retain matching DOM nodes as the server's bounded history advances.
+      let cut=next.length?keys.indexOf(next[0]):-1;
+      if(cut<0||!keys.slice(cut).every((key,index)=>next[index]===key))cut=keys.length;
+      const shared=keys.length-cut;
+      if(!cut&&shared===next.length)return;
+      const oldTop=list.scrollTop;
+      const removed=Array.from(list.children).slice(0,cut);
+      const removedHeight=follow.checked?0:removed.reduce((height,row)=>height+row.offsetHeight,0);
+      for(const row of removed)row.remove();
+      if(shared<next.length)list.insertAdjacentHTML('beforeend',events.slice(shared).map(activityRow).join(''));
+      list.scrollTop=follow.checked?list.scrollHeight:Math.max(0,oldTop-removedHeight);
+      keys=next;
+    }
+    function showConsole(output,hasFailed){
+      if(!consolePanel)return;
+      const pre=$('wb-worker-output'),text=String(output||'').slice(-16384);
+      if(text!==pre.textContent){
+        const top=pre.scrollTop,pinned=top+pre.clientHeight>=pre.scrollHeight-8;
+        pre.textContent=text;
+        pre.scrollTop=pinned?pre.scrollHeight:top;
+      }
+      if(hasFailed&&text&&!failed)consolePanel.open=true;
+      consolePanel.hidden=!text;
+      failed=Boolean(hasFailed&&text);
+    }
+    function showNote(message){
+      note.hidden=!message;
+      if(note.textContent!==message)note.textContent=message;
+    }
+    return function update(subject,poll,force){
+      latestSubject=subject;
+      const id=subject?.id||null,changed=id!==currentId;
+      if(changed){
+        currentId=id;pending=null;keys=[];failed=false;hasJournal=false;terminalRevision=null;
+        const history=$('wb-'+scope+'-history');
+        history.hidden=!ident(id);
+        if(ident(id))history.href=`/api/workbench/activity/${scope}/${id}/history.txt`;
+        else history.removeAttribute('href');
+        list.textContent='';follow.checked=true;showNote('');
+        if(consolePanel){consolePanel.open=false;showConsole('',false);}
+      }
+      panel.hidden=!id;
+      if(!id||(!changed&&!poll))return;
+      const isFailure=['failed','interrupted','needs_attention'].includes(subject.status);
+      if(!hasJournal){
+        const progress=subject.progress||{},events=[];
+        if(progress.message)events.push({at:subject.updated_at,stage:progress.stage,message:progress.message,completed:progress.completed,total:progress.total});
+        if(subject.error)events.push({at:subject.finished_at||subject.updated_at,level:'error',message:subject.error});
+        showRows(events);
+        showNote(events.length?'':'Waiting for recorded activity…');
+      }
+      if(subject.logs)showConsole(subject.logs,isFailure);
+      const revision=active(subject)?null:JSON.stringify([subject.status,subject.updated_at,subject.finished_at,subject.error,subject.logs]);
+      if(!ident(id)||pending||(!force&&revision&&revision===terminalRevision))return;
+      const request={};
+      pending=request;
+      api(`/api/workbench/activity/${scope}/${id}`).then(result=>{
+        if(pending!==request)return;
+        if(result.id!==id||result.scope!==scope||!Array.isArray(result.events))throw Error('Invalid activity log response.');
+        if(result.events.length){hasJournal=true;showRows(result.events.slice(-160));}
+        showConsole(result.worker_log||subject.logs,isFailure);
+        showNote(result.truncated?'Showing the latest 160 events.':keys.length?'':'No activity recorded yet.');
+        terminalRevision=revision;
+      }).catch(()=>{
+        if(pending===request)showNote('The activity log could not be refreshed.');
+      }).finally(()=>{
+        if(pending!==request)return;
+        pending=null;
+        if(latestSubject?.status!==subject.status)update(latestSubject,true,false);
+      });
+    };
+  }
+  const preparationActivity=activityPanel('preparations'),runActivity=activityPanel('runs');
+  function render(pollActivity=false,forceActivity=false){
     $('wb-error').hidden=!state.error;$('wb-error').textContent=state.error;$('wb-reconnect').hidden=state.ready||state.instanceMismatch;$('wb-notice').hidden=!state.notice;$('wb-notice').textContent=state.notice;
     $('wb-connection').textContent=state.ready?'Local service ready':'Connection needed';$('wb-connection').className=`pill ${state.ready?'completed':'neutral'}`;
     if(state.run?.id&&state.visibleRun!==state.run.id){
@@ -359,8 +457,9 @@
       state.visibleRun=state.run.id;
     }
     renderSource();renderRun();renderExports();renderExperiments();renderLegacy();renderReport();
+    preparationActivity(state.overview?.preparation,pollActivity,forceActivity);runActivity(state.run,pollActivity,forceActivity);
   }
-  async function refresh(){
+  async function refresh(forceActivity=false){
     if(state.refreshing||state.instanceMismatch||!state.token)return;state.refreshing=true;
     try{const data=await api('/api/workbench');state.overview=data;
       if(state.uploadPreparation&&data.preparation?.id===state.uploadPreparation&&data.preparation.status==='completed'&&ident(data.preparation.dataset_id)){state.pendingDatasetId=data.preparation.dataset_id;state.uploadPreparation=null;state.awaitPreparation=null;state.notice='The uploaded data are registered and selected for the next run.';}
@@ -379,7 +478,7 @@
       if(!state.legacyInitialized&&arr(data.legacy_runs).length){const first=workerBlocker()||data.legacy_runs[0];state.legacy=await api(`/api/runs/${first.id}`);state.legacyInitialized=true;}
       if(state.legacy){const latest=arr(data.legacy_runs).find(x=>x.id===state.legacy.id);if(latest&&latest.updated_at!==state.legacy.updated_at)state.legacy=await api(`/api/runs/${state.legacy.id}`);}
       state.ready=!!state.token;
-    }finally{state.refreshing=false;render();}
+    }finally{state.refreshing=false;render(true,forceActivity);}
   }
   function schedule(){clearTimeout(state.poll);state.poll=setTimeout(async()=>{try{await refresh();}catch(error){state.error=error.message;state.ready=false;render();}finally{schedule();}},active(state.run)||busyPreparation(state.overview?.preparation)?2500:10000);}
   async function connect(){state.busy='Connecting';try{const b=await api('/api/bootstrap');state.token=b.session_token;const expected=new URLSearchParams(location.search).get('studio_instance');if(expected&&b.service?.instance_id&&expected!==b.service.instance_id){state.instanceMismatch=true;state.token='';state.ready=false;throw Error('This page belongs to another Studio instance. Open the ready URL printed by the current launcher to use the intended data and run workspace.');}state.instanceMismatch=false;state.ready=!!state.token;const id=new URLSearchParams(location.search).get('workbench_run');if(ident(id)){state.selectedRunId=id;state.followLatest=false;}await refresh();state.error='';}catch(error){state.error=error.message;state.ready=false;}finally{state.busy='';render();schedule();}}
@@ -441,7 +540,7 @@
   });
   document.addEventListener('input',event=>{const t=event.target,id=t.dataset.wbNote||t.dataset.wbDecision;if(!id)return;const editor=t.closest('[data-wb-editor]');state.drafts.set(id,{decision:editor.querySelector('[data-wb-decision]').value,note:editor.querySelector('[data-wb-note]').value});});
   $('wb-revision-files').addEventListener('change',event=>void upload(event.target.files));
-  window.addEventListener('focus',()=>{if(!state.busy)void refresh().catch(error=>{state.error=error.message;render();});});
+  window.addEventListener('focus',()=>{if(!state.busy)void refresh(true).catch(error=>{state.error=error.message;render();});});
   window.WorkbenchStudio={getState:()=>JSON.parse(JSON.stringify({ready:state.ready,busy:state.busy,run:state.run,selected:[...state.selected],filter:state.filter,error:state.error,report:state.report}))};
   void connect();
 })();

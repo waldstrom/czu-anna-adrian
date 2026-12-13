@@ -68,6 +68,11 @@
           </div>
         </div>
         <div id="wb-preparation" class="wb-preparation" role="status" hidden></div>
+        <section id="wb-preparations-activity" class="wb-activity" aria-labelledby="wb-preparations-heading" hidden>
+          <div class="wb-activity-heading"><h3 id="wb-preparations-heading">Data and plan log</h3><div class="wb-inline-actions"><label class="wb-checkbox"><input id="wb-preparations-follow" type="checkbox" checked> Follow latest</label><a id="wb-preparations-history" aria-label="Open saved data and plan log" target="_blank" rel="noopener" hidden>Open saved log ↗</a></div></div>
+          <div id="wb-preparations-events" class="wb-event-list" role="log" aria-labelledby="wb-preparations-heading" aria-live="off" tabindex="0"></div>
+          <p id="wb-preparations-note" class="small muted" role="status" hidden></p>
+        </section>
         <details class="wb-settings"><summary>Screening, CV and machine settings for a new run</summary><div class="wb-settings-grid">
           <label>Quick holdout<select id="wb-screening-count"><option value="1" selected>Most typical animal</option><option value="2">2 animals</option><option value="3">3 animals</option></select></label>
           <label>CV tuning trials per fold<input id="wb-trials" type="number" min="1" max="100" step="1" value="12"></label>
@@ -80,6 +85,12 @@
         <div id="wb-current-source" class="small muted"></div>
         <div id="wb-current-progress" class="wb-current-progress" aria-live="polite"><p>Select the source above and start the hypothesis sequence.</p></div>
         <div class="wb-inline-actions wb-global-controls"><button id="wb-pause" class="button secondary small-button" data-wb-action="pause-run" hidden>Pause queue after current work</button><button id="wb-resume" class="button secondary small-button" data-wb-action="resume-run" hidden>Resume queue</button><label id="wb-auto-cv-live-label" class="wb-checkbox" hidden><input id="wb-auto-cv-live" type="checkbox"> Automatic background CV</label><button id="wb-rerun-all" class="button text-button small-button" data-wb-action="rerun-all" hidden>Rerun these experiments on selected data</button><a id="wb-download" class="button text-button small-button" hidden>Download saved run</a></div>
+        <section id="wb-runs-activity" class="wb-activity" aria-labelledby="wb-runs-heading" hidden>
+          <div class="wb-activity-heading"><h3 id="wb-runs-heading">Selected run log</h3><div class="wb-inline-actions"><label class="wb-checkbox"><input id="wb-runs-follow" type="checkbox" checked> Follow latest</label><a id="wb-runs-history" aria-label="Open saved selected run log" target="_blank" rel="noopener" hidden>Open saved log ↗</a></div></div>
+          <div id="wb-runs-events" class="wb-event-list" role="log" aria-labelledby="wb-runs-heading" aria-live="off" tabindex="0"></div>
+          <p id="wb-runs-note" class="small muted" role="status" hidden></p>
+          <details id="wb-worker-console" class="wb-worker-console" hidden><summary>Worker output · last 16 KiB</summary><pre id="wb-worker-output" tabindex="0" aria-label="Worker output"></pre></details>
+        </section>
         <details id="wb-holdout" class="wb-settings" hidden>
           <summary id="wb-holdout-title">Quick holdout</summary>
           <div id="wb-holdout-detail"></div>

@@ -15,11 +15,18 @@ class Element{
   get innerHTML(){return this._html;}
   set textContent(v){this._text=String(v);this._html=String(v);this.children=[];}
   get textContent(){return decode(this._text+this.children.map(c=>c.textContent).join(''));}
+  get firstElementChild(){return this.children[0]||null;}
+  get offsetHeight(){return 20;}
+  get scrollHeight(){return this.children.length*20;}
+  get clientHeight(){return Math.min(200,this.scrollHeight);}
+  remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(c=>c!==this);}
+  insertAdjacentHTML(position,markup){assert.equal(position,'beforeend');parse(markup,this,this.document);}
   set src(v){this.attrs.src=String(v);this.srcWrites=(this.srcWrites||0)+1;}
   get src(){return this.attrs.src||'';}
   set value(v){this._value=String(v);}
   get value(){if(this._value!==null)return this._value;if(this.tagName==='SELECT'){const o=this.children.find(c=>'selected'in c.attrs)||this.children[0];return o?.value||'';}if(this.tagName==='TEXTAREA')return this.textContent;return this.attrs.value||'';}
   setAttribute(k,v){this.attrs[k]=String(v);if(k==='open')this.open=true;if(k==='class')this.className=v;}
+  removeAttribute(k){delete this.attrs[k];}
   getAttribute(k){if(k==='class')return this.className;if(k==='open')return this.open?'':null;return this.attrs[k]??null;}
   addEventListener(k,fn){this.listeners[k]=fn;}
   closest(selector){for(let n=this;n;n=n.parentElement)if(matches(n,selector))return n;return null;}
@@ -62,13 +69,20 @@ const settle=async()=>{for(let i=0;i<35;i++)await new Promise(r=>setImmediate(r)
 async function load(extra={},search=''){
  const d=dom(),requests=[],events={},f={run:null,preparation:null,startError:null,instance:'test-instance',...extra};
  const legacy={id:legacyId,kind:f.legacyKind||'overnight',status:'running',filename:'Original.csv',created_at:'2026-12-11T19:00:00Z',result:{stages:[{id:'no-magnetometer',label:'Remove magnetometer',status:'completed',report_html:'stages/no-magnetometer/publication/report.html'}]}};
- const ctx={document:d,URLSearchParams,FormData,Date,console,crypto:{randomUUID:crypto.randomUUID},location:{search,pathname:'/overnight.html'},history:{replaceState(){}},setTimeout:()=>1,clearTimeout:()=>{},addEventListener:(n,fn)=>events[n]=fn};ctx.window=ctx;
+ let scheduled;
+ const ctx={document:d,URLSearchParams,FormData,Date,console,crypto:{randomUUID:crypto.randomUUID},location:{search,pathname:'/overnight.html'},history:{replaceState(){}},setTimeout:fn=>{scheduled=fn;return 1;},clearTimeout:()=>{},addEventListener:(n,fn)=>events[n]=fn};ctx.window=ctx;
  ctx.fetch=async(url,options={})=>{const body=options.body&&typeof options.body==='string'?JSON.parse(options.body):options.body,method=options.method||'GET';requests.push({url,method,body,headers:options.headers});let value,status=200;
  if(url==='/api/bootstrap')value={session_token:'session',service:{instance_id:f.instance}};
- else if(url==='/api/workbench')value={catalog,datasets,run:f.run,runs:f.run?[f.run]:[],legacy_runs:[legacy],source:{available:true,file_count:15,total_bytes:592000000},preparation:f.preparation,defaults:{threads:4,trials:24,inner_splits:3,screening_animal_count:2}};
+ else if(url==='/api/workbench')value={catalog,datasets,run:f.run,runs:[f.run,f.extraRun].filter(Boolean),legacy_runs:[legacy],source:{available:true,file_count:15,total_bytes:592000000},preparation:f.preparation,defaults:{threads:4,trials:24,inner_splits:3,screening_animal_count:2}};
  else if(url==='/api/workbench/start'){if(f.startError){status=422;value={detail:f.startError};}else {f.preparation={id:'prep',status:'running',progress:{message:'Preparing revised source'}};value={preparation:f.preparation};}}
  else if(url===`/api/runs/${runId}/workbench-control`){const c=f.run.controls,a=body.action;if(['pause','resume','skip'].includes(a))c.stages[body.stage_id][body.phase]={pause:'pause',resume:'run',skip:'skip'}[a];else if(a==='queue_cv')Object.assign(c.stages[body.stage_id],{cv:'run',cv_requested:true});else if(a==='set_auto_cv')c.auto_cv=body.auto_cv;else if(a==='reorder')c.order=body.order;else if(a==='decision')Object.assign(c.stages[body.stage_id],{decision:body.decision,note:body.note});c.history.push({at:'2026-12-12T23:02:00Z',...body});value=f.run;}
  else if(url===`/api/runs/${runId}`)value=f.run;
+ else if(f.extraRun&&url===`/api/runs/${f.extraRun.id}`)value=f.extraRun;
+ else if(url.startsWith('/api/workbench/activity/')){
+   const [,scope,id]=url.match(/activity\/(preparations|runs)\/([a-f0-9]{32})$/);
+   const response=f.activity?.[id];
+   value=typeof response==='function'?await response():{id,scope,events:[],truncated:false,worker_log:'',...response};
+ }
  else if(url===`/api/runs/${legacyId}`)value=legacy;
  else if(url===`/api/runs/${runId}/pause`){f.run.status='pausing';value=f.run;}
  else if(url===`/api/runs/${runId}/resume`){f.run.status='running';value=f.run;}
@@ -80,7 +94,8 @@ async function load(extra={},search=''){
  const click=async s=>{const el=find(s);assert(!el.disabled,'Disabled button '+s);d.activeElement=el;d.listeners.click({target:el});await settle();};
  const change=async(s,value)=>{const el=find(s);el.value=value;d.activeElement=el;d.listeners.change({target:el});await settle();};
  const focus=async()=>{events.focus();await settle();};
- return{f,d,ctx,requests,legacy,find,click,change,focus,state:()=>ctx.WorkbenchStudio.getState()};
+ const poll=async()=>{await scheduled();await settle();};
+ return{f,d,ctx,requests,legacy,find,click,change,focus,poll,state:()=>ctx.WorkbenchStudio.getState()};
 }
 (async()=>{const checks=[],pass=s=>{checks.push(s);console.log('PASS',s);};
  const a=await load();assert(a.state().ready);assert.equal(a.d.querySelectorAll('.wb-experiment').length,7);assert.equal(a.find('#legacy-workflow').open,false);assert.equal(a.find('#wb-start').disabled,false);assert.equal(a.find('#wb-screening-count').value,'2');assert.equal(a.requests.filter(x=>x.method==='POST').length,0);pass('Main-frame catalog loads without starting work; legacy controls remain available');
@@ -110,6 +125,65 @@ async function load(extra={},search=''){
  assert.match(c.find('#wb-notice').textContent,/experiment plan is saved/i);
  assert.equal(c.find('#wb-preparation').hidden,true);
  pass('Queued and failed preparations stay with the new analysis; saved status follows a completed plan');
+ const prepId='e'.repeat(32),when='2026-12-13T23:01:02Z';
+ const original=fixtureRun(),older={...fixtureRun(),id:oldId,status:'failed',error:'Worker exited',logs:'Traceback\nLegacy failure'};
+ const makeEvent=n=>({at:when,stage:'feature_extraction',level:'info',message:'Window '+n,rows:n,workers:8});
+ const tail=Array.from({length:160},(_,i)=>makeEvent(i));
+ const logs=await load({run:original,extraRun:older,preparation:{id:prepId,status:'running'},activity:{
+   [prepId]:{events:[{at:when,stage:'raw_import',message:'Reading <img src=x onerror="pwned">',completed:2,total:15}]},
+   [runId]:{events:tail,truncated:true}
+ }});
+ assert.match(logs.find('#wb-preparations-events').textContent,/Reading <img.*2 \/ 15/);
+ assert.equal(logs.d.querySelector('#wb-preparations-events img'),null);
+ assert.equal(logs.find('#wb-preparations-events time').getAttribute('datetime'),when);
+ assert.equal(logs.find('#wb-preparations-history').href,'/api/workbench/activity/preparations/'+prepId+'/history.txt');
+ assert.equal(logs.find('#wb-runs-history').href,'/api/workbench/activity/runs/'+runId+'/history.txt');
+ const lines=logs.find('#wb-runs-events'),first=lines.firstElementChild,second=lines.children[1];
+ assert.equal(lines.children.length,160);
+ assert.match(first.textContent,/Window 0.*rows 0.*workers 8/);
+ assert.match(logs.find('#wb-runs-note').textContent,/latest 160/);
+ await logs.focus();
+ assert.equal(lines.firstElementChild,first);
+ lines.scrollTop=120;lines.listeners.scroll();
+ assert.equal(logs.find('#wb-runs-follow').checked,false);
+ logs.f.activity[runId].events=[...tail.slice(1),makeEvent(160)];
+ await logs.focus();
+ assert.equal(lines.firstElementChild,second);
+ assert.equal(lines.scrollTop,100);
+ logs.find('#wb-runs-follow').checked=true;logs.find('#wb-runs-follow').listeners.change();
+ assert.equal(lines.scrollTop,lines.scrollHeight);
+ let finishOldRequest;
+ logs.f.activity[runId]=()=>new Promise(resolve=>{finishOldRequest=resolve;});
+ await logs.focus();await logs.change('#wb-run-select',oldId);
+ assert.equal(logs.find('#wb-worker-console').hidden,false);
+ assert.equal(logs.find('#wb-worker-console').open,true);
+ assert.match(logs.find('#wb-worker-output').textContent,/Legacy failure/);
+ assert.match(lines.textContent,/Worker exited/);
+ assert.equal(logs.find('#wb-runs-history').href,'/api/workbench/activity/runs/'+oldId+'/history.txt');
+ finishOldRequest({id:runId,scope:'runs',events:[makeEvent(999)],worker_log:'stale traceback'});
+ await settle();
+ assert.doesNotMatch(lines.textContent,/Window/);
+ assert.doesNotMatch(logs.find('#wb-worker-output').textContent,/stale/);
+ assert.match(logs.find('#wb-preparations-events').textContent,/Reading/);
+ const callsToOlder=()=>logs.requests.filter(r=>r.url.endsWith('/activity/runs/'+oldId)).length;
+ const before=callsToOlder();await logs.poll();assert.equal(callsToOlder(),before);
+ await logs.focus();assert.equal(callsToOlder(),before+1);
+ pass('Preparation and run activity stay separate; bounded logs preserve reading position, stale responses cannot replace the selected run, and old worker tracebacks remain visible');
+ let releaseActive;
+ const finishing=await load({run:fixtureRun(),activity:{[runId]:()=>new Promise(resolve=>{releaseActive=resolve;})}});
+ finishing.f.run.status='failed';
+ finishing.f.run.logs='Fit process terminated';
+ finishing.f.activity[runId]={events:[{at:when,level:'error',stage:'fit',message:'Stopped during fit'}]};
+ await finishing.poll();
+ assert.match(finishing.find('#wb-worker-output').textContent,/terminated/);
+ releaseActive({id:runId,scope:'runs',events:[makeEvent(1)],worker_log:''});
+ await settle();
+ assert.match(finishing.find('#wb-runs-events').textContent,/Stopped during fit/);
+ finishing.f.activity[runId]=()=>{throw Error('Unavailable');};await finishing.focus();
+ assert.match(finishing.find('#wb-runs-note').textContent,/could not be refreshed/);
+ assert.match(finishing.find('#wb-runs-events').textContent,/Stopped during fit/);
+ assert(finishing.state().ready);
+ pass('A terminal transition during a slow activity request fetches final diagnostics; activity errors leave the workbench and saved log usable');
  const temporal=fixtureRun();temporal.result.stages=[{id:'temporal-15s',label:'15-second recording blocks',classes:7,config:{validation:{strategy:'blocked_time',block_seconds:15,gap_seconds:3}},screening:{status:'completed',report_html:'screening/temporal-15s/index.html',result:{folds:[{test_animals:['DT1','DT2','DT5']}]}},cv:{status:'pending'}}];temporal.controls.order=['temporal-15s'];temporal.controls.stages={'temporal-15s':{screening:'run',cv:'run'}};const t=await load({run:temporal});await t.click('[data-wb-action="filter"][data-filter="reviewer"]');assert.match(t.find('#wb-experiment-list').innerHTML,/Evaluated animals \(within-animal split\)/);assert.match(t.find('#wb-design').innerHTML,/within-animal time-block/);assert(!t.find('#wb-design').innerHTML.includes('Quick animal holdout'));assert(!t.find('#wb-design').innerHTML.includes('All animals held out'));await t.click('[data-experiment="temporal-15s"] [data-wb-action="report"][data-phase="screening"]');assert.match(t.find('#wb-report-context').textContent,/within-animal time-block/);assert.match(t.find('#wb-report-title').textContent,/time-block screening/);pass('Temporal reviewer stages identify within-animal block screening and CV, without a false animal-holdout claim');
  const queue=await load();assert.equal(queue.find('#wb-legacy-select').value,legacyId);assert.match(queue.find('#wb-current-progress').innerHTML,/shares Studio/);assert.equal(queue.requests.filter(x=>x.method==='POST').length,0);await queue.click('[data-wb-action="legacy-blocker-pause"]');assert.equal(queue.legacy.status,'pausing');assert(queue.find('[data-wb-action="legacy-blocker-pause"]').disabled);const manual=await load({legacyKind:'validation'});assert.match(manual.find('#wb-current-progress').innerHTML,/advanced run controls/);assert.equal(manual.d.querySelector('[data-wb-action="legacy-blocker-pause"]'),null);assert.equal(manual.d.querySelector('[data-wb-action="legacy-pause"]'),null);pass('An active legacy worker is visible and selected, with an explicit safe pause only for resumable run kinds');
  const limits=await load();limits.find('#wb-threads').value='257';await limits.click('#wb-start');assert.match(limits.find('#wb-error').textContent,/256/);assert.equal(limits.requests.filter(x=>x.url==='/api/workbench/start').length,0);assert.equal(limits.find('#wb-threads').getAttribute('max'),'256');pass('The thread control matches the server range before a run request is sent');
