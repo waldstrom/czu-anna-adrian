@@ -20,6 +20,10 @@ def test_submission_budgets_are_explicit_and_local_calibration_keeps_four_slots(
     resources = apollo._resources(args, inventory, tmp_path)
     assert resources["threads_per_job"] == 48 and resources["gpus"] == [0, 1, 2, 3]
     assert "benchmark" in resources["thread_policy"]
+    args.cpu_budget = 2
+    with pytest.raises(ValueError, match="per selected GPU"):
+        apollo._resources(args, inventory, tmp_path)
+    args.cpu_budget = 192
     cpu_host = {**inventory, "gpus": []}
     with pytest.raises(ValueError, match="cpu-only"):
         apollo._resources(args, cpu_host, tmp_path)

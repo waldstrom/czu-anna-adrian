@@ -126,6 +126,8 @@ def _resources(args, hardware, home):
     gpus = [] if args.cpu_only else (args.gpus if args.gpus is not None else list(visible))
     if not args.cpu_only and not gpus:
         raise ValueError("No visible NVIDIA GPU. Check './apollo.sh doctor --probe', or select --cpu-only explicitly.")
+    if len(gpus) > budget:
+        raise ValueError("Reserve at least one CPU thread per selected GPU, or select fewer GPU indices.")
     if any(index not in visible for index in gpus):
         raise ValueError(f"Requested GPU is unavailable. Visible physical indices: {list(visible)}")
     tuning = read_json(home / "benchmark-defaults.json", {})
@@ -224,7 +226,11 @@ def _prepare(directory, fd):
             for index in resources["gpus"]:
                 if index not in cards or cards[index]["uuid"] != resources["gpu_uuids"][str(index)]:
                     raise RuntimeError(f"Assigned GPU {index} changed since submission. Check the device allocation.")
-                selected.append(cards[index])
+                card = cards[index]
+                if card["free_mib"] < resources["min_free_vram_mib"]:
+                    raise RuntimeError(f"GPU {index} has {card['free_mib']} MiB free before the CUDA fit probe; "
+                                       f"need {resources['min_free_vram_mib']} MiB. Retry when the allocation is available.")
+                selected.append(card)
             progress(f"Verifying XGBoost CUDA fits on {len(selected)} allocated GPUs.")
             with ThreadPoolExecutor(max_workers=min(len(selected), resources["cpu_budget"])) as executor:
                 probes = list(executor.map(probe_device, selected))
