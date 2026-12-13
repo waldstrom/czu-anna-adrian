@@ -183,7 +183,7 @@ def run(argv=None):
         batches[str(animal)] = features
         print(f"  {animal}: {len(features.X):,} labeled targets", flush=True)
     holdouts = animals if args.all_animals else [args.holdout]
-    results, decisions, predicted_tables = [], [], {}
+    results, decisions, predicted_tables, class_scores = [], [], {}, []
     for holdout in holdouts:
         training_parts = [batches[a] for a in animals if a != holdout]
         train = pd.concat([b.X for b in training_parts], ignore_index=True)
@@ -222,6 +222,12 @@ def run(argv=None):
                                 "features_before": len(X_train.columns), "features_selected": len(chosen),
                                 "macro_f1": score["macro_f1"], "accuracy": score["accuracy"],
                                 "mcc": score["mcc"]})
+                for class_row in score["per_class"]:
+                    class_scores.append({"holdout": holdout, "classes": n_classes,
+                                         "variant": variant, "label": class_row["label"],
+                                         "support": class_row["support"], "predicted_support": class_row["predicted_support"],
+                                         "precision": class_row["precision"], "recall": class_row["recall"],
+                                         "f1": class_row["f1"]})
                 for feature in X_train.columns:
                     decisions.append({"holdout": holdout, "classes": n_classes, "variant": variant,
                                       "feature": feature, "retained": feature in chosen,
@@ -235,14 +241,15 @@ def run(argv=None):
     df = pd.DataFrame(results)
     df.to_csv(args.out / "scores.csv", index=False)
     pd.DataFrame(decisions).to_csv(args.out / "feature_decisions.csv", index=False)
+    pd.DataFrame(class_scores).to_csv(args.out / "per_class_scores.csv", index=False)
     pairs = []
     for holdout in holdouts:
         for n_classes in (7, 6):
             row = df[(df.holdout == holdout) & (df.classes == n_classes)].set_index("variant")
-            for variant in VARIANTS:
-                baseline = "no_mag" if variant.startswith("compact_mag") else "full_mag"
-                if baseline == variant:
-                    continue
+            references = {"no_mag": "full_mag", "compact_mag": "no_mag",
+                          "full_mag_corr": "full_mag", "no_mag_corr": "no_mag",
+                          "compact_mag_corr": "compact_mag", "compact_mag_corr_gain": "compact_mag_corr"}
+            for variant, baseline in references.items():
                 pairs.append({"holdout": holdout, "classes": n_classes, "comparison": variant,
                               "reference": baseline,
                               "delta_macro_f1": row.at[variant, "macro_f1"] - row.at[baseline, "macro_f1"],
