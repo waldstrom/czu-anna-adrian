@@ -209,11 +209,27 @@ def test_unavailable_or_incomplete_sensor_comparison_does_not_fabricate_values(t
     assert "pairing pending or unavailable" in next(row["status"] for row in evidence if row["reviewer_comments"] == "C41/C25")
 
 
-def test_current_scope_does_not_request_a_missing_point_one_second_test(tmp_path):
+def test_current_scope_describes_derived_vedba_without_requesting_an_ablation(tmp_path):
+    stages = [stage(name) for name in ("primary", "no-magnetometer", "temporal-15s",
+              "temporal-60s", "window-2s", "window-3s")]
+    manifest = generate_revision_packet(campaign(stages, status="completed"), tmp_path)
+    evidence = read_rows(tmp_path / manifest["reviewer_index"])
+    vedba = next(row for row in evidence if row["reviewer_comments"] == "C24/C29")
+    assert vedba["required_stages"] == "primary"
+    assert vedba["artifacts"] == "revision/manuscript_changes.md"
+    assert "separate contribution was not tested" in vedba["response_guidance"]
+    assert "no-VeDBA" not in (tmp_path / manifest["manuscript"]).read_text()
+    assert {row["stage_id"] for row in read_rows(tmp_path / "revision/paired_sensor_differences.csv")} == {"no-magnetometer"}
+
+
+def test_saved_eight_stage_scope_retains_vedba_test_and_omits_point_one_second_test(tmp_path):
     stages = [stage(name) for name in ("primary", "no-magnetometer", "no-vedba", "temporal-15s",
               "temporal-60s", "window-2s", "window-3s", "axes-only")]
     manifest = generate_revision_packet(campaign(stages, status="completed"), tmp_path)
     evidence = read_rows(tmp_path / manifest["reviewer_index"])
+    vedba = next(row for row in evidence if row["reviewer_comments"] == "C24/C29")
+    assert vedba["required_stages"] == "primary; no-vedba"
+    assert "no-VeDBA" in (tmp_path / manifest["manuscript"]).read_text()
     short = next(row for row in evidence if row["reviewer_comments"] == "C43/C44/C60")
     assert short["required_stages"] == ""
     assert short["status"] == "No 0.1-second output test in current scope; author wording pending"

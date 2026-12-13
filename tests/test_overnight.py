@@ -60,12 +60,15 @@ def test_fixed_plan_prioritizes_unchanged_primary_and_limits_design_choices(tmp_
     create_demo(source)
     plan = overnight.build_plan(source, {"profile": {"recognized": False}}, threads=1)
     assert plan["ok"], plan["errors"]
-    assert [s["id"] for s in plan["stages"][:5]] == ["primary", "no-magnetometer", "no-vedba", "temporal-15s", "temporal-60s"]
-    assert plan["workload"]["core_stages"] == 5
-    assert plan["workload"]["core_model_fits"] == 2318
-    assert plan["workload"]["maximum_model_fits"] == 3599
-    assert plan["workload"]["stages"] == 8
-    assert [s["id"] for s in plan["stages"]] == list(overnight.RETAINED_STAGE_IDS)
+    assert [s["id"] for s in plan["stages"]] == ["primary", "no-magnetometer", "temporal-15s",
+                                                  "temporal-60s", "window-2s", "window-3s"]
+    assert plan["workload"]["core_stages"] == 4
+    assert plan["workload"]["core_model_fits"] == 1891
+    assert plan["workload"]["maximum_model_fits"] == 2745
+    assert plan["workload"]["stages"] == 6
+    assert [s["priority"] for s in plan["stages"]] == list(range(1, 7))
+    assert all(s["config"]["features"]["include_vedba"] for s in plan["stages"])
+    assert not plan["stages"][1]["config"]["features"]["include_magnetometer"]
     assert all(s["config"]["features"]["window_seconds"] >= 1 for s in plan["stages"])
     assert plan["config"]["features"]["window_seconds"] == 1
     assert plan["config"]["other_policy"] == "exclude"
@@ -418,8 +421,12 @@ def test_retirement_ui_preflight_is_cheap_and_cannot_authorize_arbitrary_skips(l
     assert not overnight.valid_scope_amendment(result, read_json(directory / "request.json")["plan"])
 
 
-def test_new_eight_stage_plan_cannot_use_legacy_withdrawal(queue):
+@pytest.mark.parametrize("design", [overnight.fixed_stages, overnight.current_stages])
+def test_six_and_eight_stage_plans_cannot_use_legacy_withdrawal(queue, design):
     directory, _, _, _, _ = queue
+    request = read_json(directory / "request.json")
+    request["plan"]["stages"] = design(request["config"])
+    write_json(directory / "request.json", request)
     assert not overnight.ten_hz_retirement_info(directory)["available"]
     with pytest.raises(ValueError, match="nine-stage"):
         overnight.finalize_without_10hz(directory)

@@ -13,10 +13,14 @@ The failure message identifies status-file replacement; it does not establish a
 numerical XGBoost failure or identify which process or filesystem permission
 prevented replacement.
 
-New overnight plans contain eight stages, retain 2,318 core model fits and have
-3,599 fits including the secondary checks. The advanced reviewer preset also
-omits the 0.1-second output case. Native sensor inputs and the primary 1-second
-analysis retain their definitions.
+The overnight plans tested on December 12 contained eight stages, with 2,318
+core model fits and 3,599 fits including secondary checks. The advanced reviewer
+preset also omitted the 0.1-second output case. Native sensor inputs and the
+primary 1-second analysis retained their definitions.
+
+[Current overnight plans](overnight-revision.md#the-fixed-priorities) have six
+stages. The original eight-stage requirement below still applies when recovering
+an older nine-stage run with the 0.1-second output withdrawn.
 
 ## Verified behavior
 

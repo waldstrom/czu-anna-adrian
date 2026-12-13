@@ -363,13 +363,17 @@ def _results_text(primary, verified, comparisons):
 
 def _evidence(stages, primary, comparisons, links, sensor_comparisons):
     good = {str(stage.get("id")) for stage in stages if _verified(stage)[0]}
+    vedba_test = any(stage.get("id") == "no-vedba" for stage in stages)
     available = "Evidence available; author interpretation pending"
     pending = "Pending evidence or author facts"
     rows = [
         ("C20/C28/C30", "Independent validation, tuning and new smoothing", ["primary"], "primary", "Check isolation and split manifests; upstream processing remains unverified."),
         ("C52/C54/C65", "Matched RF comparison and dependence", ["primary"], "paired_classifier_differences.csv", "Equivalent declared tuning effort; recorded matched comparisons only."),
         ("C41/C25", "Magnetometer contribution", ["primary", "no-magnetometer"], "sensitivity_metrics.csv", "Full sensors versus no magnetometer; support differences prevent automatic pairing."),
-        ("C24/C29", "VeDBA contribution and feature definitions", ["primary", "no-vedba"], "sensitivity_metrics.csv", "VeDBA removal is a sensitivity; describe its actual computation."),
+        (("C24/C29", "VeDBA contribution and feature definitions", ["primary", "no-vedba"], "sensitivity_metrics.csv", "VeDBA removal is a sensitivity; describe its actual computation.")
+         if vedba_test else
+         ("C24/C29", "VeDBA derivation and feature definitions", ["primary"], "manuscript_changes.md",
+          "Describe how the model derives VeDBA from acceleration within each partition. Its separate contribution was not tested.")),
         ("C28/C56/C57/C64", "Contiguous temporal validation", ["temporal-15s", "temporal-60s"], "sensitivity_metrics.csv", "Within-animal temporal tests do not establish unseen-animal or whole-bout independence."),
         ("C43/C44/C60", "Single-sample windows and moments", ["window-0p1s"], "sensitivity_metrics.csv", "Optional sensitivity; inspect sample counts and undefined moments, especially with reconstructed timing."),
         ("C42/C45/C63", "Epoch durations and computational cost", ["window-2s", "window-3s"], "sensitivity_metrics.csv", "Recorded elapsed timings only; no fabricated 100-fold speed claim."),
@@ -394,7 +398,7 @@ def _evidence(stages, primary, comparisons, links, sensor_comparisons):
                         "concerns by describing sample counts and moment definitions for retained epochs, and "
                         "removing unsupported short-epoch claims. Withdrawal does not establish that the "
                         "reviewer comments are resolved.")
-        if comments in {"C41/C25", "C24/C29"}:
+        if comments == "C41/C25" or (comments == "C24/C29" and vedba_test):
             path += "; revision/paired_sensor_differences.csv"
             sensor_id = "no-magnetometer" if comments == "C41/C25" else "no-vedba"
             paired = any(row.get("stage_id") == sensor_id and row.get("status") == "completed" for row in sensor_comparisons)
@@ -487,6 +491,8 @@ def generate_revision_packet(result: dict, out: Path) -> dict:
         if _inside(out, "scope_amendment.json", file=True):
             files.append({"path": "scope_amendment.json", "label": "Recorded withdrawal and original stage history"})
     short_epoch_scope = _short_epoch_scope(stages)
+    sensitivities = ("no-magnetometer, no-VeDBA and temporal" if any(stage.get("id") == "no-vedba" for stage in stages)
+                     else "no-magnetometer and temporal")
     checklist = "\n".join(f"- [ ] **{comments}:** {text}" for comments, text in AUTHOR_TASKS)
     manuscript = (f"# Minimal manuscript revision draft\n\n{banner}"
         f"Campaign state: **{result.get('status', 'pending')}**. {progress}\n\n"
@@ -511,7 +517,7 @@ def generate_revision_packet(result: dict, out: Path) -> dict:
         "## Minimum edits to the existing paper\n\n"
         "1. Replace the random-split validation paragraph and unsupported rationale against animal holdouts.\n"
         "2. Replace headline performance, RF comparison, confusion matrices and per-class values from verified primary outputs.\n"
-        "3. Add the no-magnetometer, no-VeDBA and temporal sensitivities, preferably in the supplement.\n"
+        f"3. Add the {sensitivities} sensitivities, preferably in the supplement.\n"
         "4. Distinguish acquisition rate from feature epoch; reconcile smoothing and feature definitions.\n"
         "5. Narrow transferability and Other-class claims, and complete observation provenance and release details.\n\n"
         f"## Author facts and final checks still required\n\n{checklist}\n")

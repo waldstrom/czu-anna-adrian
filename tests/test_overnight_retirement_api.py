@@ -203,5 +203,11 @@ def test_automatic_presets_remove_point_one_outputs_but_keep_native_input_rate()
     for plan in (default_plan(), template):
         assert plan["temporal_windows"] == [1, 2, 3]
         assert 10 in plan["acquisition_hz"]
+        assert plan["sensor_ablations"] == ["without_magnetometer"]
     assert overnight.fixed_config()["features"]["target_hz"] == 10
-    assert len(overnight.fixed_stages(overnight.fixed_config())) == 8
+    current = overnight.current_stages(overnight.fixed_config())
+    assert len(current) == 6
+    assert all(s["config"]["features"]["include_vedba"] for s in current)
+    legacy = overnight.fixed_stages(overnight.fixed_config())
+    assert [s["id"] for s in legacy] == list(overnight.RETAINED_STAGE_IDS)
+    assert [s["id"] for s in legacy if not s["config"]["features"]["include_vedba"]] == ["no-vedba", "axes-only"]

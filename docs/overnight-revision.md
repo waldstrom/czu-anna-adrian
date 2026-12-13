@@ -1,4 +1,8 @@
-# One-click overnight manuscript revision
+# Original overnight manuscript revision
+
+The [experiment workbench](quick-workbench.md) is the recommended route for
+the six- and seven-class paper comparisons. This page describes the separate
+fixed seven-class revision queue and its saved runs.
 
 The overnight page runs a fixed, prioritized revision plan. It preserves the
 paper's XGBoost approach and generates the evidence needed to answer the main
@@ -47,15 +51,16 @@ UI choices.
 | --- | --- | --- |
 | 1 | **Primary 1-second XGBoost and Random Forest** | Leave-one-animal-out evaluation, identical held-out observations, nested grouped tuning, complete per-class and per-animal results, and the matched classifier comparison. |
 | 2 | **No magnetometer** | The reviewer's requested sensor contribution test, retaining acceleration and its derived VeDBA. |
-| 3 | **No VeDBA** | The contribution of the derived activity measure, retaining the recorded sensor axes. |
-| 4 | **15-second temporal blocks** | A prespecified test on held-out time chunks within represented individuals. |
-| 5 | **60-second temporal blocks** | A longer-block sensitivity to the temporal sampling choice. |
-| 6–8 | **2-second and 3-second epochs; acceleration axes only** | Lower-priority supplementary results, run after the core evidence. |
+| 3 | **15-second temporal blocks** | A prespecified test on held-out time chunks within represented individuals. |
+| 4 | **60-second temporal blocks** | A longer-block sensitivity to the temporal sampling choice. |
+| 5–6 | **2-second and 3-second epochs** | Lower-priority supplementary results, run after the core evidence. |
 
-The queue contains **eight stages**, with **2,318 core fits** and **3,599 fits**
-including all secondary checks. The study team withdrew the 0.1-second output
-sensitivity on December 12, 2026. It is absent from both automatic presets;
-the input sensor sampling configuration is unchanged.
+The queue contains **six stages**, with **1,891 core fits** and **2,745 fits**
+including all secondary checks. All stages recompute VeDBA from acceleration
+inside each partition. A separate VeDBA column is optional. New plans omit the
+VeDBA-removal and acceleration-axes-only studies. Existing plans retain their
+original stages for reproducibility. The 0.1-second output sensitivity remains
+withdrawn and the input sensor sampling configuration is unchanged.
 
 The primary stage compares both classifiers. Sensitivities use XGBoost. Each
 configured model uses **20 hyperparameter trials and three grouped inner folds**.
@@ -280,12 +285,12 @@ Report denominators and rare-class support. An absent class stays absent.
 epochs or changing temporal splits can change eligible test support. The packet
 does not subtract cross-stage scores and label the result a paired effect. The
 engine's matched primary classifier comparison is exported as paired evidence.
-For no-magnetometer, no-VeDBA and acceleration-axes-only tasks, a separate table
-also reports paired sensor differences when the runner has strictly verified
+For the magnetometer comparison, a separate table reports paired sensor
+differences when the runner has strictly verified
 identical held-out window identifiers and labels. The direction is candidate
 XGBoost minus primary XGBoost. An unavailable match keeps its reason and no effect
-estimate. Temporal and epoch-duration scenarios are never paired by this packet;
-the ordinary sensitivity table remains descriptive.
+estimate. Earlier plans also retain the paired sensor studies specified at the
+time. Temporal and epoch-duration scenarios remain descriptive.
 
 **Intervals are conditional.** Where available, the existing animal-cluster
 bootstrap resamples fixed out-of-fold predictions. It does not refit the models

@@ -30,7 +30,7 @@ def default_plan() -> dict:
     return {"temporal_windows": [1.0, 2.0, 3.0],
             "acquisition_hz": [10.0, 5.0, 2.0, 1.0],
             "feature_sets": ["combined", "acceleration", "invariant"],
-            "sensor_ablations": ["without_magnetometer", "without_vedba", "without_both"],
+            "sensor_ablations": ["without_magnetometer"],
             "pose_addition": True, "other_policies": [], "temporal_holdout": False,
             "skip_invalid": False, "allow_preprocessed_rate_diagnostic": False,
             "rate_filter_policy": "preserve_duration"}
@@ -261,7 +261,8 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
             flags = effective_sensor_flags(base)
             if not all(flags.values()):
                 issues.append("Magnetometer/VeDBA removal comparisons require a baseline containing both feature families. Enable both in the baseline (use combined or invariant representation), or deselect this comparison. Already absent predictors cannot be removed again to estimate an effect.")
-            notes.append("This is a declared removal from the full baseline: magnetometer, derived VeDBA, or both. Acceleration axes, timing, holdout groups and tuning budgets remain fixed. VeDBA is an acceleration-derived representation, not an additional independent sensor.")
+            notes.append("Acceleration axes, timing, holdout groups and tuning budgets remain fixed. "
+                         "When enabled, VeDBA is computed from acceleration within each partition.")
         if group == "processed_rate":
             if not settings["allow_preprocessed_rate_diagnostic"]:
                 issues.append("Raw-acquisition sensitivity requires raw recordings. The input is preprocessed; enable the explicitly labelled processed-input diagnostic or leave this reviewer requirement pending.")
@@ -383,8 +384,8 @@ def plan_experiments(path, base_config=None, plan=None) -> dict:
         result["plan_id"] = _fingerprint({"source_sha256": source_info["sha256"], "config": base, "plan": settings})
     result["limitations"] = [
         "The plan is fixed before model fitting. Scenario results are sensitivity analyses, not an automatic selection or confirmation of the best outer-test configuration.",
-        "Temporal, rate, representation and pose variants change one declared setting around the baseline. The explicit magnetometer/VeDBA ablations additionally include removal of both families, forming the four prespecified sensor combinations. This is not a Cartesian grid of all settings; equivalent evaluations reuse one run.",
-        "Magnetometer/VeDBA ablations keep the acceleration representation, temporal support, holdout groups and tuning budgets fixed. Removing VeDBA tests a derived feature family, not removal of independent acceleration information.",
+        "Temporal, rate, representation and pose variants change one declared setting around the baseline. Equivalent evaluations reuse one run.",
+        "The selected sensor comparisons keep the acceleration representation, temporal support, holdout groups and tuning budgets fixed. VeDBA is derived from acceleration when enabled.",
         "The temporal block length is a prespecified interval (15 seconds by default), not an observed biological bout boundary. Separate gaps and partition-local processing prevent shared processing across held-out boundaries, but do not certify independence of neighboring behaviors.",
         "Only the prespecified baseline can receive an optional final all-data deployment fit; variant fits are used for evaluation only.",
         "Window changes also change stride and potentially retained labels and class balance. Native window metrics and common annotated-time metrics answer different questions.",

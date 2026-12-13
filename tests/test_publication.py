@@ -340,6 +340,7 @@ def test_sensor_removal_tables_keep_exact_flags_effects_and_pairing(campaign_run
     assert all(str(value).lower() == "true" for value in effects["paired_eligible"])
     figures = {item["id"]: item for item in campaign_run["manifest"]["figures"]}
     assert all(figures[key]["status"] == "generated" for key in ["S25", "S26"])
+    assert figures["S25"]["title"] == "Magnetometer removal"
     assert "CT18" in figures["S26"]["data_tables"]
 
 

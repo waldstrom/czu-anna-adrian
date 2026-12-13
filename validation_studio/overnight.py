@@ -133,6 +133,14 @@ def fixed_stages(base):
     return result
 
 
+def current_stages(base):
+    """Keep the original eight-stage definition intact for saved-plan recovery."""
+    active = [stage for stage in fixed_stages(base) if stage["id"] not in {"no-vedba", "axes-only"}]
+    for priority, stage in enumerate(active, 1):
+        stage["priority"] = priority
+    return active
+
+
 def build_plan(path, dataset=None, *, threads=None):
     from .engine import _prepare, _eligible, _folds, _fold_summary
     from .experiments import _count_windows
@@ -157,7 +165,7 @@ def build_plan(path, dataset=None, *, threads=None):
                 folds.append(summary)
         except ValueError as exc:
             errors.append(str(exc))
-    stages = fixed_stages(config)
+    stages = current_stages(config)
     source = {"sha256": audit.get("file_info", {}).get("sha256") or digest(path),
               "filename": dataset.get("filename", path.name), "bytes": path.stat().st_size}
     assumptions = [
@@ -172,7 +180,7 @@ def build_plan(path, dataset=None, *, threads=None):
     if config.get("timestamp_policy") == "uniform_within_second":
         assumptions.append("Authorized time reconstruction: rows are evenly distributed within each recorded second using observed row counts. Repetitions and overlaps are retained and audited by source line; entire source-second buckets stay within one split. Assigned times do not verify physical 10-Hz or 1-Hz acquisition.")
     assumptions.append("There is no acquisition-rate experiment in this deadline-focused queue. Describe 1-second behavioral output; physical low-rate acquisition and battery-life claims remain unsupported.")
-    assumptions.append("The 0.1-second output sensitivity was withdrawn by study-team decision. The fixed queue contains eight stages; source sensor rows and the primary 1-second analysis are unchanged.")
+    assumptions.append("The study team withdrew the 0.1-second output sensitivity. All six stages retain VeDBA computed from acceleration. The sensor comparison removes only magnetometry.")
     if config.get("animal_id_policy") == "logger_individual_suffix":
         assumptions.append("The established study identity mapping is retained: DT suffix identifies the biological animal; the prefix identifies logger hardware. Neither is a predictor.")
     identity = analysis_identity()
@@ -564,7 +572,7 @@ def update_sensor_comparisons(result, out, *, progress=None, check_cancel=None):
         return
     recorded = result.setdefault("sensor_comparisons", [])
     present = {item["stage_id"] for item in recorded}
-    identifiers = ("no-magnetometer", "no-vedba", "axes-only")
+    identifiers = [key for key in ("no-magnetometer", "no-vedba", "axes-only") if key in by_id]
     baseline = None
     for index, identifier in enumerate(identifiers):
         if check_cancel:

@@ -237,22 +237,23 @@ def _sensor_removal_outputs(bundle, frames, scenarios, baseline_id, labels):
     ids = {baseline_id, *[s["id"] for s in requested]}
     native = frames["scenario_metrics.csv"]
     selected = native.loc[native["scenario_id"].isin(ids)].copy() if "scenario_id" in native else pd.DataFrame()
-    caption = ("Prespecified full baseline and removal of magnetometer, derived VeDBA, or both. "
-        "Effective inclusion flags and generated candidate-feature counts identify each fitted condition; "
-        "per-fold removal of entirely missing columns is recorded in feature diagnostics. Acceleration inputs, "
-        "representation, timing, held-out groups and tuning budgets are held fixed. VeDBA is derived "
-        "from acceleration, so removing it tests a feature representation rather than an independent sensor. "
-        "The combined removal changes two families; no additive or causal effect is assumed. "
-        "Only completed conditions are shown; requested but uncompleted arms remain visible in CT01.")
+    mag_only = all(s["include_magnetometer"] is False and s["include_vedba"] is True
+                   for s in _configuration_rows(requested))
+    title = "Magnetometer removal" if mag_only else "Selected sensor-feature removals"
+    description = ("Both conditions retain VeDBA computed from acceleration. Only magnetometer features change."
+                   if mag_only else "The inclusion flags identify each selected removal. VeDBA derives from acceleration.")
+    caption = (description + " Acceleration inputs, representation, timing, held-out groups and tuning budgets "
+        "are held fixed. Per-fold feature diagnostics record entirely missing columns. Only completed "
+        "conditions are shown. CT01 lists all requested conditions.")
     observed_ids = set(selected["scenario_id"]) if "scenario_id" in selected else set()
     has_comparison = baseline_id in observed_ids and bool(observed_ids - {baseline_id})
-    bundle.table("CT17", "Magnetometer and VeDBA removal: design and native performance", selected,
+    bundle.table("CT17", title + " – design and native performance", selected,
         caption + " " + NATIVE, reviewers=[8,9,10,16,23], sources=["scenario_metrics.csv", "configuration_matrix.csv"],
         status="generated" if has_comparison else "pending", reason=None if has_comparison else "Complete the reference and a requested removal condition before interpreting their effects.")
     if has_comparison:
-        _ablation(bundle, selected, "S25", "Magnetometer and VeDBA removal", [8,9,10,16,23], caption, labels)
+        _ablation(bundle, selected, "S25", title, [8,9,10,16,23], caption, labels)
     else:
-        bundle.pending_figure("S25", "Magnetometer and VeDBA removal", "No completed reference/removal comparison is available.", reviewers=[8,9,10,16,23])
+        bundle.pending_figure("S25", title, "No completed reference/removal comparison is available.", reviewers=[8,9,10,16,23])
     for item in bundle.manifest["figures"]:
         if item["id"] == "S25":
             item.setdefault("data_tables", []).append("CT17")
@@ -263,7 +264,7 @@ def _sensor_removal_outputs(bundle, frames, scenarios, baseline_id, labels):
     if not effects.empty and set(keys).issubset(support) and set(keys).issubset(effects):
         evidence_columns = keys + [name for name in support.columns if name not in effects.columns]
         effects = effects.merge(support[evidence_columns], on=keys, how="left", validate="many_to_one")
-    bundle.table("CT18", "Class F1 effects of magnetometer and VeDBA removal", effects,
+    bundle.table("CT18", title + " – class F1 differences", effects,
         caption + " " + COMMON + " " + UNCERTAINTY, reviewers=[9,10,13,16,23], sources=["paired_class_effects.csv", "support_comparisons.csv"],
         status="generated" if not effects.empty else "pending", reason="No eligible paired class-F1 effects are available.")
     if effects.empty:
