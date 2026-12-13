@@ -19,7 +19,7 @@ For each animal, divide its annotated seconds in each of the seven modeled behav
 
 The default is one test animal. If the analyst requests two or three, minimize the sum of individual distances. Each candidate must leave at least two animals and all observed behavior labels in training. Reduce the requested count if necessary. Break ties by greater class coverage, more labelled time and then stable animal ID. The frozen ranking includes every animal with positive modeled support. Raw annotation support may exceed pure one-second support. An animal can have typical behavior proportions and atypical sensor measurements.
 
-For revised CSV SHA-256 `e9e1a8f8e892338e3827b7988316f4bd0e2f09df02386e715e8bda130de0d498`, the closest is DT5 (0.27628), followed by DT7 (0.30501). The raw source retains all 3,392,375 rows. DT5 supplies 28,357 of the 103,135 eligible target seconds.
+For revised CSV SHA-256 `e9e1a8f8e892338e3827b7988316f4bd0e2f09df02386e715e8bda130de0d498`, the closest is DT5 (0.27628), followed by DT7 (0.30501). The raw source retains all 3,392,375 rows. DT5 supplies 28,357 of the 103,135 eligible target seconds. The [DT5 screening results](paper-screen-dt5.md) give the observed differences, class support and selection decision for this input.
 
 ## What is compared
 

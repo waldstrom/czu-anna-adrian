@@ -36,7 +36,7 @@ No previous successful run is required. The launcher opens `/overnight.html`; th
 
 The default budget is 12 trials with three grouped inner folds, seven outer animal holdouts and a separate all-data tuning run. Each retained model costs up to 296 fits. The default plan retains 12 model/task combinations plus up to two exploratory combinations, for 3,552 to 4,144 fits after screening. Turning off feature selection retains all 20 combinations. Per-fold feature construction, importance and plotting add computation. The launch settings allow an explicit trial count.
 
-[Design and statistics](docs/quick-workbench.md) · [Feature formulas](docs/feature-hypotheses.md) · [Model archives](docs/inference-bundles.md) · [Software verification](docs/workbench-verification.md)
+[DT5 screening results](docs/paper-screen-dt5.md) · [Design and statistics](docs/quick-workbench.md) · [Feature formulas](docs/feature-hypotheses.md) · [Model archives](docs/inference-bundles.md) · [Software verification](docs/workbench-verification.md)
 
 ## Original overnight manuscript revision
 

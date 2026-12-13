@@ -18,7 +18,7 @@ These are candidate counts. Within each fit, columns that are entirely unavailab
 
 ## Optional additions to Motion
 
-The three candidates test whether local direction changes separate quiet behaviors, whether short raw peaks and rhythm improve discrimination of fast movements, and whether combining them improves on either addition alone.
+The first three candidates test whether local direction changes separate quiet behaviors, whether short raw peaks and rhythm improve discrimination of fast movements, and whether combining them improves on either addition alone.
 
 **Relative posture** adds eight predictors, giving 148 candidates. At both 3 and 10 seconds, normalize the static acceleration vector at each sample to a unit direction. Omit vectors with norm at most 1e-12. Form three means of these directions from the one-second center, the earlier flank and the later flank. The flanks exclude center samples. Calculate four statistics at each scale.
 
@@ -28,6 +28,8 @@ The three candidates test whether local direction changes separate quiet behavio
 4. Fraction of filtered dynamic acceleration energy parallel to the local static direction, using valid directions. This is the sum of squared scalar projections divided by the sum of squared vector norms.
 
 Each direction mean needs at least two usable samples. Angles involving a zero direction and ratios with zero denominators are undefined. Directions are sensor measurements. Anatomical interpretation would require independent calibration.
+
+**Relative posture without magnetometry** adds the same eight acceleration-derived predictors to the 99-column Motion reference without magnetic inputs. The matched comparison therefore has 107 vs 99 features. This follow-up was motivated by the exploratory DT5 screen. Its effect remains exploratory in the paper table.
 
 **Raw gait peaks and rhythm** adds ten predictors, giving 150 candidates. The existing 140 predictors continue to use filtered inputs. At both 1 and 3 seconds, calculate four sample statistics.
 
