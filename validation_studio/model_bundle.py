@@ -71,12 +71,12 @@ def export_inference_bundle(out, config, fits, classes, environment, input_sha25
         files[asset] = out / asset
     # Embedded source follows the training implementation, including any
     # optional feature variants. No source recordings or fold models are copied.
-    for name in ("__init__", "engine", "features", "metrics", "motion_features", "multitemporal_features"):
+    for name in ("__init__", "engine", "features", "feature_parallel", "metrics", "motion_features", "multitemporal_features"):
         files[f"validation_studio/{name}.py"] = root / f"{name}.py"
     files["predict.py"] = Path(__file__).resolve()
 
     packages = environment["packages"]
-    deps = ["numpy", "pandas", "scipy", "scikit-learn", "joblib"]
+    deps = ["numpy", "pandas", "scipy", "scikit-learn", "joblib", "psutil"]
     if "xgboost" in models:
         deps.append("xgboost-cpu" if packages.get("xgboost-cpu") else "xgboost")
     requirements = "".join(f"{name}=={packages[name]}\n" for name in deps if packages.get(name))

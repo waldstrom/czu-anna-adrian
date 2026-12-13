@@ -357,3 +357,20 @@ class MultitemporalModelIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_shared_moment_tree_produces_exact_results_across_parallel_window_boundaries():
+    rng = np.random.default_rng(932)
+    count = 8300
+    starts = np.arange(count, dtype=np.int64) * 500_000_000
+    centers = starts[:-1:2]
+    args = (starts, starts + 500_000_000, rng.normal(size=(count, 3)) + 1e10,
+            rng.normal(size=(count, 3)), rng.random(count), centers, centers + NS)
+    serial = build_context_features(*args)
+    parallel = build_context_features(*args, workers=2)
+    for reference, actual in zip(serial[:2], parallel[:2]):
+        assert reference.keys() == actual.keys()
+        for column in reference:
+            np.testing.assert_array_equal(reference[column], actual[column])
+    for reference, actual in zip(serial[2:], parallel[2:]):
+        np.testing.assert_array_equal(reference, actual)

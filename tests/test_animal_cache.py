@@ -95,3 +95,39 @@ def test_engine_preserves_oof_predictions_inner_checks_and_final_fit(source, mon
     for filename in ("predictions_oof.csv", "tuning_trials.csv", "feature_diagnostics.json",
                      "partition_isolation.json", "split_summary.json"):
         assert (fast/filename).read_bytes() == (plain/filename).read_bytes(), filename
+
+
+@pytest.mark.parametrize("augment", [False, True])
+def test_parallel_runs_match_serial_for_unordered_partition_with_gaps(source, monkeypatch, augment):
+    from validation_studio import features
+
+    _, canonical, config = source
+    config["features"].update(multitemporal="context_v1", motion="motion_v1",
+                              relative_posture=True, raw_gait=True)
+    config["label_pooling"] = "locomotion"
+    config["training"]["rare_phase_augmentation"] = augment
+    rows = canonical.drop(canonical.index[[51, 82, 125]]).sample(frac=1, random_state=42)
+    expected = extract_features(rows, config, training=True)
+    config["tuning"]["threads"] = 4
+    monkeypatch.setattr(features, "_MIN_ROWS_PER_WORKER", 16)
+    monkeypatch.setattr(features, "_MIN_PARALLEL_RUN_ROWS", 1)
+    monkeypatch.setattr(features, "feature_budgets", lambda budget, longest: (budget, budget))
+    actual = extract_features(rows, config, training=True)
+    pd.testing.assert_frame_equal(actual.X, expected.X, check_exact=True)
+    pd.testing.assert_frame_equal(actual.meta, expected.meta, check_exact=True)
+    np.testing.assert_array_equal(actual.y, expected.y)
+    assert actual.diagnostics == expected.diagnostics
+    assert engine._verify_feature_isolation(rows, actual, config)["passed"]
+
+
+def test_feature_worker_budget_shrinks_with_memory_and_longer_runs(monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+    from validation_studio.feature_parallel import feature_budgets
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=16 * 1024**3))
+    assert feature_budgets(128, 2_000_000) == (64, 2)
+    assert feature_budgets(3, 200_000) == (3, 3)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=1024))
+    assert feature_budgets(128, 2_000_000) == (1, 1)

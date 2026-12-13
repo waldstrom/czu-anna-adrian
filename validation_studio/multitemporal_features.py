@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .feature_parallel import bounded_map
+
 
 CONTEXT_SECONDS = (3, 10, 30)
 VECTOR_NORM_EPS = 1e-12
@@ -165,9 +167,15 @@ class _DurationMoments:
         self.weights[leaves] = (ends-starts)/1e9
         self.anchor[leaves] = np.arange(n)
         level = self.size // 2
+        occupied = n
         while level:
-            parent = np.arange(level, 2*level)
-            left, right = 2*parent, 2*parent+1
+            # Valid leaves occupy a contiguous prefix. Read its alternating
+            # children through views and leave the padded tail zero-initialized.
+            occupied = (occupied + 1) // 2
+            parent = slice(level, level + occupied)
+            stop = 2 * (level + occupied)
+            left = slice(2 * level, stop, 2)
+            right = slice(2 * level + 1, stop, 2)
             a, b = self.weights[left], self.weights[right]
             total = a+b
             ratio = np.divide(b, total, out=np.zeros_like(b), where=total > 0)
@@ -179,11 +187,11 @@ class _DurationMoments:
             self.m2[parent] = self.m2[left]+self.m2[right]+delta**2*(a*ratio)[:,None]
             empty_left = a == 0
             if empty_left.any():
-                self.anchor[parent[empty_left]] = self.anchor[right[empty_left]]
-                self.offset[parent[empty_left]] = self.offset[right[empty_left]]
+                np.copyto(self.anchor[parent], self.anchor[right], where=empty_left)
+                np.copyto(self.offset[parent], self.offset[right], where=empty_left[:, None])
             level //= 2
 
-    def query(self, left_ns, right_ns):
+    def query(self, left_ns, right_ns, *, include_variance=True):
         left_ns = np.clip(np.asarray(left_ns, dtype=np.int64), self.starts[0], self.ends[-1])
         right_ns = np.clip(np.asarray(right_ns, dtype=np.int64), self.starts[0], self.ends[-1])
         if left_ns.shape != right_ns.shape or left_ns.ndim != 1:
@@ -192,7 +200,7 @@ class _DurationMoments:
         weight = np.zeros(n)
         anchor = np.zeros(n, dtype=np.int64)
         offset = np.zeros((n, self.values.shape[1]))
-        m2 = np.zeros_like(offset)
+        m2 = np.zeros_like(offset) if include_variance else None
         valid = right_ns > left_ns
         first = np.minimum(np.searchsorted(self.ends, left_ns, side="right"), len(self.starts)-1)
         last = np.maximum(0, np.searchsorted(self.starts, right_ns, side="left")-1)
@@ -200,17 +208,24 @@ class _DurationMoments:
         def merge(indices, extra_weight, extra_anchor, extra_offset, extra_m2):
             if not len(indices):
                 return
-            total = weight[indices]+extra_weight
+            old_weight = weight[indices]
+            total = old_weight+extra_weight
             ratio = np.divide(extra_weight, total, out=np.zeros_like(extra_weight), where=total > 0)
             delta = ((self.values[extra_anchor]-self.values[anchor[indices]]) +
                      (extra_offset-offset[indices]))
-            empty = weight[indices] == 0
-            m2[indices] += extra_m2+delta**2*(weight[indices]*ratio)[:,None]
+            empty = old_weight == 0
+            if include_variance:
+                m2[indices] += extra_m2+delta**2*(old_weight*ratio)[:,None]
             offset[indices] += delta*ratio[:,None]
             if empty.any():
                 anchor[indices[empty]] = extra_anchor[empty]
                 offset[indices[empty]] = np.broadcast_to(extra_offset, (len(indices), self.values.shape[1]))[empty]
             weight[indices] = total
+
+        def merge_nodes(selected, nodes):
+            if len(selected):
+                merge(selected, self.weights[nodes], self.anchor[nodes], self.offset[nodes],
+                      self.m2[nodes] if include_variance else None)
 
         # Only complete interior sample intervals go through the tree.
         left = np.where(valid, first+1, 0)+self.size
@@ -218,23 +233,25 @@ class _DurationMoments:
         while np.any(left < right):
             selected = np.flatnonzero((left < right) & ((left & 1) == 1))
             nodes = left[selected]
-            merge(selected, self.weights[nodes], self.anchor[nodes], self.offset[nodes], self.m2[nodes])
+            merge_nodes(selected, nodes)
             left[selected] += 1
             selected = np.flatnonzero((left < right) & ((right & 1) == 1))
             right[selected] -= 1
             nodes = right[selected]
-            merge(selected, self.weights[nodes], self.anchor[nodes], self.offset[nodes], self.m2[nodes])
+            merge_nodes(selected, nodes)
             left //= 2
             right //= 2
         selected = np.flatnonzero(valid)
         edge_weight = (np.minimum(right_ns[selected], self.ends[first[selected]])-left_ns[selected])/1e9
-        merge(selected, edge_weight, first[selected], np.zeros((len(selected), self.values.shape[1])), 0)
+        merge(selected, edge_weight, first[selected], 0., 0.)
         selected = np.flatnonzero(valid & (last > first))
         edge_weight = (right_ns[selected]-np.maximum(left_ns[selected], self.starts[last[selected]]))/1e9
-        merge(selected, edge_weight, last[selected], np.zeros((len(selected), self.values.shape[1])), 0)
+        merge(selected, edge_weight, last[selected], 0., 0.)
         mean = self.values[anchor]+offset
-        variance = np.divide(m2, weight[:,None], out=np.full_like(m2, np.nan), where=weight[:,None] > 0)
         mean[weight == 0] = np.nan
+        if not include_variance:
+            return mean, None, weight
+        variance = np.divide(m2, weight[:,None], out=np.full_like(m2, np.nan), where=weight[:,None] > 0)
         return mean, np.maximum(variance, 0), weight
 
 
@@ -264,7 +281,7 @@ def _vector_angles(first, second):
 
 
 def build_context_features(sample_starts, sample_ends, acceleration, magnetometry,
-                           vedba, window_starts, window_ends, *, widths=CONTEXT_SECONDS):
+                           vedba, window_starts, window_ends, *, widths=CONTEXT_SECONDS, workers=1, check_cancel=None):
     """Return predictor arrays, coverage metadata, and sensor support indices.
 
     Context support indices refer to the supplied *filtered/derived* signals.
@@ -294,7 +311,37 @@ def build_context_features(sample_starts, sample_ends, acceleration, magnetometr
              for x, n, ok in zip(vectors, norms, valid)]
     moments = _DurationMoments(starts, ends, np.column_stack([vedba, *norms, *vectors]))
     directions = _DurationIntegral(starts, ends, np.column_stack([*units, *valid]))
-    center_mean, _, _ = moments.query(center_starts, center_ends)
+    def summarize(span):
+        return _context_block(starts, ends, moments, directions, center_starts[span], center_ends[span],
+                              with_mag, widths)
+
+    # All blocks share the single run's central-moment tree and integrals.
+    # Only independent target windows are scheduled, preserving every query's
+    # numerical reduction order even at recording or annotation boundaries.
+    count = len(center_starts)
+    workers = min(workers, max(1, count // 2048))
+    if workers <= 1:
+        return summarize(slice(None))
+    block_size = min(4096, (count + workers - 1) // workers)
+    spans = [slice(start, min(start + block_size, count)) for start in range(0, count, block_size)]
+    features, metadata = {}, {}
+    support_first = np.empty(count, dtype=np.int64)
+    support_last = np.empty(count, dtype=np.int64)
+    for span, block in zip(spans, bounded_map(summarize, spans, workers)):
+        if check_cancel:
+            check_cancel()
+        for target, columns in ((features, block[0]), (metadata, block[1])):
+            for key, values in columns.items():
+                if key not in target:
+                    target[key] = np.empty(count, dtype=values.dtype)
+                target[key][span] = values
+        support_first[span], support_last[span] = block[2:]
+    return features, metadata, support_first, support_last
+
+
+def _context_block(starts, ends, moments, directions, center_starts, center_ends, with_mag, widths):
+    vector_count = 2 if with_mag else 1
+    center_mean, _, _ = moments.query(center_starts, center_ends, include_variance=False)
     midpoint = center_starts+(center_ends-center_starts)//2
     features, metadata = {}, {}
     support_first = np.full(len(midpoint), len(starts)-1, dtype=np.int64)
@@ -303,18 +350,18 @@ def build_context_features(sample_starts, sample_ends, acceleration, magnetometr
         half_ns = width*1_000_000_000//2
         left, right = np.maximum(starts[0], midpoint-half_ns), np.minimum(ends[-1], midpoint+half_ns)
         mean, variance, _ = moments.query(left, right)
-        early, _, _ = moments.query(left, midpoint)
-        late, _, _ = moments.query(midpoint, right)
+        early, _, _ = moments.query(left, midpoint, include_variance=False)
+        late, _, _ = moments.query(midpoint, right, include_variance=False)
         integrals = directions.query(left, right)
         values = {
             "vedba_mean": mean[:,0], "vedba_std": np.sqrt(variance[:,0]),
             "vedba_half_change": late[:,0]-early[:,0],
         }
         for i, sensor in enumerate(("acc", "mag") if with_mag else ("acc",)):
-            weights = integrals[:, 3*len(vectors)+i]
+            weights = integrals[:, 3*vector_count+i]
             unit_mean = np.divide(integrals[:, 3*i:3*i+3], weights[:, None],
                                   out=np.full((len(left), 3), np.nan), where=weights[:, None] > 0)
-            offset = 1 + len(vectors) + 3*i
+            offset = 1 + vector_count + 3*i
             axes = slice(offset, offset + 3)
             values.update({
                 sensor+"_magnitude_mean": mean[:, i+1],

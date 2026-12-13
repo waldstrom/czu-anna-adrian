@@ -1,5 +1,6 @@
 # Separate, supported environment for the reviewer revision workflow.
 # xgboost-cpu avoids a multi-GB CUDA dependency on Windows/Linux x86-64.
+psutil>=5.9,<8
 numpy>=2.0,<3
 pandas>=2.2,<3
 scipy>=1.14,<2

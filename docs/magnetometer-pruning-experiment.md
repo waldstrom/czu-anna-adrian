@@ -6,7 +6,22 @@
 
 The earlier [feature correlation atlas](https://github.com/waldstrom/czu-anna-adrian/tree/analysis/feature-correlations-20261212/analysis/feature-correlations) contains 40,300 one-second context windows from 420,000 raw measurements across seven deer. Of the 104 candidate Local + Context features, 81/5356 distinct pairs had |pooled Pearson r| >= 0.90. An independent exploratory deterministic greedy check of the **pooled Pearson** matrix retained 89/104 columns at |r| < 0.98, 82/104 at |r| < 0.95, and 73/104 at |r| < 0.90. The **within-animal** Pearson matrix retained 90, 85 and 72, respectively, with the same simple ranking. These are *descriptive* numbers for the previously saved sample, not results from the new training-only selection algorithm below, and not accuracy improvements.
 
-Existing DT5 screens showed an improvement upon removing all 41 magnetic columns from the 140-column Motion model. The exact scores differ slightly between earlier exploratory scripts and the current live workbench, so always preserve the source, model settings and run identity. This file reports **no new Macro F1**, because the user's local 3.39-million-row prepared CSV and its 7-animal training run were not executed here.
+Existing DT5 screens showed an improvement upon removing all 41 magnetic columns from the 140-column Motion model. The exact scores differ slightly between earlier exploratory scripts and the current live workbench, so always preserve the source, model settings and run identity. The performance check below covers feature extraction on all seven animals. Scientific comparisons use the scores exported by the model run.
+
+## Table-build performance on the revision recordings
+
+The 15 repository TXT files yielded 3,392,375 raw rows and 103,135 eligible one-second windows. The baseline was commit `3871462`. Feature timings used fresh Python 3.12 processes on a Linux Xeon Platinum 8573C with affinity to eight logical CPUs, NumPy 2.3.5, pandas 2.2.3 and SciPy 1.17.0. The current extractor had an eight-thread budget. Values are observed wall times for individual runs.
+
+| Stage | Baseline | Updated |
+| --- | ---: | ---: |
+| Import the 15 TXT files with provenance and overlap checks | 109.7 s | 26.5 s |
+| Read and audit the prepared CSV | 40.28 s | 22.09 s |
+| Build the 140-feature table and verify isolation for each animal | 50.17 s | 9.22 s |
+| Peak process memory for CSV preparation and feature extraction | 3,300 MiB | 2,439 MiB |
+
+All 14,438,900 predictor values, labels, window order, 39 metadata columns and aggregated extraction diagnostics matched. The imported CSV (SHA-256 `e9e1a8f8e892338e3827b7988316f4bd0e2f09df02386e715e8bda130de0d498`) and all three import sidecars were byte-identical. In a separate DT5 smoke test on 10,534 source rows, the four scientific CSV exports matched byte for byte across both label tasks and all seven variants.
+
+CSV reading and auditing now take the largest share of a fresh run from an existing CSV. A persistent prepared-data cache keyed by input SHA, parser version and column mapping could reduce that cost across launches. The workbench already reuses compatible prepared data between screens within a run.
 
 ## Specific hypotheses
 
@@ -35,7 +50,7 @@ These are **23 indices**, alongside 99 nonmagnetic baseline predictors (total **
 - Raw recordings and derived continuous context are processed **independently per animal**, through the established Studio extractor. Feature windows remain one second, with 3/10/30 s context and the unchanged Savitzky–Golay settings.
 - Fixed XGBoost hyperparameters match `validation_studio/screening.py`; no tuning on the held-out animal.
 - Every fold rebuilds its feature selections on the **training animals only**. The correlation sample gives animals approximately equal representation, adds training-only rare-class observations, computes within-animal percentile ranks, centers them within each training animal, then prunes highly correlated predictors. This avoids ranking features by between-animal collar offsets alone.
-- The optional gain stage refits on the training fold and uses **in-sample tree gain**. It is a heuristic, *not* independent permutation importance or a p-value.
+- The optional gain stage uses **in-sample tree gain** from the compact correlation-pruned fit on the same training animals and label task. The reduced feature set receives its own final fit. It is a heuristic, *not* independent permutation importance or a p-value.
 - Every variant is evaluated on identical, original one-second held-out targets. Six-class variants merge Running and Trotting; never interpret direct 6-versus-7-class score differences as matched effect sizes.
 - One holdout is exploratory, especially because DT5 has already been examined. `--all-animals` supplies fixed-setting LOAO *sensitivity evidence* and conditional whole-animal bootstrap intervals; it is **not** nested-tuned independent confirmation, and seven animals do not support strong significance claims.
 
@@ -44,14 +59,16 @@ These are **23 indices**, alongside 99 nonmagnetic baseline predictors (total **
 Use the imported, time-preserving continuous CSV **already registered in your Studio workspace**, not the fifteen raw TXT files directly:
 
 ```powershell
-python -m scripts.magnetometer_trial --csv "C:\path\to\Revised_continuous_logger_data.csv" --out "magnetic-trial-dt5" --holdout DT5 --threads 16
+python -m scripts.magnetometer_trial --csv "C:\path\to\Revised_continuous_logger_data.csv" --out "magnetic-trial-dt5" --holdout DT5
 ```
 
 To include all seven outer held-out animals with feature selection retrained on the other six:
 
 ```powershell
-python -m scripts.magnetometer_trial --csv "C:\path\to\Revised_continuous_logger_data.csv" --out "magnetic-trial-loao" --all-animals --threads 16
+python -m scripts.magnetometer_trial --csv "C:\path\to\Revised_continuous_logger_data.csv" --out "magnetic-trial-loao" --all-animals
 ```
+
+The console reports separate elapsed times for CSV preparation and the verified feature table. The automatic CPU budget leaves one available logical CPU free (maximum 256 threads). Pass `--threads N` to set a budget for both extraction and fitting, or `--threads 1` for serial execution. Long recordings can share work across windows. Available memory and recording size limit the number of simultaneous tasks.
 
 The program does not update the existing live workbench queue or replace any saved reference analysis. Use a separate output directory for each new attempt. Run unit checks using `python -m pytest tests/test_magnetometer_trial.py -q`.
 

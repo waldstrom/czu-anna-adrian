@@ -78,6 +78,18 @@ class EngineTests(unittest.TestCase):
         self.write(pd.concat([self.raw, self.raw.iloc[[0]]], ignore_index=True))
         self.assertIn("duplicate_timestamp", {e["code"] for e in audit_dataset(self.path, self.config)["errors"]})
 
+    def test_quantized_axis_conversion_preserves_each_invalid_row_and_decimal_commas(self):
+        raw = self.raw.copy()
+        raw["Acc_x sm"] = " 1,25 "
+        raw.loc[[7, 18], "Acc_x sm"] = "unreadable"
+        self.write(raw)
+        self.config["metadata"]["decimal_separator"] = ","
+        rows, audit = _prepare(self.path, self.config)
+        sensor_errors = [error for error in audit["errors"] if error["code"] == "invalid_sensor"]
+        self.assertEqual([error["rows"] for error in sensor_errors], [[7, 18]])
+        np.testing.assert_array_equal(rows.index[rows["acc_x"].isna()], [7, 18])
+        self.assertTrue(rows["acc_x"].dropna().eq(1.25).all())
+
     def test_individual_suffix_holds_reused_and_replacement_loggers_correctly(self):
         data = self.raw.copy()
         source_ids = ["032_DT1", "168_DT2", "172_DT3", "182_DT4", "168_DT5", "172_DT6", "182_DT7"]
@@ -207,6 +219,25 @@ class EngineTests(unittest.TestCase):
                 self.assertFalse(set(inner["train_animals"]) & set(inner["test_animals"]))
                 self.assertTrue(set(inner["train_animals"] + inner["test_animals"]) <= set(fold["train_animals"]))
         self.assertEqual(len(set(test_animals)), 7)
+
+    def test_fold_plan_reaccess_preserves_source_order_with_nonconsecutive_indices(self):
+        rows, audit = _prepare(self.path, self.config)
+        rows = rows.iloc[::-3]
+        plan = _folds(rows, audit["config"])
+        animals = sorted(rows["_animal"].unique())
+        self.assertEqual(len(plan), len(animals))
+        for i, (_, train, test, embargo) in enumerate(plan):
+            heldout = rows["_animal"].eq(animals[i])
+            pd.testing.assert_frame_equal(train, rows.loc[~heldout])
+            pd.testing.assert_frame_equal(test, rows.loc[heldout])
+            self.assertTrue(embargo.empty)
+        test.loc[:, "acc_x"] = 1e10
+        pd.testing.assert_frame_equal(plan[-1][2], rows.loc[rows["_animal"].eq(animals[-1])])
+        self.assertEqual([x[0] for x in plan[:2]], [1, 2])
+        corrupted = rows.copy()
+        corrupted.iloc[1, corrupted.columns.get_loc("_row_id")] = corrupted["_row_id"].iloc[0]
+        with self.assertRaises(DatasetValidationError):
+            _folds(corrupted, audit["config"])
 
     def test_heldout_sensor_values_cannot_change_training_features(self):
         rows, audit = _prepare(self.path, self.config)

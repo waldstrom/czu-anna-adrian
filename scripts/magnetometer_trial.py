@@ -13,13 +13,14 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
 
 from validation_studio import engine, metrics
 from validation_studio.features import FeatureBatch, extract_features, feature_spec
-from validation_studio.overnight import fixed_config
+from validation_studio.overnight import automatic_threads, fixed_config
 from validation_studio.screening import FIXED_PARAMS
 
 SEED, EPS = 42, 1e-9
@@ -27,7 +28,7 @@ VARIANTS = ("full_mag", "no_mag", "compact_mag", "full_mag_corr",
             "no_mag_corr", "compact_mag_corr", "compact_mag_corr_gain")
 
 
-def revision_config(threads=8):
+def revision_config(threads=None):
     """Exact schema of the revised continuous importer; no guessed sampling clock."""
     columns = {"animal_id": "Animal_ID", "label": "Category", "timestamp": "Timestamp",
                "date": None, "time": None, "session": "Recording_ID",
@@ -136,18 +137,41 @@ def prune_correlations(X_train, labels, animal_ids, *, threshold=.95):
     return [c for c in X_train if c in selected], removed
 
 
-def gain_prune(train, y, meta, config, *, keep_fraction=.80):
+def gain_prune(train, y, meta, config, *, keep_fraction=.80, fit=None):
     """EXPLORATORY tree gain: refitted on training animals, not outer test data."""
     if not 0 < keep_fraction <= 1:
         raise ValueError("Keep fraction must be in (0,1].")
-    fit = engine._fit(FeatureBatch(train, y, meta, {}), "xgboost",
-                      FIXED_PARAMS["xgboost"], config, SEED)
+    if fit is None:
+        fit = engine._fit(FeatureBatch(train, y, meta, {}), "xgboost",
+                          FIXED_PARAMS["xgboost"], config, SEED)
     gains = dict(zip(fit["feature_names"], np.asarray(fit["model"].feature_importances_, dtype=float)))
     ranked = sorted(train.columns, key=lambda c: (-gains.get(c, 0.), c))
     count = max(min(25, len(ranked)), int(np.ceil(len(ranked) * keep_fraction)))
     retain = set(ranked[:count])
     return ([c for c in train if c in retain],
             {c: f"training-only tree gain={gains.get(c, 0.):.6g}" for c in train if c not in retain})
+
+
+def build_feature_table(raw, config):
+    """Let independent recordings share the worker budget, then verify each animal."""
+    table = extract_features(raw, config)
+    if table.meta.empty:
+        raise ValueError("No labeled one-second windows survived feature extraction.")
+
+    def selection(positions):
+        # Canonically ordered animals occupy a slice of the input and output.
+        if len(positions) and positions[-1] - positions[0] + 1 == len(positions):
+            return slice(positions[0], positions[-1] + 1)
+        return positions
+
+    groups = table.meta.groupby("animal_id", sort=False).indices
+    for animal, raw_positions in raw.groupby("_animal", sort=False).indices.items():
+        rows = raw.iloc[selection(raw_positions)]
+        positions = selection(groups.get(animal, []))
+        animal_batch = FeatureBatch(table.X.iloc[positions], table.y[positions],
+                                    table.meta.iloc[positions], table.diagnostics)
+        engine._verify_feature_isolation(rows, animal_batch, config)
+    return table
 
 
 def run(argv=None):
@@ -158,15 +182,21 @@ def run(argv=None):
     parser.add_argument("--holdout", default="DT5")
     parser.add_argument("--all-animals", action="store_true",
                         help="Exploratory LOAO with fixed fits; not nested model tuning")
-    parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--threads", type=int, default=automatic_threads(),
+                        help="CPU thread budget for table construction and model fits (default: automatic)")
     parser.add_argument("--correlation", type=float, default=.95)
     parser.add_argument("--keep-gain", type=float, default=.80)
     args = parser.parse_args(argv)
     if not args.csv.is_file():
         parser.error(f"CSV not found: {args.csv}")
+    if args.threads < 1:
+        parser.error("--threads must be at least one")
     args.out.mkdir(parents=True, exist_ok=True)
     config = revision_config(args.threads)
+    started = perf_counter()
+    print(f"Reading and auditing {args.csv.name}...", flush=True)
     raw, audit = engine._prepare(args.csv, config)
+    preparation_seconds = perf_counter() - started
     if not audit["ok"]:
         raise ValueError("Source audit failed: " + "; ".join(e["message"] for e in audit["errors"]))
     config = audit["config"]
@@ -175,48 +205,57 @@ def run(argv=None):
         raise ValueError(f"Need the seven DT animals and a valid holdout, found: {animals}")
     if len(feature_spec(config)) != 140:
         raise ValueError("The source must use the existing 140-feature Motion extractor.")
-    print("Building independent, label-pure one-second animal matrices...", flush=True)
-    batches = {}
-    for animal, frame in raw.groupby("_animal", sort=True):
-        features = extract_features(frame, config)
-        engine._verify_feature_isolation(frame, features, config)
-        batches[str(animal)] = features
-        print(f"  {animal}: {len(features.X):,} labeled targets", flush=True)
+    print(f"Audited {len(raw):,} rows in {preparation_seconds:.1f} s. "
+          f"Building the one-second feature table with a budget of {args.threads} threads...", flush=True)
+    started = perf_counter()
+    table = build_feature_table(raw, config)
+    del raw
+    table_seconds = perf_counter() - started
+    print(f"Verified {len(table.X):,} windows × {len(table.X.columns)} features "
+          f"in {table_seconds:.1f} s.", flush=True)
+    animal_ids = table.meta["animal_id"].to_numpy(str)
+    # These representations use only the signal within each recording.
+    bases = {"full_mag": table.X, "no_mag": table.X.drop(columns=magnetic_columns(table.X.columns)),
+             "compact_mag": compact_magnetometer(table.X)}
     holdouts = animals if args.all_animals else [args.holdout]
     results, decisions, predicted_tables, class_scores = [], [], {}, []
     for holdout in holdouts:
-        training_parts = [batches[a] for a in animals if a != holdout]
-        train = pd.concat([b.X for b in training_parts], ignore_index=True)
-        train_y = np.concatenate([b.y for b in training_parts])
-        train_meta = pd.concat([b.meta for b in training_parts], ignore_index=True)
-        test = batches[holdout]
-        bases = {"full_mag": (train, test.X),
-                 "no_mag": (train.drop(columns=magnetic_columns(train.columns)),
-                            test.X.drop(columns=magnetic_columns(test.X.columns))),
-                 "compact_mag": (compact_magnetometer(train), compact_magnetometer(test.X))}
+        is_test = animal_ids == holdout
+        if not is_test.any():
+            raise ValueError(f"No labeled one-second targets for held-out animal {holdout}.")
+        train_y, heldout_y = table.y[~is_test], table.y[is_test]
+        train_meta = table.meta.loc[~is_test].reset_index(drop=True)
+        test_meta = table.meta.loc[is_test].reset_index(drop=True)
+        partitions = {name: (X.loc[~is_test].reset_index(drop=True), X.loc[is_test].reset_index(drop=True))
+                      for name, X in bases.items()}
         for n_classes in (7, 6):
             def labels(y):
                 return (np.where(np.isin(y, ["Running", "Trotting"]), "Fast locomotion", y)
                         if n_classes == 6 else y)
-            y_train, y_test = labels(train_y), labels(test.y)
+            y_train, y_test = labels(train_y), labels(heldout_y)
             all_labels = sorted(np.unique(np.concatenate([y_train, y_test])))
+            compact_corr_fit = None
             for variant in VARIANTS:
                 name = variant.replace("_corr_gain", "").replace("_corr", "")
-                X_train, X_test = bases[name]
+                X_train, X_test = partitions[name]
                 chosen, removed = list(X_train), {}
-                if "_corr" in variant:
+                if variant == "compact_mag_corr_gain":
+                    # Same training animals, label task, predictors, parameters and seed.
+                    columns, previous_removals, fit = compact_corr_fit
+                    chosen, discarded = gain_prune(X_train[columns], y_train, train_meta, config,
+                                                   keep_fraction=args.keep_gain, fit=fit)
+                    removed = {**previous_removals, **discarded}
+                elif "_corr" in variant:
                     chosen, removed = prune_correlations(
                         X_train, y_train, train_meta["animal_id"].to_numpy(str),
                         threshold=args.correlation)
-                if variant.endswith("_gain"):
-                    chosen, discarded = gain_prune(X_train[chosen], y_train, train_meta, config,
-                                                   keep_fraction=args.keep_gain)
-                    removed.update(discarded)
                 model = engine._fit(FeatureBatch(X_train[chosen], y_train, train_meta, {}),
                                     "xgboost", FIXED_PARAMS["xgboost"], config, SEED)
+                if variant == "compact_mag_corr":
+                    compact_corr_fit = (chosen, removed, model)
                 pred, probs = engine._predict(model, X_test[chosen], all_labels)
                 score = metrics.evaluate(y_test, pred, probs, all_labels,
-                                         test.meta.assign(label=y_test))
+                                         test_meta.assign(label=y_test))
                 results.append({"holdout": holdout, "classes": n_classes, "variant": variant,
                                 "n_train": len(y_train), "n_test": len(y_test),
                                 "features_before": len(X_train.columns), "features_selected": len(chosen),
@@ -232,9 +271,9 @@ def run(argv=None):
                     decisions.append({"holdout": holdout, "classes": n_classes, "variant": variant,
                                       "feature": feature, "retained": feature in chosen,
                                       "reason": removed.get(feature, "Retained")})
-                oof = test.meta[["animal_id", "session_id", "raw_start_row", "raw_end_row"]].copy()
-                oof["label"], oof["prediction"] = y_test, pred
-                predicted_tables[(holdout, n_classes, variant)] = oof
+                if args.all_animals:
+                    predicted_tables[(holdout, n_classes, variant)] = test_meta[["animal_id"]].assign(
+                        label=y_test, prediction=pred)
                 print(f"{holdout} | {n_classes} classes | {variant}: "
                       f"F1={score['macro_f1']:.4f}, accuracy={score['accuracy']:.4f}, "
                       f"{len(chosen)} predictors", flush=True)

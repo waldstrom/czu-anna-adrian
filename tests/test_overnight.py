@@ -11,6 +11,12 @@ from validation_studio.engine import default_config
 from validation_studio.runtime import digest, read_json, write_json
 
 
+@pytest.mark.parametrize("logical_cpus,expected", [(1, 1), (64, 63), (128, 127), (300, 256)])
+def test_automatic_thread_budget_uses_available_cpus(monkeypatch, logical_cpus, expected):
+    monkeypatch.setattr(overnight.os, "sched_getaffinity", lambda pid: set(range(logical_cpus)), raising=False)
+    assert overnight.automatic_threads() == expected
+
+
 @pytest.fixture
 def queue(tmp_path, monkeypatch):
     source = tmp_path / "study.csv"

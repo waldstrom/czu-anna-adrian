@@ -202,3 +202,37 @@ def test_mapping_conflict_blocks_import(inputs):
     book.save(explanation)
     with pytest.raises(ValueError, match="more than one behavior"):
         rd.import_revision_dataset(raw, output, explanation)
+
+
+def test_parallel_parse_preserves_file_order_clock_boundaries_and_first_observations(inputs, tmp_path, monkeypatch):
+    raw, explanation, output = inputs
+    source(raw / "032_DT1.txt", codes=["1", "2", "3"], times=["19:10:15.100", "19:10:15.200", "19:10:15.200"])
+    source(raw / "168_DT2.txt")
+    source(raw / "182_DT1.txt", codes=["4", "5"], times=["19:10:15.200", "19:10:15.100"], x=["0.1", "0.9"])
+    monkeypatch.setattr(rd, "_import_workers", lambda *_: 1)
+    serial = rd.import_revision_dataset(raw, output, explanation, chunksize=2)
+    monkeypatch.setattr(rd, "_import_workers", lambda *_: 3)
+    updates = []
+    other = tmp_path / "parallel" / output.name
+    parallel = rd.import_revision_dataset(raw, other, explanation, chunksize=2, progress=updates.append)
+    assert parallel["audit"] == serial["audit"] and other.read_bytes() == output.read_bytes()
+    for key in serial["sidecars"]:
+        assert Path(parallel["sidecars"][key]).read_bytes() == Path(serial["sidecars"][key]).read_bytes()
+    overlaps = pd.read_csv(parallel["sidecars"]["overlaps"])
+    assert overlaps.source_file.tolist() == ["032_DT1.txt", "182_DT1.txt", "182_DT1.txt"]
+    assert overlaps.first_source_line.tolist() == [3, 3, 2]
+    assert overlaps.same_raw_axes_as_first.tolist() == [1, 1, 0]
+    assert all(a["rows"] <= b["rows"] for a, b in zip(updates, updates[1:]))
+    assert updates[-1]["completed"] == updates[-1]["total"] == 3
+
+
+def test_failed_parallel_callback_leaves_no_partial_import(inputs, monkeypatch):
+    raw, explanation, output = inputs
+    source(raw / "032_DT1.txt")
+    source(raw / "168_DT2.txt")
+    monkeypatch.setattr(rd, "_import_workers", lambda *_: 2)
+    def cancelled(_):
+        raise RuntimeError("Stop import")
+    with pytest.raises(RuntimeError, match="Stop import"):
+        rd.import_revision_dataset(raw, output, explanation, chunksize=2, progress=cancelled)
+    assert list(output.parent.iterdir()) == []

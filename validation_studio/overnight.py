@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
 import importlib.metadata
+from itertools import chain
 import json
 import math
 import os
@@ -38,8 +39,9 @@ def automatic_threads():
     try:
         count = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
-        count = os.cpu_count() or 1
-    return max(1, min(16, count - 1))
+        process_count = getattr(os, "process_cpu_count", os.cpu_count)
+        count = process_count() or 1
+    return max(1, min(256, count - 1))
 
 
 def checked_hours(value):
@@ -62,7 +64,7 @@ def analysis_identity():
             versions[name] = None
     return {"protocol": PROTOCOL_VERSION, "python": sys.version.split()[0], "packages": versions,
             "source": {name: digest(folder / name) for name in
-                       ("engine.py", "features.py", "metrics.py", "study_data.py", "overnight.py")}}
+                       ("engine.py", "features.py", "feature_parallel.py", "metrics.py", "study_data.py", "overnight.py")}}
 
 
 def fixed_config(profile=None, *, threads=None):
@@ -159,7 +161,8 @@ def build_plan(path, dataset=None, *, threads=None):
         try:
             for item in _folds(_eligible(frame, config), config):
                 summary = _fold_summary(item, config)
-                for a, b in [(item[1], item[2])] + [(v[1], v[2]) for v in _folds(item[1], config, inner=True)]:
+                inner = _folds(item[1], config, inner=True)
+                for _, a, b, _ in chain((item,), inner):
                     if not _count_windows(a, config) or not _count_windows(b, config):
                         raise ValueError("The fixed 1-second primary design has an empty training or validation partition after window eligibility checks.")
                 folds.append(summary)
