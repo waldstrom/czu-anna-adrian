@@ -1,6 +1,6 @@
 # Exploratory feature pruning and compact magnetometer indices
 
-**Status: runnable experiment, not a reported full-dataset result.** This intentionally does not change the existing paper plan or the saved Windows workbench run. It is stacked on the current workbench branch and runs against a *read-only*, importer-generated \`Revised_continuous_logger_data.csv\`.
+**Status: runnable experiment, not a reported full-dataset result.** This intentionally does not change the existing paper plan or the saved Windows workbench run. It is stacked on the current workbench branch and runs against a *read-only*, importer-generated `Revised_continuous_logger_data.csv`.
 
 ## What has already been measured
 
@@ -12,13 +12,13 @@ Existing DT5 screens showed an improvement upon removing all 41 magnetic columns
 
 | Variant in the output | Source predictors | Pruning |
 | --- | --- | --- |
-| \`full_mag\` | All 140 original Motion predictors | None |
-| \`no_mag\` | 99 acceleration / VeDBA / movement predictors | None |
-| \`compact_mag\` | Same 99 + 23 compact magnetic scalar indices | None |
-| \`full_mag_corr\` | Original 140 | Training-only Spearman >= 0.95 |
-| \`no_mag_corr\` | Original 99 without magnetometry | Training-only Spearman >= 0.95 |
-| \`compact_mag_corr\` | 99 + 23 scalar magnetic indices | Training-only Spearman >= 0.95 |
-| \`compact_mag_corr_gain\` | Compact magnetic variant | Correlation pruning, then drop lowest 20% in-sample XGBoost-gain predictors **within training animals only** |
+| `full_mag` | All 140 original Motion predictors | None |
+| `no_mag` | 99 acceleration / VeDBA / movement predictors | None |
+| `compact_mag` | Same 99 + 23 compact magnetic scalar indices | None |
+| `full_mag_corr` | Original 140 | Training-only Spearman >= 0.95 |
+| `no_mag_corr` | Original 99 without magnetometry | Training-only Spearman >= 0.95 |
+| `compact_mag_corr` | 99 + 23 scalar magnetic indices | Training-only Spearman >= 0.95 |
+| `compact_mag_corr_gain` | Compact magnetic variant | Correlation pruning, then drop lowest 20% in-sample XGBoost-gain predictors **within training animals only** |
 
 ### Magnetic indices
 
@@ -33,34 +33,34 @@ These are **23 indices**, alongside 99 nonmagnetic baseline predictors (total **
 ### Selection and evaluation controls
 
 - Raw recordings and derived continuous context are processed **independently per animal**, through the established Studio extractor. Feature windows remain one second, with 3/10/30 s context and the unchanged Savitzky–Golay settings.
-- Fixed XGBoost hyperparameters match \`validation_studio/screening.py\`; no tuning on the held-out animal.
+- Fixed XGBoost hyperparameters match `validation_studio/screening.py`; no tuning on the held-out animal.
 - Every fold rebuilds its feature selections on the **training animals only**. The correlation sample gives animals approximately equal representation, adds training-only rare-class observations, computes within-animal percentile ranks, centers them within each training animal, then prunes highly correlated predictors. This avoids ranking features by between-animal collar offsets alone.
 - The optional gain stage refits on the training fold and uses **in-sample tree gain**. It is a heuristic, *not* independent permutation importance or a p-value.
 - Every variant is evaluated on identical, original one-second held-out targets. Six-class variants merge Running and Trotting; never interpret direct 6-versus-7-class score differences as matched effect sizes.
-- One holdout is exploratory, especially because DT5 has already been examined. \`--all-animals\` supplies fixed-setting LOAO *sensitivity evidence* and conditional whole-animal bootstrap intervals; it is **not** nested-tuned independent confirmation, and seven animals do not support strong significance claims.
+- One holdout is exploratory, especially because DT5 has already been examined. `--all-animals` supplies fixed-setting LOAO *sensitivity evidence* and conditional whole-animal bootstrap intervals; it is **not** nested-tuned independent confirmation, and seven animals do not support strong significance claims.
 
 ## Run locally, from the repository root
 
 Use the imported, time-preserving continuous CSV **already registered in your Studio workspace**, not the fifteen raw TXT files directly:
 
-\`\`\`powershell
+```powershell
 python -m scripts.magnetometer_trial --csv "C:\path\to\Revised_continuous_logger_data.csv" --out "magnetic-trial-dt5" --holdout DT5 --threads 16
-\`\`\`
+```
 
 To include all seven outer held-out animals with feature selection retrained on the other six:
 
-\`\`\`powershell
+```powershell
 python -m scripts.magnetometer_trial --csv "C:\path\to\Revised_continuous_logger_data.csv" --out "magnetic-trial-loao" --all-animals --threads 16
-\`\`\`
+```
 
-The program does not update the existing live workbench queue or replace any saved reference analysis. Use a separate output directory for each new attempt. Run unit checks using \`python -m pytest tests/test_magnetometer_trial.py -q\`.
+The program does not update the existing live workbench queue or replace any saved reference analysis. Use a separate output directory for each new attempt. Run unit checks using `python -m pytest tests/test_magnetometer_trial.py -q`.
 
 ## Outputs and decision rule
 
-- \`scores.csv\`: Macro F1, accuracy and MCC per held-out animal / label space / variant.
-- \`paired_deltas.csv\`: within-task matched score changes. The compact magnetic variants use \`no_mag\` as their reference; other variants use \`full_mag\`.
-- \`feature_decisions.csv\`: retained and discarded predictor names for every fold, including correlation partners and train-only gain.
-- \`design.json\`: full source SHA-256, feature plan, frozen fit settings, selection controls, interpretation limitations.
-- When \`--all-animals\` is used, \`all_animal_scores.csv\` includes pooled scores and conditional 95% animal-cluster bootstrap intervals. No bootstrapped interval is claimed for DT5-only screening.
+- `scores.csv`: Macro F1, accuracy and MCC per held-out animal / label space / variant.
+- `paired_deltas.csv`: within-task matched score changes. The compact magnetic variants use `no_mag` as their reference; other variants use `full_mag`.
+- `feature_decisions.csv`: retained and discarded predictor names for every fold, including correlation partners and train-only gain.
+- `design.json`: full source SHA-256, feature plan, frozen fit settings, selection controls, interpretation limitations.
+- When `--all-animals` is used, `all_animal_scores.csv` includes pooled scores and conditional 95% animal-cluster bootstrap intervals. No bootstrapped interval is claimed for DT5-only screening.
 
 **Decision:** prefer a compact magnetic representation only if it improves *both* the seven- and six-label models without harming minority-class recall across animals. Retain the no-magnetometer comparator regardless of the result. The primary manuscript model remains separately prespecified.
