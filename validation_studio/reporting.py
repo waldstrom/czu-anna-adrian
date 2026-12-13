@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from .runtime import digest, write_json
-from .features import effective_sensor_flags
+from .features import effective_sensor_flags, context_description
 
 
 # A software implementation is not a journal-review decision. Each item keeps
@@ -26,7 +26,7 @@ FOLLOW_UP = {
  13: ("Analysis available", "Report animal, bout, duration and held-out window support for running and trotting, including missing classes.", ["audit.json", "metrics_per_class.csv", "metrics_folds.json"]),
  14: ("Text decision", "State seven captive females and verify whether the reported 30.4 h includes Other; replace the abstract scores with this final study-data evaluation.", ["audit.json", "metrics_summary.json"]),
  15: ("Text decision", "Limit generalization to the sampled animals and settings; do not infer validation on wild animals, males, other sensors or species.", ["report.json"]),
- 16: ("Additional comparison", "Run the full reference and separate removals of magnetometer, derived VeDBA, and both; inspect magnitude-feature sensitivity separately. Heading confounding remains a hypothesis, not a demonstrated cause.", ["config.json", "metrics_per_class.csv"]),
+ 16: ("Additional comparison", "Compare the full reference with the same model without magnetometry. Retain VeDBA derived from acceleration in both. Inspect magnitude-feature sensitivity separately. Heading confounding remains a hypothesis.", ["config.json", "metrics_per_class.csv"]),
  17: ("Author input", "State whether pitch/roll were included and describe the calibration, axis convention and collar orientation.", ["feature_definitions.csv", "config.json"]),
  18: ("Analysis available", "State keep/exclude policy for Other. Exclusion makes scores conditional on modeled behaviors and does not validate rejection of unknown behavior.", ["audit.json", "config.json"]),
  19: ("Analysis available", "Report source Hz, retained Hz, filter samples and support seconds, static acceleration window, feature duration and stride separately.", ["feature_definitions.csv"]),
@@ -116,7 +116,7 @@ def add_review_outputs(result: dict, config: dict, out: Path, *, demo: bool) -> 
     frequency_text = (f"The nominal acquisition/target settings were {config['sampling_hz']}/{f['target_hz']} Hz and specify an optional row-thinning ratio, not a measured retained frequency. Feature windows use reconstructed elapsed time and variable actual sample counts. Any enabled sample-index Savitzky–Golay filtering has variable physical duration; any centered static estimate uses the reconstructed clock."
                       if reconstructed else f"The configured acquisition frequency was {config['sampling_hz']} Hz; retained samples were processed at {f['target_hz']} Hz.")
     strategy = {"leave_one_animal_out": "leave-one-animal-out cross-validation", "stratified_group": "stratified group cross-validation with complete animals held out", "blocked_time": "blocked-time cross-validation with whole recording blocks held out"}[v["strategy"]]
-    context_text = ("This exploratory context_v1 representation retained the 49 local features and added 55 sensor-context features over centered 3-, 10- and 30-second neighborhoods, giving 104 candidate columns. Only the new context summaries were duration weighted; the existing local statistics, static estimator and sample-index filtering retained their definitions. Context included earlier and later sensor observations, so this is offline classification rather than real-time one-second latency. Within data retained by the unchanged Other policy, neighboring behavior labels and annotation bouts did not define context. Continuous recording and partition boundaries clipped context; coverage and full filter support were audit metadata, not predictors. The one-second interval denotes the target and output resolution, not the full predictor-support duration."
+    context_text = (context_description(config, describe_weighting=False) + " Only the new context summaries were duration weighted; the existing local statistics, static estimator and sample-index filtering retained their definitions. Context included earlier and later sensor observations, so this is offline classification rather than real-time one-second latency. Within data retained by the unchanged Other policy, neighboring behavior labels and annotation bouts did not define context. Continuous recording and partition boundaries clipped context; coverage and full filter support were audit metadata, not predictors. The one-second interval denotes the target and output resolution, not the full predictor-support duration."
                     if f.get("multitemporal", "off") == "context_v1" else "")
     window_role = "Target windows" if context_text else "Feature windows"
     text = f"""# Run-specific Methods and Results draft

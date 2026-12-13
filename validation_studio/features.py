@@ -17,7 +17,8 @@ from scipy.signal import savgol_filter
 from scipy.stats import skew, kurtosis
 
 from .multitemporal_features import (build_context_features, context_config_errors,
-                                    context_diagnostics, context_feature_spec)
+                                    context_diagnostics, context_feature_spec, context_widths,
+                                    context_width_text)
 from .motion_features import motion_feature_spec, build_motion_features
 
 
@@ -45,6 +46,24 @@ def feature_spec(config: dict) -> list[dict]:
     if errors:
         raise ValueError("; ".join(errors))
     return _local_feature_spec(config) + context_feature_spec(config) + motion_feature_spec(config)
+
+
+def context_description(config, *, describe_weighting=True):
+    """Report the selected feature schema without assuming all sensors/scales."""
+    f = config["features"]
+    if f.get("multitemporal", "off") != "context_v1":
+        return ""
+    local, context, motion = _local_feature_spec(config), context_feature_spec(config), motion_feature_spec(config)
+    additions = (f" and {len(motion)} motion features" if motion else "")
+    weighting = "duration-weighted " if describe_weighting else ""
+    text = (f"The exploratory context_v1 representation retained {len(local)} local features and added "
+            f"{len(context)} {weighting}sensor-context features over centered {context_width_text(f)} neighborhoods"
+            f"{additions} ({len(local)+len(context)+len(motion)} candidate columns).")
+    if f.get("relative_posture"):
+        text += " Relative posture features describe static direction changes and dynamic energy along the static vector at 3 and 10 seconds."
+    if f.get("raw_gait"):
+        text += " Gait features combine 1- and 3-second raw acceleration peaks and filtering residuals with 3-second raw-axis spectra."
+    return text
 
 
 def _local_feature_spec(config: dict) -> list[dict]:
@@ -383,7 +402,7 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
         base_names = ["acc_x", "acc_y", "acc_z"] + (["mag_x", "mag_y", "mag_z"] if flags["include_magnetometer"] else [])
         base = vals[base_names].to_numpy(dtype=float)
         raw_motion = f.get("motion") == "motion_v1" and f.get("motion_source", "filtered") == "raw"
-        raw_acc = base[:, :3].copy() if raw_motion else None
+        raw_acc = base[:, :3].copy() if raw_motion or f.get("raw_gait") else None
         sg = int(f["smoothing_samples"])
         if sg > 1:
             base = savgol_filter(base, sg, int(f["smoothing_polyorder"]), axis=0, mode="interp")
@@ -444,7 +463,9 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
             # annotations nor bout IDs enter this sensor-only helper.
             extra, context_meta, context_left, context_right = build_context_features(
                 retained_times, vals["_sample_end_ns"].to_numpy(dtype=np.int64),
-                acc, base[:,3:6], signal["vedba"], geometry["window_starts"], geometry["window_ends"])
+                acc, base[:,3:6] if flags["include_magnetometer"] else None,
+                signal["vedba"], geometry["window_starts"], geometry["window_ends"],
+                widths=context_widths(f))
             features.update(extra)
             left, right = np.minimum(left, context_left), np.maximum(right, context_right)
         if f.get("motion", "off") == "motion_v1":
@@ -457,7 +478,9 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
                 motion_static = (raw_prefix[static_right]-raw_prefix[static_left]) / (static_right-static_left)[:, None]
             extra, motion_meta, motion_left, motion_right = build_motion_features(
                 retained_times, vals["_sample_end_ns"].to_numpy(dtype=np.int64),
-                motion_acc, motion_static, geometry["window_starts"], geometry["window_ends"], check_cancel)
+                motion_acc, motion_static, geometry["window_starts"], geometry["window_ends"], check_cancel,
+                relative_posture=f.get("relative_posture", False),
+                raw_gait_acc=raw_acc if f.get("raw_gait") else None)
             features.update(extra)
             context_meta.update(motion_meta)
             left, right = np.minimum(left, motion_left), np.maximum(right, motion_right)
@@ -503,7 +526,8 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
     if multitemporal:
         diagnostic["multitemporal"] = context_diagnostics(meta, config)
     if f.get("motion", "off") == "motion_v1":
-        diagnostic["motion"] = {"mode": "motion_v1", "additional_feature_count": 36,
+        diagnostic["motion"] = {"mode": "motion_v1", "additional_feature_count": len(motion_feature_spec(config)),
+            "relative_posture": bool(f.get("relative_posture")), "raw_gait": bool(f.get("raw_gait")),
             "total_feature_count": len(spec), "scales_seconds": [1,3,10],
             "input_signal": f.get("motion_source", "filtered"),
             "smoothing_samples": 1 if f.get("motion_source") == "raw" else int(f["smoothing_samples"]),
