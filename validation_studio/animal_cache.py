@@ -11,7 +11,7 @@ import numpy as np
 from .features import combine_batches
 
 
-def partition_extractor(frame, config, extract, *, progress=None):
+def partition_extractor(frame, config, extract, *, progress=None, complete_animal=None):
     """Return a lazy extractor scoped to this frame and this frozen design."""
     if (config.get("timestamp_policy") != "exact_elapsed" or
             config.get("unlabelled_policy") != "context_only" or
@@ -54,11 +54,14 @@ def partition_extractor(frame, config, extract, *, progress=None):
                     "message": f"Reusing {count:,} feature windows for {', '.join(map(str, reused))} in this partition."})
         for animal in selected:
             if animal not in cache:
-                if progress:
+                if progress and complete_animal is None:
                     count = len(blocks[animal][1])
                     progress({"stage": "feature_animal", "animal": str(animal), "rows": count,
                         "message": f"Extracting features for {animal} from {count:,} sensor rows."})
-                cache[animal] = extract(blocks[animal][1], settings, check_cancel, training=training)
+                # The optional persistent extractor may see only complete,
+                # equality-checked animals. Every fallback above uses extract.
+                build_animal = extract if complete_animal is None else complete_animal
+                cache[animal] = build_animal(blocks[animal][1], settings, check_cancel, training=training)
         return combine_batches([cache[animal] for animal in selected], settings)
 
     return build

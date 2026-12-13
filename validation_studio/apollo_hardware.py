@@ -150,6 +150,29 @@ def _cpu_topology(affinity):
     return {"physical": None, "sockets": None, "numa_nodes": None, "source": "unavailable"}
 
 
+def _memory(memory_cap, memory_headroom):
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        total, available = vm.total, vm.available
+    except ImportError:
+        # `doctor` can inspect a fresh Linux login before the Apollo venv exists.
+        fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        total = int(fields["MemTotal"].split()[0]) * 1024
+        available = int(fields["MemAvailable"].split()[0]) * 1024
+    if memory_cap is not None:
+        total = min(total, memory_cap)
+    if memory_headroom is not None:
+        available = min(available, memory_headroom)
+    return total, available
+
+
+def available_memory_bytes():
+    """Current host and cgroup headroom, without GPU probes or package imports."""
+    _, cap, headroom = _cgroup_limits()
+    return _memory(cap, headroom)[1]
+
+
 def hardware_snapshot(path="."):
     """JSON-safe inventory; the scheduler must requery free memory before assigning work."""
     affinity = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else list(range(os.cpu_count() or 1))
@@ -160,15 +183,7 @@ def hardware_snapshot(path="."):
     except ImportError:
         visible_cpus = len(affinity)
     logical = min(len(affinity), visible_cpus, quota or len(affinity))
-    try:
-        import psutil
-        vm = psutil.virtual_memory()
-        total, available = vm.total, vm.available
-    except ImportError:
-        # `doctor` can inspect a fresh Linux login before the Apollo venv exists.
-        fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
-        total = int(fields["MemTotal"].split()[0]) * 1024
-        available = int(fields["MemAvailable"].split()[0]) * 1024
+    total, available = _memory(memory_cap, memory_headroom)
     path = Path(path).resolve()
     while not path.exists():
         path = path.parent
@@ -188,10 +203,6 @@ def hardware_snapshot(path="."):
         gpus, gpu_error = gpu_inventory(), None
     except RuntimeError as exc:
         gpus, gpu_error = [], str(exc)
-    if memory_cap is not None:
-        total = min(total, memory_cap)
-    if memory_headroom is not None:
-        available = min(available, memory_headroom)
     return {"hostname": platform.node(), "platform": platform.platform(), "python": sys.version.split()[0],
             "python_executable": sys.executable, "packages": packages, "xgboost_build": build,
             "cpu": {"logical": logical, "host_logical": os.cpu_count(), "affinity": affinity,
