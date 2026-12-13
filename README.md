@@ -6,6 +6,10 @@ This repository contains the red-deer multisensor classification pipeline and a 
 
 **The original training archive uses an explicitly disclosed timing reconstruction.** For the seven DT individuals, the authorized `uniform_within_second` policy places each second's records at evenly spaced offsets using that second's actual row count. Repeated observations and conflicting labels remain in the data and are flagged by original CSV line number. This is an approximate reconstructed timeline, not evidence of measured subsecond timing or a verified uniform 10-Hz acquisition stream. Historical random-split scores remain historical until the revised analysis is completed and reviewed.
 
+## Run the paper experiments over SSH on Apollo
+
+The Linux launcher supports fixed-parameter screening, seven-animal LOAO, nested CV and CPU/GPU benchmarks. `./apollo.sh doctor --probe` verifies the visible GPUs with actual XGBoost fits. `./apollo.sh start --preset quick` submits a detached run using the revised sources. [SSH setup and commands](docs/apollo.md) · [Measured benchmark results](docs/apollo-benchmarks.md)
+
 ## Start the Validation Studio
 
 Download or clone [this repository](https://github.com/waldstrom/czu-anna-adrian), then start the launcher for your platform:

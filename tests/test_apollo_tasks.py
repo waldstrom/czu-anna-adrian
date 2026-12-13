@@ -1,7 +1,11 @@
 import csv
+import sys
 from pathlib import Path
 
 import pytest
+
+if sys.platform != "linux":
+    pytest.skip("The Apollo task runner uses Linux workspace locks", allow_module_level=True)
 
 from validation_studio import apollo_tasks as tasks
 from validation_studio import revision_data

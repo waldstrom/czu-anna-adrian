@@ -17,3 +17,7 @@ processed_data_*/
 .pytest_cache/
 __pycache__/
 *.pyc
+
+# Headless Apollo environment, caches and experiment outputs
+.apollo-venv/
+.apollo-work/
