@@ -21,7 +21,20 @@ The 15 repository TXT files yielded 3,392,375 raw rows and 103,135 eligible one-
 
 All 14,438,900 predictor values, labels, window order, 39 metadata columns and aggregated extraction diagnostics matched. The imported CSV (SHA-256 `e9e1a8f8e892338e3827b7988316f4bd0e2f09df02386e715e8bda130de0d498`) and all three import sidecars were byte-identical. In a separate DT5 smoke test on 10,534 source rows, the four scientific CSV exports matched byte for byte across both label tasks and all seven variants.
 
-CSV reading and auditing now take the largest share of a fresh run from an existing CSV. A persistent prepared-data cache keyed by input SHA, parser version and column mapping could reduce that cost across launches. The workbench already reuses compatible prepared data between screens within a run.
+## Restarting the Studio with registered data
+
+The first successful audit of a registered CSV saves its prepared rows and audit under `datasets/<dataset-id>/.prepared-cache/` in the Studio workspace. On a subsequent launch the workbench can build an experiment plan from the saved audit. A run that needs the sensor rows loads the typed Parquet table. The Studio verifies the stored payload before using it and rebuilds a missing or damaged entry automatically.
+
+The cache matches the CSV content (SHA-256), parser version and effective import settings, including column mapping, timestamp reconstruction, animal identity, sampling rate and decimal separator. Equivalent explicit and automatic column mappings share an entry. Changing the model, feature design or holdout can reuse the raw preparation. Local NTFS and supported Linux filesystems can also reuse a verified source checksum. On other filesystems the Studio hashes the CSV contents to verify the source.
+
+Each measurement started a separate Studio process on Linux with eight logical CPUs and the same previously registered revision data. Times cover startup and creation of the 18-experiment plan, before model fitting.
+
+| Wall time | Previous branch head (`27adcb5`) | First launch filling the cache | Second launch |
+| --- | ---: | ---: | ---: |
+| Studio process start to saved experiment plan | 28.19 s | 34.13 s | 3.72 s |
+| Start button to saved experiment plan | 25.75 s | 31.32 s | 1.26 s |
+
+Two more fresh launches took 3.76 s and 3.40 s from process start to plan. All produced the same scientific plan, including DT5 as the representative holdout. In a separate fresh process, loading all 3,392,375 rows and 20 prepared columns took 0.99 s from the cache, compared with 23.31 s from the CSV. The restored frame matched the original values, index, column order and data types exactly, and the full audit matched. This cache occupied 126.03 MiB.
 
 ## Specific hypotheses
 

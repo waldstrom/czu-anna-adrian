@@ -172,7 +172,7 @@ def _validation_output_lock(out):
 def _checkpoint_source_fingerprint():
     """Numerical implementation and package versions required for safe reuse."""
     root = Path(__file__).resolve().parent
-    modules = ["engine.py", "features.py", "feature_parallel.py", "multitemporal_features.py", "motion_features.py", "importance.py", "metrics.py", "study_data.py", "__init__.py"]
+    modules = ["engine.py", "prepared_cache.py", "source_identity.py", "features.py", "feature_parallel.py", "multitemporal_features.py", "motion_features.py", "importance.py", "metrics.py", "study_data.py", "__init__.py"]
     if (root / "animal_cache.py").is_file():
         modules.append("animal_cache.py")
     packages = {}
@@ -274,7 +274,7 @@ def _save_fold_checkpoint(out, identity, fold, models, state, predictions, check
     os.replace(pending, destination)
 
 
-def _csv_info(path):
+def _csv_info(path, *, source_sha256=None):
     path = Path(path)
     if not path.is_file():
         raise ValueError("The selected input file does not exist.")
@@ -292,7 +292,7 @@ def _csv_info(path):
     except csv.Error:
         delimiter = ","
     return {"name": path.name, "size_bytes": path.stat().st_size,
-            "sha256": _sha(path), "delimiter": delimiter, "encoding": encoding}
+            "sha256": source_sha256 or _sha(path), "delimiter": delimiter, "encoding": encoding}
 
 
 def _read_csv(path, info=None, **kwargs):
@@ -436,7 +436,114 @@ def _config_errors(config):
     return errors
 
 
-def _prepare(path, supplied, for_inference=False, *, include_design_notices=True):
+def _raw_cache_key(config, sha, with_mag):
+    # Bump the parser version when source interpretation or raw audit semantics change.
+    settings = {name: config[name] for name in (
+        "columns", "timestamp_format", "timestamp_policy", "animal_id_policy", "expected_animals",
+        "sampling_hz", "input_stage", "other_policy", "unlabelled_policy")}
+    settings.update(parser_version=1, pandas=pd.__version__, numpy=np.__version__, sha256=sha,
+                    magnetometer=with_mag, decimal_comma=config["metadata"].get("decimal_separator") == ",")
+    return hashlib.sha256(json.dumps(_jsonable(settings), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _csv_header(path, source_sha256=None):
+    info = _csv_info(path, source_sha256=source_sha256)
+    return info, list(_read_csv(path, info, nrows=0).columns)
+
+
+def _resolved_mapping(mapping, columns):
+    result = mapping.copy()
+    for name, suggested in _suggest(columns).items():
+        if result.get(name) in {None, ""}:
+            result[name] = suggested
+    return result
+
+
+def _block_ids(frame, block_seconds):
+    elapsed = (frame["_time_ns"] - frame["_segment_start_ns"]) / 1e9
+    numbers = np.floor(elapsed / float(block_seconds)).astype(int)
+    starts = frame["_segment"].ne(frame["_segment"].shift()) | numbers.ne(numbers.shift())
+    names = frame.loc[starts, "_segment"].astype(str) + ":" + numbers[starts].astype(str)
+    return names.to_numpy()[starts.to_numpy().cumsum() - 1]
+
+
+def _prepare(path, supplied, for_inference=False, *, include_design_notices=True, audit_only=False):
+    # Standalone prediction archives use only the original CSV reader.
+    if for_inference:
+        return _prepare_csv(path, supplied, True, include_design_notices=include_design_notices)
+    from .source_identity import registered_cache_dir, source_identity, source_unchanged
+
+    directory = registered_cache_dir(path)
+    if directory is None or (supplied is not None and not isinstance(supplied, dict)):
+        return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
+    config = _merge(default_config(), supplied)
+    if _config_errors(config):
+        return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
+
+    from .prepared_cache import get_cached_csv_header, load_prepared, save_prepared
+
+    sensors = effective_sensor_flags(config)
+    with_mag = sensors["include_magnetometer"]
+    for attempt in range(2):
+        try:
+            source = source_identity(path, directory)
+        except (FileNotFoundError, PermissionError):
+            return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
+        except OSError as exc:
+            if attempt == 0:
+                continue
+            raise DatasetValidationError("Cannot verify the registered CSV: " + str(exc)) from exc
+        try:
+            header = get_cached_csv_header(directory, source.sha256, lambda: _csv_header(path, source.sha256),
+                                           is_current=lambda: source_unchanged(path, source))
+        except (OSError, ValueError, csv.Error):
+            # Preserve the original diagnostic for an unreadable CSV header.
+            return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
+        mapped = {**config, "columns": _resolved_mapping(config["columns"], header[1])}
+        key = _raw_cache_key(mapped, source.sha256, with_mag)
+        candidates = [key] if with_mag else [key, _raw_cache_key(mapped, source.sha256, True)]
+        cached = None
+        for candidate in candidates:
+            cached = load_prepared(directory, candidate, audit_only=audit_only)
+            if cached is not None:
+                frame, audit = cached
+                # A new temporal grouping needs the timestamps for its block count.
+                if frame is None and config["validation"]["block_seconds"] != audit["temporal_block_definition"]["block_seconds"]:
+                    cached = load_prepared(directory, candidate)
+                if cached is not None:
+                    break
+        if cached is None:
+            frame, audit = _prepare_csv(path, supplied, include_design_notices=False, csv_header=header)
+        else:
+            frame, audit = cached
+        if not source_unchanged(path, source):
+            continue
+        if not audit["ok"]:
+            return frame, audit
+        if cached is None:
+            save_prepared(directory, key, frame, {k: v for k, v in audit.items() if k != "config"})
+
+        # Audit and frame belong to this call. Reapply the current design to the
+        # verified source interpretation; model settings never select a raw cache.
+        audit["config"] = _jsonable(mapped)
+        audit["effective_sensor_flags"] = sensors
+        temporal = audit["temporal_block_definition"]
+        if temporal["block_seconds"] != config["validation"]["block_seconds"]:
+            frame["_block"] = _block_ids(frame, config["validation"]["block_seconds"])
+            temporal.update(block_seconds=float(config["validation"]["block_seconds"]), block_count=int(frame["_block"].nunique()))
+        temporal["gap_seconds"] = float(config["validation"]["gap_seconds"])
+        labels = pd.Series(audit["summary"]["classes"])
+        audit["summary"]["modelled_classes"] = sorted(set(_pooled_labels(labels[_target_mask(labels, config)], config)))
+        if include_design_notices:
+            audit["warnings"].extend(_design_notices(config, audit["summary"]["animal_count"]))
+        if frame is not None and not audit_only and not with_mag and "mag_x" in frame:
+            frame = pd.DataFrame({name: frame[name] for name in frame if name not in {"mag_x", "mag_y", "mag_z"}},
+                                 index=frame.index, copy=False)
+        return None if audit_only else frame, audit
+    raise DatasetValidationError("The registered CSV changed during preparation. Retry after the file finishes updating.")
+
+
+def _prepare_csv(path, supplied, for_inference=False, *, include_design_notices=True, csv_header=None):
     if supplied is not None and not isinstance(supplied, dict):
         return pd.DataFrame(), {"ok": False, "errors": [{"code": "configuration", "message": "Configuration must be an object."}],
             "warnings": [], "summary": {}, "animals": [], "classes": [], "coverage": [], "config": default_config()}
@@ -447,19 +554,14 @@ def _prepare(path, supplied, for_inference=False, *, include_design_notices=True
     if errors:
         return pd.DataFrame(), result
     try:
-        info = _csv_info(path)
-        header = _read_csv(path, info, nrows=0)
+        info, header = csv_header or _csv_header(path)
     except Exception as exc:
         errors.append({"code": "csv", "message": "Cannot read the CSV: " + str(exc)})
         return pd.DataFrame(), result
     result["file_info"] = info
     sensor_flags = effective_sensor_flags(config)
     result["effective_sensor_flags"] = sensor_flags
-    mapping = config["columns"]
-    suggested = _suggest(list(header.columns))
-    for key in default_config()["columns"]:
-        if mapping.get(key) in {None, ""}:
-            mapping[key] = suggested.get(key)
+    mapping = config["columns"] = _resolved_mapping(config["columns"], header)
     if config.get("timestamp_policy") == "uniform_within_second" and str(mapping.get("session") or "").strip().casefold() == "bookmark number":
         errors.append({"code": "annotation_bookmark_session", "message": "Bookmark number is annotation metadata, not a verified recording session. Leave session unmapped or use a true deployment/session field so overlapping source seconds remain in one validation group."})
     required = ["animal_id", "acc_x", "acc_y", "acc_z"]
@@ -675,11 +777,7 @@ def _prepare(path, supplied, for_inference=False, *, include_design_notices=True
     frame["_bout"] = bout_ids.to_numpy()[bout_number.to_numpy() - 1]
     # Block IDs use observed recording segments, avoiding falsely continuous
     # intervals through gaps or across explicit deployments.
-    elapsed = (frame["_time_ns"] - frame["_segment_start_ns"]) / 1e9
-    block_number = np.floor(elapsed / float(config["validation"]["block_seconds"])).astype(int)
-    block_start = boundary | block_number.ne(block_number.shift())
-    block_ids = frame.loc[block_start, "_segment"].astype(str) + ":" + block_number[block_start].astype(str)
-    frame["_block"] = block_ids.to_numpy()[block_start.to_numpy().cumsum() - 1]
+    frame["_block"] = _block_ids(frame, config["validation"]["block_seconds"])
     frame["_sample_duration_seconds"] = (1.0 / frame["_bucket_count"] if uniform_time else
         (frame["_sample_end_ns"]-frame["_time_ns"])/1e9 if exact_elapsed else expected)
     coverage = frame.groupby(["_animal", "_label"], sort=True).agg(samples=("_row_id", "size"), bouts=("_bout", "nunique"),
@@ -747,7 +845,7 @@ def _design_notices(config, animal_count):
 
 
 def audit_dataset(path, config=None) -> dict:
-    return _prepare(path, config)[1]
+    return _prepare(path, config, audit_only=True)[1]
 
 
 def _pooled_labels(labels, config):

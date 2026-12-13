@@ -64,7 +64,7 @@ def analysis_identity():
             versions[name] = None
     return {"protocol": PROTOCOL_VERSION, "python": sys.version.split()[0], "packages": versions,
             "source": {name: digest(folder / name) for name in
-                       ("engine.py", "features.py", "feature_parallel.py", "metrics.py", "study_data.py", "overnight.py")}}
+                       ("engine.py", "prepared_cache.py", "source_identity.py", "features.py", "feature_parallel.py", "metrics.py", "study_data.py", "overnight.py")}}
 
 
 def fixed_config(profile=None, *, threads=None):

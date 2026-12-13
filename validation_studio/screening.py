@@ -21,6 +21,7 @@ from .features import FeatureBatch, extract_features, feature_spec
 from .importance import heldout_multiscale_importance
 from .metrics import evaluate
 from .runtime import digest, read_json, write_json
+from .source_identity import verified_digest
 
 
 PROTOCOL = "fixed-cohort-screening-v1"
@@ -178,7 +179,7 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     started = time.perf_counter()
     path, out = Path(path), Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    sha = digest(path)
+    sha = verified_digest(path)
     identity = {"protocol": PROTOCOL, "input_sha256": sha, "config": deepcopy(config),
                 "heldout_animals": list(heldout_animals), "fixed_params": FIXED_PARAMS,
                 "software": engine._checkpoint_source_fingerprint(), "screening_source": digest(Path(__file__))}
@@ -222,6 +223,8 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     frame, audit = _prepared(path, config, sha, cache)
     if not audit["ok"]:
         raise engine.DatasetValidationError("Screening input audit failed: " + "; ".join(row["message"] for row in audit["errors"]), audit)
+    if audit["file_info"]["sha256"] != sha:
+        raise engine.DatasetValidationError("The registered source changed during screening preparation.")
     config = audit["config"]
     # Revised-source screens retain every row as sensor context. This frame
     # stays read-only while the animal/time split constructs its own partitions.

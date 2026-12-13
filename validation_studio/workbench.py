@@ -15,6 +15,7 @@ import traceback
 from .overnight import (automatic_threads, fingerprint, run_lock, verify_stage,
                         _stage_files, analysis_identity as base_identity)
 from .runtime import digest, now, read_json, write_json
+from .source_identity import verified_digest
 from . import paper_plan
 
 KIND = "workbench"
@@ -134,7 +135,9 @@ def build_plan(path, dataset, *, parent_run_id=None, options=None):
     audit = audit_dataset(str(path), config)
     if not audit.get("ok"):
         raise ValueError("Source audit needs attention: " + "; ".join(str(item.get("message", item)) for item in audit.get("errors", [])))
-    if digest(path) != dataset.get("sha256"):
+    # Confirm the audited content and the current file both match the registry.
+    expected_sha = dataset.get("sha256")
+    if audit["file_info"]["sha256"] != expected_sha or verified_digest(path) != expected_sha:
         raise ValueError("The registered input changed. Import it again before starting new experiments.")
     animals = sorted(str(item["animal_id"]) for item in audit["animals"])
     if options["screening_animal_count"] >= len(animals):
@@ -237,7 +240,7 @@ def verify_request(directory, request=None, *, reports_only=False):
     if not reports_only and plan["analysis_identity"] != analysis_identity():
         raise ValueError("Numerical code or packages changed. Start a new workbench run; the previous results stay available.")
     path = Path(request["dataset_path"])
-    if not path.is_file() or digest(path) != plan["source"]["sha256"]:
+    if not path.is_file() or verified_digest(path) != plan["source"]["sha256"]:
         raise ValueError("The frozen input changed or is missing. Restore it or import a new source.")
     return path
 
