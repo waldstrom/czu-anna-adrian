@@ -467,7 +467,7 @@ def _block_ids(frame, block_seconds):
     return names.to_numpy()[starts.to_numpy().cumsum() - 1]
 
 
-def _prepare(path, supplied, for_inference=False, *, include_design_notices=True, audit_only=False):
+def _prepare(path, supplied, for_inference=False, *, include_design_notices=True, audit_only=False, progress=None):
     # Standalone prediction archives use only the original CSV reader.
     if for_inference:
         return _prepare_csv(path, supplied, True, include_design_notices=include_design_notices)
@@ -475,6 +475,8 @@ def _prepare(path, supplied, for_inference=False, *, include_design_notices=True
 
     directory = registered_cache_dir(path)
     if directory is None or (supplied is not None and not isinstance(supplied, dict)):
+        if progress:
+            progress({"stage": "raw_csv", "message": f"Reading {Path(path).name} and auditing the raw sensor rows."})
         return _prepare_csv(path, supplied, include_design_notices=include_design_notices)
     config = _merge(default_config(), supplied)
     if _config_errors(config):
@@ -503,6 +505,8 @@ def _prepare(path, supplied, for_inference=False, *, include_design_notices=True
         key = _raw_cache_key(mapped, source.sha256, with_mag)
         candidates = [key] if with_mag else [key, _raw_cache_key(mapped, source.sha256, True)]
         cached = None
+        if progress:
+            progress({"stage": "raw_cache", "message": f"Checking the prepared-data cache for {Path(path).name} (SHA-256 {source.sha256[:12]}…)."})
         for candidate in candidates:
             cached = load_prepared(directory, candidate, audit_only=audit_only)
             if cached is not None:
@@ -513,15 +517,27 @@ def _prepare(path, supplied, for_inference=False, *, include_design_notices=True
                 if cached is not None:
                     break
         if cached is None:
+            if progress:
+                progress({"stage": "raw_csv", "message": "No verified cache entry matches the source and import settings. Parsing the CSV and auditing the sensor rows."})
             frame, audit = _prepare_csv(path, supplied, include_design_notices=False, csv_header=header)
         else:
             frame, audit = cached
         if not source_unchanged(path, source):
+            if progress:
+                progress({"stage": "raw_cache", "message": "The source changed during preparation. Discarding this result."})
             continue
         if not audit["ok"]:
             return frame, audit
         if cached is None:
-            save_prepared(directory, key, frame, {k: v for k, v in audit.items() if k != "config"})
+            if progress:
+                progress({"stage": "raw_cache", "message": f"Writing {len(frame):,} audited rows to the prepared-data cache.", "rows": len(frame)})
+            saved = save_prepared(directory, key, frame, {k: v for k, v in audit.items() if k != "config"})
+            if progress:
+                progress({"stage": "raw_cache", "message": "Prepared-data cache saved." if saved else "Cache write unavailable. Continuing with the audited data in memory."})
+        elif progress:
+            count = audit["summary"]["row_count"]
+            payload = "audit" if frame is None else "sensor table and audit"
+            progress({"stage": "raw_cache", "message": f"Restored the verified {payload} from cache ({count:,} source rows).", "rows": count})
 
         # Audit and frame belong to this call. Reapply the current design to the
         # verified source interpretation; model settings never select a raw cache.
@@ -844,8 +860,8 @@ def _design_notices(config, animal_count):
     return notices
 
 
-def audit_dataset(path, config=None) -> dict:
-    return _prepare(path, config, audit_only=True)[1]
+def audit_dataset(path, config=None, *, progress=None) -> dict:
+    return _prepare(path, config, audit_only=True, progress=progress)[1]
 
 
 def _pooled_labels(labels, config):
@@ -1279,7 +1295,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         if progress:
             progress({"stage": stage, "message": message, "completed": completed, "total": total, **extra})
     emit("audit", "Checking identifiers, timestamps, sensors and recording coverage")
-    frame, audit = _prepare(path, config)
+    frame, audit = _prepare(path, config, progress=progress)
     config = audit["config"]
     if not audit["ok"] and resume:
         raise DatasetValidationError("Dataset/configuration audit failed before resuming; previous evidence was left unchanged: " + "; ".join(e["message"] for e in audit["errors"]), audit)
@@ -1312,10 +1328,12 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
     build_features = extract_features
     if Path(__file__).with_name("animal_cache.py").is_file():
         from .animal_cache import partition_extractor
-        build_features = partition_extractor(frame, config, extract_features)
+        build_features = partition_extractor(frame, config, extract_features, progress=progress)
     rows = _eligible(frame, config)
     classes = sorted(set(_pooled_labels(rows.loc[_target_mask(rows["_label"], config), "_label"].to_numpy(), config)))
     outer = _folds(rows, config)
+    emit("split", f"Checking {len(outer)} outer folds and their inner training splits "
+         f"on {len(rows):,} eligible sensor rows.", rows=len(rows))
     split_summaries = [_fold_summary(fold, config) for fold in outer]
     # Validate all inner split plans before spending time on any fitting.
     # Validate every inner design without retaining outer × inner copies of a
@@ -1368,7 +1386,10 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
     reused_folds, computed_folds = [], []
     for fold, train_rows, test_rows, embargo in outer:
         check()
-        emit("features", f"Fold {fold}/{len(outer)}: constructing partition-local outer and inner features", fold-1, len(outer))
+        expected_summary = next(value for value in split_summaries if value["fold"] == fold)
+        emit("features", f"Fold {fold}/{len(outer)}: writing the raw split manifest. "
+             f"Training {len(train_rows):,} rows, held out {len(test_rows):,} ({', '.join(expected_summary['test_animals'])}), "
+             f"embargo {len(embargo):,}.", fold-1, len(outer), fold=fold)
         manifest_columns = {"_row_id": "row_id", "_animal": "animal_id", "_session": "session_id", "_timestamp": "timestamp",
             "_segment": "segment_id", "_ordinal": "native_ordinal", "_block": "time_block_id", "_bout": "annotation_run_id"}
         if config.get("timestamp_policy") == "uniform_within_second":
@@ -1383,7 +1404,6 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
         manifest.to_csv(out / "split_manifest.csv", index=False, mode="w" if manifest_first else "a", header=manifest_first)
         del manifest
         manifest_first = False
-        expected_summary = next(value for value in split_summaries if value["fold"] == fold)
         cached = (_load_fold_checkpoint(out, checkpoint_identity, fold, config["models"], expected_summary)
                   if resume else None)
         if cached is not None:
@@ -1407,6 +1427,8 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             emit("fold_reused", f"Reused verified fold {fold}/{len(outer)}; no model was refitted", fold, len(outer), fold=fold)
             continue
         pre_start = time.perf_counter()
+        emit("feature_extract", f"Fold {fold}: preparing the outer training and held-out feature tables.",
+             fold-1, len(outer), fold=fold)
         train, test = build_features(train_rows, config, check, training=True), build_features(test_rows, config, check)
         if train.X.empty or test.X.empty:
             raise DatasetValidationError(f"Fold {fold} has no usable training/test windows. Inspect gaps, labels, filter length and window duration.")
@@ -1443,8 +1465,13 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             augmented_training_windows=int(train.meta.get("augmented_phase", pd.Series(dtype=bool)).sum()),
             retained_test_seconds=len(test.X) * float(config["features"]["window_seconds"]),
             inner_folds=inner_summaries)
+        emit("feature_check", f"Fold {fold}: verified {len(train.X):,} training and {len(test.X):,} held-out windows, "
+             f"{train.X.shape[1]} features and {len(inner_batches)} inner splits in {feature_seconds:.2f} s.",
+             fold-1, len(outer), fold=fold)
         for model_index, name in enumerate(config["models"]):
             tune_start = time.perf_counter()
+            emit("tuning_start", f"Fold {fold}: tuning {name} across {config['tuning']['trials']} trials "
+                 f"with {len(inner_batches)} training-only splits per trial.", completed_trials, total_trials, model=name, fold=fold)
             seed = int(config["validation"]["seed"]) + 100 * fold + model_index
             def objective(trial):
                 nonlocal completed_trials
@@ -1472,9 +1499,13 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             study.optimize(objective, n_trials=int(config["tuning"]["trials"]), n_jobs=1, show_progress_bar=False)
             tune_seconds = time.perf_counter() - tune_start
             check()
+            emit("outer_fit", f"Fold {fold}: fitting {name} with the selected parameters on {len(train.X):,} training windows "
+                 f"({config['tuning']['threads']} threads).", fold-1, len(outer), model=name, fold=fold)
             fit_start = time.perf_counter()
             fitted = _fit(train, name, study.best_params, config, seed)
             fit_seconds = time.perf_counter() - fit_start
+            emit("predict", f"Fold {fold}: {name} fitted in {fit_seconds:.2f} s. Predicting {len(test.X):,} "
+                 f"held-out windows.", fold-1, len(outer), model=name, fold=fold)
             predict_start = time.perf_counter()
             predicted, proba = _predict(fitted, test.X, classes)
             inference_seconds = time.perf_counter() - predict_start
@@ -1497,7 +1528,7 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 emit("importance", f"Calculating held-out sensor-family importance for {name}, fold {fold}", fold-1, len(outer))
                 importance_rows.extend(_importance(fitted, test, classes, config, fold, name, check,
                     lambda done,total,group: emit("importance", f"{name}: outer fold {fold}, importance {done}/{total}: {group}",
-                        fold-1+done/max(1,total), len(outer), model=name, fold=fold)))
+                        fold-1+done/max(1,total), len(outer), model=name, fold=fold, group=group, group_index=done, group_total=total)))
             timing_rows.append({"model": name, "fold": fold, "raw_train_rows": len(train_rows), "raw_test_rows": len(test_rows),
                 "train_windows": len(train.X), "test_windows": len(test.X), "preprocessing_seconds_shared": feature_seconds,
                 "tuning_seconds": tune_seconds, "fit_seconds": fit_seconds, "inference_seconds": inference_seconds,
@@ -1592,6 +1623,8 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
             study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed))
             study.optimize(final_objective, n_trials=int(config["tuning"]["trials"]), n_jobs=1, show_progress_bar=False)
             tuning_seconds = time.perf_counter() - tune_start
+            emit("deployment_fit", f"Fitting the final {name} model on all {len(all_batch.X):,} eligible windows.",
+                 completed_trials, total_trials, model=name)
             fit_start = time.perf_counter()
             bundle = _fit(all_batch, name, study.best_params, config, seed)
             fitting_seconds = time.perf_counter() - fit_start
@@ -1600,6 +1633,8 @@ def _run_validation(path, config, output_dir, progress=None, cancelled=None, res
                 "purpose": "deployment fit on all eligible observed rows; validation scores belong to separate outer-fold models",
                 "input_sha256": audit["file_info"]["sha256"], "selected_params": study.best_params,
                 "feature_definitions": feature_spec(config)}, out / asset)
+            emit("deployment_saved", f"Final {name} model fitted in {fitting_seconds:.2f} s and saved at {asset}.",
+                 completed_trials, total_trials, model=name)
             deployment_fits.append({"model": name, "asset": asset, "selected_params": study.best_params,
                 "feature_order": bundle["feature_names"], "dropped_all_missing_features": bundle["dropped_all_missing_features"],
                 "fitted_classes": bundle["label_encoder"].classes_.tolist(),

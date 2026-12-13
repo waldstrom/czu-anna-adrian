@@ -98,6 +98,29 @@ def connect(root):
     return TestClient(create_app(root), base_url="http://127.0.0.1")
 
 
+@pytest.mark.parametrize("finish_during_shutdown", [False, True])
+def test_launcher_shutdown_preserves_a_final_worker_status(lab, monkeypatch, finish_during_shutdown):
+    root, _, _ = lab
+    with connect(root) as client:
+        client.headers["X-Studio-Token"] = client.get("/api/bootstrap").json()["session_token"]
+        assert client.post("/api/revision-lab/start", json={}).status_code == 200
+        run = wait_preparation(client)["run"]
+        directory = root / "runs" / run["id"]
+        status_file = directory / "status.json"
+        finished = {**read_json(status_file), "status": "paused", "error": None}
+        worker = Process.calls[0]
+        if finish_during_shutdown:
+            def finish():
+                write_json(status_file, finished)
+                worker.returncode = 0
+            monkeypatch.setattr(worker, "terminate", finish)
+        else:
+            write_json(status_file, finished)
+
+    assert read_json(status_file) == finished
+    assert not (directory / "cancel.requested").exists()
+
+
 def test_one_click_prepares_real_sources_and_queues_exactly_one_run(lab):
     root, paths, _ = lab
     originals = [path.read_bytes() for path in paths]

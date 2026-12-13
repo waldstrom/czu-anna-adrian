@@ -201,3 +201,73 @@ def test_report_can_embed_only_from_same_origin(app_setup):
         assert response.status_code == 200
         assert "frame-ancestors 'self'" in response.headers["content-security-policy"]
         assert "frame-ancestors 'none'" in client.get("/api/status").headers["content-security-policy"]
+
+
+def test_activity_separates_failed_preparation_from_worker_and_survives_restart(app_setup):
+    root, dataset = app_setup
+    selected = {"dataset_id": dataset["id"]}
+    with connect(root) as client:
+        token(client)
+        client.post("/api/workbench/start", json=selected).raise_for_status()
+        ready = wait_ready(client)
+        run_id, prep_id = ready["run"]["id"], ready["preparation"]["id"]
+        preparation = client.get(f"/api/workbench/activity/preparations/{prep_id}").json()
+        stages = [event["stage"] for event in preparation["events"]]
+        assert stages[0] == "queued" and "registered" in stages and stages[-1] == "prepared"
+        assert preparation["events"][-1]["run_id"] == run_id and preparation["worker_log"] == ""
+        history = client.get(f"/api/workbench/activity/preparations/{prep_id}/history.txt")
+        assert history.headers["content-type"].startswith("text/plain")
+        assert history.text.index("[queued]") < history.text.index("[prepared]")
+        source = root / "datasets" / dataset["id"] / "input.csv"
+        with source.open("ab") as stream:
+            stream.write(b"changed source")
+        failed_prep = client.post("/api/workbench/start", json=selected).json()["preparation"]["id"]
+        for _ in range(100):
+            events = client.get(f"/api/workbench/activity/preparations/{failed_prep}").json()["events"]
+            if events[-1]["level"] == "error":
+                break
+            time.sleep(.02)
+        assert events[-1]["during"] == "source_verification"
+        assert "CSV changed" in events[-1]["message"]
+        run = root / "runs" / run_id
+        (run / "worker.log").write_text("outdated line\n" + "x" * 18000 + "\nOSError: simulated worker failure\n")
+        Process.calls[0].returncode = 1
+        client.get("/api/workbench").raise_for_status()
+        log = client.get(f"/api/workbench/activity/runs/{run_id}").json()
+        assert log["events"][-1]["exit_code"] == 1
+        assert "simulated worker failure" in log["events"][-1]["message"]
+        assert "outdated line" not in log["worker_log"] and "simulated worker failure" in log["worker_log"]
+        assert "CSV changed" not in str(log)
+        assert client.get(f"/api/workbench/activity/preparations/{run_id}").status_code == 404
+        assert client.get(f"/api/workbench/activity/unknown/{run_id}").status_code == 404
+    with connect(root) as client:
+        assert client.get(f"/api/workbench/activity/preparations/{failed_prep}").json()["events"] == events
+        assert client.get(f"/api/workbench/activity/runs/{run_id}").json() == log
+
+
+def test_activity_retains_recent_events_samples_per_file_and_tolerates_unwritable_log(tmp_path, monkeypatch):
+    from validation_studio import activity
+    import sqlite3
+    monkeypatch.setattr(activity, "_HISTORY", 18)
+    monkeypatch.setattr(activity, "_TAIL", 8)
+    log = activity.ActivityLog(tmp_path)
+    for index in range(20):
+        log.record({"stage": "tuning", "message": f"Trial {index + 1}", "trial": index + 1})
+    for rows in (50, 75, 100):
+        log.record({"stage": "importing", "event": "file_progress", "file_index": 1, "message": f"Imported {rows} rows"})
+    log.record({"stage": "importing", "event": "file_complete", "file_index": 1, "message": "File finished"})
+    tail = activity.read_activity(tmp_path, {})
+    assert tail["truncated"] and len(tail["events"]) == 8
+    assert [event["trial"] for event in tail["events"][:-2]] == list(range(15, 21))
+    assert [event["message"] for event in tail["events"][-2:]] == ["Imported 50 rows", "File finished"]
+    text = "".join(activity.activity_history(tmp_path, {}))
+    assert "4 earlier activity records" in text
+    assert text.index("Trial 5 ") < text.index("Trial 20 ") < text.index("File finished")
+    with sqlite3.connect(log.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 18
+    log.path.unlink()
+    log.path.mkdir()  # Windows lock/permissions, full disk and unwritable paths are diagnostic failures.
+    log.record({"stage": "completed", "message": "Finished"})
+    legacy = activity.read_activity(tmp_path, {"updated_at": "last update", "error": "legacy failure"})
+    assert legacy["events"] == [{"at": "last update", "level": "error", "stage": "status", "message": "legacy failure"}]
+    assert "legacy failure" in "".join(activity.activity_history(tmp_path, {"error": "legacy failure"}))

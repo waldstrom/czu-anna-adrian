@@ -117,7 +117,7 @@ def stage_config(base, identifier):
     return value
 
 
-def build_plan(path, dataset, *, parent_run_id=None, options=None):
+def build_plan(path, dataset, *, parent_run_id=None, options=None, progress=None):
     from .engine import audit_dataset, _config_errors
     from .features import feature_spec
     from .overnight import fixed_config
@@ -132,7 +132,7 @@ def build_plan(path, dataset, *, parent_run_id=None, options=None):
     config["tuning"].update(trials=options["trials"], search_space="expanded")
     config["validation"]["inner_splits"] = options["inner_splits"]
     config["importance"].update(enabled=True, repeats=3, max_samples=5000, detail="multiscale")
-    audit = audit_dataset(str(path), config)
+    audit = audit_dataset(str(path), config, progress=progress)
     if not audit.get("ok"):
         raise ValueError("Source audit needs attention: " + "; ".join(str(item.get("message", item)) for item in audit.get("errors", [])))
     # Confirm the audited content and the current file both match the registry.
@@ -198,6 +198,9 @@ def build_plan(path, dataset, *, parent_run_id=None, options=None):
             "OTHER/0 remains context only in revised recordings. Temporal block checks describe within-animal performance, not unseen-animal generalization.",
             "Background work continues while the browser is closed; the local launcher and machine must keep running. Completed folds are saved for compatible resumption."]}
     plan["plan_id"] = fingerprint(plan)
+    if progress:
+        progress({"stage": "plan", "message": f"Prepared {len(stages)} experiments for {len(animals)} animals. "
+                  f"Representative screening holdout: {', '.join(screening_animals)}. CPU budget: {options['threads']}."})
     return plan
 
 
@@ -473,6 +476,7 @@ def _partial_cv(folder, stage, plan):
 
 
 def execute(directory):
+    from .activity import ActivityLog
     from .engine import run_validation, ValidationCancelled
     from .screening import run_screening
     from .workbench_reports import write_phase_report, write_workbench_report
@@ -482,6 +486,7 @@ def execute(directory):
     path = verify_request(directory, request)
     plan = request["plan"]
     with run_lock(directory):
+        log = ActivityLog(directory)
         out = directory / "artifacts"
         result = read_json(directory / "result.json") or {"kind": KIND, "plan_id": plan["plan_id"],
             "status": "running", "source": plan["source"], "config": plan["config"], "demo": request["demo"],
@@ -535,6 +540,7 @@ def execute(directory):
                     result.pop("packet_error", None)
                 except Exception as exc:
                     result["packet_error"] = str(exc)
+                    log.record({"stage": "report", "message": f"Comparison report export failed: {type(exc).__name__}: {exc}"}, level="error")
                     traceback.print_exc()
             state.update(updated_at=now(), screening_completed=sum(s["screening"]["status"] == "completed" for s in result["stages"]),
                 cv_completed=sum(s["cv"]["status"] == "completed" for s in result["stages"]), stages_total=len(result["stages"]))
@@ -562,6 +568,8 @@ def execute(directory):
                         record.update(result=analysis, verified=True, status="completed", reused=True)
                     except (ValueError, OSError, KeyError) as exc:
                         record.update(status="failed", verified=False, integrity_failure=True, error=str(exc))
+                        log.record({"stage": "verification", "stage_id": stage["id"], "phase": phase,
+                            "message": f"{stage['label']} · Saved {phase} evidence failed verification: {exc}"}, level="error")
                         for key in ("result", "report_html", "partial_result", "partial_report_html",
                                     "publication_report_html", "completed_folds"):
                             record.pop(key, None)
@@ -623,24 +631,37 @@ def execute(directory):
                 state["progress"] = {"stage": identifier, "stage_id": identifier, "stage_label": stage["label"], "phase": phase,
                     "message": ("Quick screen: " if phase == "screening" else "Nested CV: ") + stage["label"],
                     "completed": len(attempted[phase])-1, "total": len(result["stages"])}
+                log.record(state["progress"], force=True)
                 save(packet=True)
+                last_status_key, last_status_at = None, 0.
 
                 def progress(update):
-                    choice = controls()
-                    command = choice["stages"][identifier][phase]
-                    state.update(updated_at=now(), status="pausing" if globally_paused() else "running",
-                        progress={**update, "stage_id": identifier, "stage_label": stage["label"], "phase": phase,
-                                  "message": stage["label"] + " · " + update.get("message", "")})
+                    nonlocal last_status_key, last_status_at
+                    event = {**update, "stage_id": identifier, "stage_label": stage["label"], "phase": phase,
+                             "message": stage["label"] + " · " + update.get("message", "")}
+                    log.record(event)
+                    key = tuple(event.get(k) for k in ("stage", "model", "fold", "animal"))
+                    current = time.monotonic()
+                    if (event.get("stage") == "importance" and key == last_status_key and current - last_status_at < 1.
+                            and event.get("group_index") != event.get("group_total")):
+                        return
+                    last_status_key, last_status_at = key, current
+                    state.update(updated_at=now(), status="pausing" if globally_paused() else "running", progress=event)
                     write_json(directory / "status.json", state)
                     if phase == "cv" and update.get("stage") in {"fold_checkpoint", "fold_reused"}:
                         publish_partial(stage)
                     boundary = update.get("stage") in {"features", "fold_checkpoint", "fold_reused"}
-                    if boundary and (globally_paused() or command in {"pause", "skip"} or phase == "cv" and not (choice["auto_cv"] or choice["stages"][identifier]["cv_requested"])):
-                        raise PhasePaused("Paused after preserving completed work.")
+                    if boundary:
+                        choice = controls()
+                        command = choice["stages"][identifier]
+                        if (globally_paused() or command[phase] in {"pause", "skip"} or
+                                phase == "cv" and not (choice["auto_cv"] or command["cv_requested"])):
+                            raise PhasePaused("Paused after preserving completed work.")
 
                 try:
                     if (folder / "completion.json").is_file():
                         analysis = verify_phase(stage, folder, plan, phase)
+                        progress({"stage": "verification", "message": f"Reusing verified {phase} results from this run."})
                     elif phase == "screening":
                         analysis = run_screening(path, stage["config"], folder, plan["screening"]["animal_ids"],
                             progress=progress, cancelled=cancelled, resume=folder.exists(), cache=cache)
@@ -655,6 +676,7 @@ def execute(directory):
                     record.update(status="completed", result=analysis, verified=True, finished_at=now(),
                         completed_folds=len(analysis.get("folds", [])))
                     try:
+                        progress({"stage": "report", "message": f"Writing the {phase} report and updating the experiment overview."})
                         rendered = write_phase_report({**analysis, "experiment_label": stage["label"]}, stage["config"], folder, phase, demo=request["demo"])
                         record["report_html"] = record["artifacts_path"] + "/" + rendered["report_html"]
                         record.pop("publication_error", None)
@@ -662,12 +684,18 @@ def execute(directory):
                         if phase == "cv":
                             enriched = publish_single(deepcopy(analysis), stage["config"], folder, request, request["metadata"])
                             record["publication_report_html"] = record["artifacts_path"] + "/" + enriched["publication"]["report_html"]
+                        log.record({"stage": "report_saved", "stage_id": identifier, "phase": phase,
+                            "message": f"{stage['label']} · {phase.capitalize()} report saved at {record['report_html']}."})
                     except Exception as exc:
                         record["publication_error"] = str(exc)
+                        log.record({"stage": "report_failed", "stage_id": identifier, "phase": phase,
+                            "message": f"{stage['label']} · Report export failed: {type(exc).__name__}: {exc}"}, level="error")
                         traceback.print_exc()
                 except PhasePaused:
                     command = controls()["stages"][identifier][phase]
                     record["status"] = "skipped" if command == "skip" else "paused"
+                    log.record({"stage": record["status"], "stage_id": identifier, "phase": phase,
+                        "message": f"{stage['label']} · {phase.capitalize()} {record['status']}."})
                     if globally_paused():
                         raise
                 except ValidationCancelled:
@@ -675,6 +703,8 @@ def execute(directory):
                     raise
                 except Exception as exc:
                     record.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+                    log.record({"stage": "phase_failed", "stage_id": identifier, "phase": phase,
+                        "message": f"{stage['label']} · {phase.capitalize()} failed: {record['error']}"}, level="error")
                     traceback.print_exc()
                 save(packet=True)
             statuses = [s[p]["status"] for s in result["stages"] for p in PHASES]
@@ -693,5 +723,8 @@ def execute(directory):
             result["error"] = state["error"] = str(exc)
             traceback.print_exc()
         result["sessions"][-1]["finished_at"] = state["finished_at"] = now()
+        log.record({"stage": state["status"], "message": f"Workbench {state['status']}. "
+            + (state.get("error") or state.get("progress", {}).get("message", ""))},
+            level="error" if state["status"] == "needs_attention" else "info", force=True)
         save(packet=True)
         return 0 if state["status"] in {"completed", "paused"} else 2

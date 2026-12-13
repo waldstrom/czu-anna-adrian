@@ -20,13 +20,14 @@ import uuid
 import zipfile
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Scope
 
 from .demo import create_demo
 from . import __version__
+from .activity import ActivityLog, activity_history, read_activity, worker_log_tail
 from .author_metadata import parse_metadata, template
 from .runtime import digest, now, read_json, write_json, visible_artifact
 from .source_identity import verified_digest
@@ -124,6 +125,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         value = read_json(directory / "status.json", {})
         value.update(status="running", updated_at=now())
         write_json(directory / "status.json", value)
+        activity = ActivityLog(directory)
+        if value.get("kind") == "workbench":
+            activity.record({"stage": "worker_launch", "message": "Launching the workbench worker process."})
         try:
             with (directory / "worker.log").open("ab") as log:
                 process = subprocess.Popen([sys.executable, "-m", "validation_studio.worker", str(directory)],
@@ -131,6 +135,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     env={**os.environ, "PYTHONUNBUFFERED": "1"})
         except OSError as exc:
             value.update(status="failed", error=f"Could not start worker: {exc}", updated_at=now())
+            if value.get("kind") == "workbench":
+                activity.record({"stage": "worker_launch", "message": value["error"], "exception": type(exc).__name__}, level="error")
             write_json(directory / "status.json", value)
             raise
         processes[directory.name] = process
@@ -220,6 +226,22 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             raise HTTPException(404, "Unknown item")
         return path
 
+    def reconcile_exited_process(directory, process):
+        # The worker can publish its final status between our poll and its exit.
+        # Re-read after observing the exit, including its original error.
+        value = read_json(directory / "status.json", {})
+        if value.get("status") in ACTIVE:
+            error = f"Worker stopped unexpectedly (exit {process.returncode})."
+            log = worker_log_tail(directory).strip()
+            if log:
+                error += " Last worker output: " + log.splitlines()[-1][:500]
+            value.update(status="failed", error=error, updated_at=now(), finished_at=now())
+            if value.get("kind") == "workbench":
+                ActivityLog(directory).record({"stage": "worker_exit", "message": error,
+                    "exit_code": process.returncode}, level="error")
+            write_json(directory / "status.json", value)
+        return value
+
     def worker_busy() -> bool:
         for identifier, process in processes.items():
             if process.poll() is None:
@@ -235,11 +257,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 else:
                     return True
             else:
-                path = runs / identifier / "status.json"
-                value = read_json(path, {})
-                if value.get("status") in ACTIVE:
-                    value.update(status="failed", error=f"Worker stopped unexpectedly (exit {process.returncode}); inspect the run log.", updated_at=now())
-                    write_json(path, value)
+                reconcile_exited_process(runs / identifier, process)
         for status_path in runs.glob("*/status.json"):
             value = read_json(status_path, {})
             if value.get("kind") in PERSISTENT_KINDS and status_path.parent.name not in processes:
@@ -250,8 +268,15 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     def terminate(identifier: str, status: str):
         path = entity(runs, identifier)
-        (path / "cancel.requested").touch()
         process = processes.get(identifier)
+        shutting_down = status == "interrupted"
+        if shutting_down and read_json(path / "status.json", {}).get("status") not in ACTIVE:
+            # A worker may have committed its final state while Python is
+            # still flushing its output. Let it exit without cancelling it.
+            return
+        cancel_marker = path / "cancel.requested"
+        had_marker = cancel_marker.exists()
+        cancel_marker.touch()
         if (not process and read_json(path / "status.json", {}).get("kind") in PERSISTENT_KINDS
                 and external_overnight_alive(path)):
             value = read_json(path / "status.json", {"id": identifier})
@@ -267,6 +292,10 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 process.kill()
                 process.wait(timeout=5)
         value = read_json(path / "status.json", {"id": identifier})
+        if shutting_down and value.get("status") not in ACTIVE:
+            if not had_marker:
+                cancel_marker.unlink(missing_ok=True)
+            return
         value.update(status=status, updated_at=now(), finished_at=now(),
                      error="Cancelled by the user." if status == "cancelled" else "The service stopped before this run finished. Start a new run to obtain complete results.")
         write_json(path / "status.json", value)
@@ -292,6 +321,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             value = read_json(status_file, {})
             if value.get("status") in {"queued", "running"} and not external_overnight_alive(status_file.parent):
                 value.update(status="interrupted", updated_at=now(), error="Preparation stopped with the service. Start the next tests again; previous runs and source files are preserved.")
+                ActivityLog(status_file.parent).record({"stage": "interrupted", "message": value["error"]}, level="error")
                 write_json(status_file, value)
         service_stopping.clear()
         queue_thread = threading.Thread(target=start_queued, name="overnight-queue", daemon=True)
@@ -480,7 +510,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         records = []
         for index, path in enumerate(paths):
             progress({"stage": "source_verification", "message": f"Verifying revised source {index + 1} / {len(paths)}: {path.name}.",
-                      "completed": index, "total": len(paths)})
+                      "completed": index, "total": len(paths), "file_index": index + 1, "source_file": path.name})
             if not path.is_file():
                 raise ValueError(f"The recorded revised source is missing: {path.name}. Restore or upload the original source before reusing its import.")
             before = path.stat()
@@ -499,6 +529,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         from .revision_data import import_revision_dataset
         from .revision_lab import build_plan, initialize_run
         created_dataset = None
+        activity = ActivityLog(directory)
+        last_phase = "queued"
         try:
             with run_lock(directory):
                 request = read_json(directory / "request.json", {})
@@ -508,15 +540,16 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 state = read_json(directory / "status.json", {})
                 state.update(status="running", updated_at=now(), error=None)
                 write_json(directory / "status.json", state)
-                last_write, last_phase = 0., None
+                last_write = 0.
 
                 def progress(update):
                     nonlocal last_write, last_phase
                     if service_stopping.is_set():
                         raise RuntimeError("The service stopped during source preparation. Start the next tests again to continue safely.")
                     elapsed = time.monotonic()
-                    phase = (update.get("stage"), update.get("file_index"))
-                    if phase != last_phase or update.get("completed") == update.get("total") or elapsed - last_write >= 1:
+                    phase = update.get("stage")
+                    activity.record(update)
+                    if phase != last_phase or elapsed - last_write >= 1:
                         state.update(progress=update, updated_at=now())
                         write_json(directory / "status.json", state)
                         last_write, last_phase = elapsed, phase
@@ -525,6 +558,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 selected = read_json(entity(datasets, request["dataset_id"]) / "dataset.json", {}) if request.get("dataset_id") else None
                 generic_registered = workflow == "workbench" and selected and not selected.get("revision_source")
                 if generic_registered:
+                    progress({"stage": "source_verification", "message": f"Checking the registered CSV {selected['filename']}.",
+                              "dataset_id": selected["id"]})
                     if verified_digest(datasets / selected["id"] / "input.csv") != selected.get("sha256"):
                         raise ValueError("The registered source CSV changed. Upload it again before preparing new experiments.")
                 else:
@@ -543,13 +578,16 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     if selected is None:
                         created_dataset = datasets / uuid.uuid4().hex
                         created_dataset.mkdir()
+                        progress({"stage": "import_setup", "message": "No registered import matched the source checksums and importer. Starting a new TXT import."})
                         imported = import_revision_dataset(source["paths"], created_dataset / "input.csv",
                             source.get("workbook_path"), progress=progress)
                         if source_signature(source, progress) != signature:
                             raise ValueError("The revised raw source changed during preparation. Its partial import was discarded; start again after the source files finish updating.")
                         selected = register_revision(created_dataset, imported, source, signature)
                 state["dataset_id"] = selected["id"]
-                progress({"stage": "preflight", "message": "Revised source is registered. Checking the seven-animal validation design.", "completed": 0, "total": 1})
+                progress({"stage": "registered", "message": "Registered the newly imported CSV." if created_dataset else "Reusing the verified registered CSV.",
+                          "dataset_id": selected["id"], "bytes": selected.get("bytes"), "sha256": selected.get("sha256")})
+                progress({"stage": "preflight", "message": "Checking the registered data and requested validation design.", "completed": 0, "total": 1})
                 # Resolve an import-only upload versus a concurrent Start click
                 # under the same lock as begin_preparation. A late click either
                 # upgrades this preparation or starts a new verified preparation;
@@ -560,6 +598,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     if not state["auto_start"]:
                         state.update(status="completed", updated_at=now(), finished_at=now(),
                             progress={"stage": "prepared", "message": "Revised data are imported with unlabelled context retained. Start the fixed next-step tests when ready.", "completed": 1, "total": 1})
+                        activity.record(state["progress"])
                         write_json(directory / "status.json", state)
                         return
                 if request.get("auto_start"):
@@ -570,6 +609,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     arguments = {"parent_run_id": request.get("parent_run_id")}
                     if workflow == "workbench":
                         arguments["options"] = request.get("options", {})
+                        arguments["progress"] = progress
                     plan = build_plan(datasets / selected["id"] / "input.csv", selected, **arguments)
                     if service_stopping.is_set():
                         raise RuntimeError("The service stopped after source preparation. Start the next tests again; the imported dataset is saved.")
@@ -586,18 +626,22 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                             run_directory = runs / uuid.uuid4().hex
                             arguments = {"request_id": request_id} if workflow == "workbench" else {}
                             prior = initialize_run(run_directory, datasets / selected["id"] / "input.csv", selected, plan, **arguments)
+                            message = "Saved a new experiment plan."
+                        else:
+                            message = "Found an existing experiment plan matching this request."
                         state["run_id"] = prior["id"]
                         if prior.get("status") == "queued" and not worker_busy():
                             launch_worker(runs / prior["id"])
-                    message = "The fixed next-step tests are saved and queued; completed earlier analyses are preserved."
                 state.update(status="completed", updated_at=now(), finished_at=now(),
                     progress={"stage": "prepared", "message": message, "completed": 1, "total": 1})
+                activity.record({**state["progress"], "run_id": state.get("run_id"), "experiments": len(plan.get("stages", []))})
                 write_json(directory / "status.json", state)
         except Exception as exc:
             if created_dataset and not (created_dataset / "dataset.json").is_file():
                 shutil.rmtree(created_dataset, ignore_errors=True)
             state = read_json(directory / "status.json", {})
             state.update(status="interrupted" if service_stopping.is_set() else "failed", error=str(exc), updated_at=now(), finished_at=now())
+            activity.record({"stage": state["status"], "message": str(exc), "during": last_phase, "exception": type(exc).__name__}, level="error")
             write_json(directory / "status.json", state)
 
     def begin_preparation(source, *, dataset_id=None, parent_run_id=None, auto_start=False, directory=None, workflow="revision_lab", options=None):
@@ -628,6 +672,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         write_json(directory / "request.json", {"source": source, "dataset_id": dataset_id,
             "parent_run_id": parent_run_id, "auto_start": auto_start, "workflow": workflow, "options": options or {}})
         write_json(directory / "status.json", state)
+        ActivityLog(directory).record({**state["progress"], "source_kind": state["source_kind"], "workflow": workflow})
         thread = threading.Thread(target=run_preparation, args=(directory,), name="revision-source-" + directory.name[:8], daemon=True)
         preparation_threads[directory.name] = thread
         thread.start()
@@ -696,6 +741,23 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             "run": run_state(current[0]["id"]) if current else None, "runs": current,
             "legacy_runs": [value for value in values if value.get("kind") != "workbench"],
             "source": revision_source(), "preparation": preparation}
+
+    def activity_source(scope, identifier):
+        if scope not in {"preparations", "runs"}:
+            raise HTTPException(404, "Unknown activity scope")
+        directory = entity(runs if scope == "runs" else preparations, identifier)
+        return directory, read_json(directory / "status.json", {})
+
+    @app.get("/api/workbench/activity/{scope}/{identifier}")
+    def workbench_activity(scope: str, identifier: str):
+        directory, status = activity_source(scope, identifier)
+        return {"id": identifier, "scope": scope, **read_activity(directory, status, include_worker=scope == "runs")}
+
+    @app.get("/api/workbench/activity/{scope}/{identifier}/history.txt")
+    def workbench_history(scope: str, identifier: str):
+        directory, status = activity_source(scope, identifier)
+        return StreamingResponse(activity_history(directory, status, include_worker=scope == "runs"),
+                                 media_type="text/plain", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/workbench/start")
     def start_workbench(payload: dict = Body(default=None)):
@@ -977,8 +1039,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         value = read_json(directory / "status.json", {"id": identifier, "status": "failed", "error": "Run status file is unavailable."})
         process = processes.get(identifier)
         if value.get("status") in ACTIVE and process and process.poll() is not None:
-            value.update(status="failed", error=f"Worker stopped unexpectedly (exit {process.returncode}); inspect the run log.", updated_at=now())
-            write_json(directory / "status.json", value)
+            value = reconcile_exited_process(directory, process)
         if value.get("kind") in PERSISTENT_KINDS and not process:
             value, _ = inherited_worker_state(directory, value)
         if include_result:
@@ -1005,11 +1066,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 from .overnight import ten_hz_retirement_info
                 value["ten_hz_retirement"] = ten_hz_retirement_info(directory)
             value["metadata_validation"] = request.get("metadata", {}).get("validation")
-            log = directory / "worker.log"
-            if log.exists():
-                with log.open("rb") as stream:
-                    stream.seek(max(0, log.stat().st_size-16000))
-                    value["logs"] = stream.read().decode("utf-8", errors="replace")
+            if (directory / "worker.log").is_file():
+                value["logs"] = worker_log_tail(directory)
             value["artifacts"] = [str(p.relative_to(directory / "artifacts")).replace(os.sep, "/") for p in sorted((directory / "artifacts").rglob("*")) if visible_artifact(p, directory / "artifacts")]
         return value
 

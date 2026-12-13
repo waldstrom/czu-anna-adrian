@@ -90,13 +90,13 @@ def _signature(value):
                                     separators=(",", ":")).encode()).hexdigest()
 
 
-def _prepared(path, config, sha, cache):
+def _prepared(path, config, sha, cache, progress=None):
     resolved = engine._merge(engine.default_config(), config)
     errors = engine._config_errors(resolved)
     if errors:
         raise engine.DatasetValidationError("Invalid screening plan: " + "; ".join(row["message"] for row in errors))
     if cache is None:
-        return engine._prepare(path, resolved)
+        return engine._prepare(path, resolved, progress=progress)
     relevant = {k: v for k, v in resolved.items()
                 if k not in {"training", "tuning", "importance", "uncertainty", "deployment", "models", "metadata", "features"}}
     # Only the magnetic switch changes the raw columns read and validated.
@@ -115,10 +115,13 @@ def _prepared(path, config, sha, cache):
         cache.pop("prepared", None)
         cache.pop("batches", None)
         original = {**resolved, "label_pooling": "off"} if shared else resolved
-        frame, audit = engine._prepare(path, original, include_design_notices=False)
+        frame, audit = engine._prepare(path, original, include_design_notices=False, progress=progress)
         if not audit["ok"]:
             return frame, audit
         cache["prepared"] = (key, frame, audit)
+    elif progress:
+        progress({"stage": "raw_cache", "rows": len(saved[1]),
+                  "message": f"Reusing {len(saved[1]):,} audited sensor rows from this worker’s memory."})
     _, frame, source_audit = cache["prepared"]
     if not sensors["include_magnetometer"] and "mag_x" in frame:
         # Match the freshly read no-magnetometer schema without duplicating
@@ -136,7 +139,7 @@ def _prepared(path, config, sha, cache):
     return frame, audit
 
 
-def _batch(rows, config, sha, check, training, cache):
+def _batch(rows, config, sha, check, training, cache, progress=None):
     share_labels = cache is not None and config.get("timestamp_policy") == "exact_elapsed"
     relevant = {"features": config["features"], "sampling_hz": config["sampling_hz"],
                 "timestamp_policy": config.get("timestamp_policy"), "input_stage": config["input_stage"],
@@ -145,7 +148,11 @@ def _batch(rows, config, sha, check, training, cache):
                 "augmentation": bool(training and config.get("training", {}).get("rare_phase_augmentation"))}
     key = _signature({"source": sha, "rows": engine._row_digest(rows), "settings": relevant})
     batches = cache.setdefault("batches", {}) if cache is not None else {}
+    partition = "training" if training else "held-out"
     if key not in batches:
+        if progress:
+            progress({"stage": "feature_extract", "rows": len(rows), "message":
+                      f"Extracting {partition} features for {len(rows):,} sensor rows with a budget of {config['tuning']['threads']} threads."})
         source_config = {**config, "label_pooling": "off"} if share_labels else config
         batch = extract_features(rows, source_config, check, training=training)
         if cache is not None:
@@ -155,6 +162,9 @@ def _batch(rows, config, sha, check, training, cache):
             batches[key] = batch
     else:
         batch = batches[key]
+        if progress:
+            progress({"stage": "feature_cache", "windows": len(batch.X), "columns": len(batch.X.columns),
+                      "message": f"Reusing the {partition} feature table from memory ({len(batch.X):,} windows × {len(batch.X.columns)} columns)."})
     if share_labels and config.get("label_pooling") == "locomotion" and len(batch.y):
         labels = engine._pooled_labels(batch.y, config)
         meta = batch.meta.assign(original_label=batch.y.copy(), label=labels)
@@ -220,7 +230,7 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
 
     write_json(out / ".screening_identity.json", {"signature": signature, **identity})
     emit("audit", "Checking source and frozen screening settings")
-    frame, audit = _prepared(path, config, sha, cache)
+    frame, audit = _prepared(path, config, sha, cache, progress=progress)
     if not audit["ok"]:
         raise engine.DatasetValidationError("Screening input audit failed: " + "; ".join(row["message"] for row in audit["errors"]), audit)
     if audit["file_info"]["sha256"] != sha:
@@ -246,6 +256,8 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
         selection = "Frozen animal cohort selected from annotation coverage before fitting; fixed parameters and shared targets across comparable tests."
     fold, train_rows, test_rows, gap = item
     summary = engine._fold_summary(item, config, screening=True)
+    emit("split", f"{strategy}: {len(train_rows):,} training rows, {len(test_rows):,} held-out rows "
+         f"({', '.join(summary['test_animals'])}), {len(gap):,} embargoed rows.")
     screening = {"protocol": PROTOCOL, "strategy": strategy, "selection": selection,
                  "train_animals": summary["train_animals"], "heldout_animals": summary["test_animals"],
                  "planned_animal_cohort": list(heldout_animals), "splits": 1,
@@ -266,16 +278,18 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     threads = config["tuning"]["threads"]
     emit("features", f"Preparing training features from {len(train_rows):,} rows (CPU budget {threads})",
          0, 2)
-    train = _batch(train_rows, config, sha, check, True, cache)
+    train = _batch(train_rows, config, sha, check, True, cache, progress=progress)
     emit("features", f"Training table ready ({len(train.X):,} windows). "
          f"Preparing held-out features from {len(test_rows):,} rows", 1, 2)
-    test = _batch(test_rows, config, sha, check, False, cache)
+    test = _batch(test_rows, config, sha, check, False, cache, progress=progress)
     if train.X.empty or test.X.empty:
         raise engine.DatasetValidationError("The screening split has no eligible training or test windows. Review class duration and window settings.")
     isolation = {"strategy": strategy, "screening": True, "raw_split": summary["isolation"],
                  "training_features": engine._verify_feature_isolation(train_rows, train, config),
                  "test_features": engine._verify_feature_isolation(test_rows, test, config), "inner_folds": []}
     table_seconds = time.perf_counter() - feature_start
+    emit("feature_check", f"Verified partition isolation. Training table {len(train.X):,} × {len(train.X.columns)}, "
+         f"held-out table {len(test.X):,} × {len(test.X.columns)}. Feature preparation and checks took {table_seconds:.2f} s.")
     write_json(out / "partition_isolation.json", isolation)
     summary.update(train_windows=len(train.X), test_windows=len(test.X), inner_folds=[],
                    train_class_windows=pd.Series(train.y).value_counts().to_dict(),
@@ -293,10 +307,14 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
     predictions, metrics, importance, runtimes = [], {}, [], []
     (out / "models").mkdir(exist_ok=True)
     for model_index, name in enumerate(config["models"]):
-        emit("screening_fit", "Fitting " + name + " once with fixed settings", model_index, len(config["models"]))
+        emit("screening_fit", f"Fitting {name} on {len(train.X):,} training windows with fixed settings "
+             f"({FIXED_PARAMS[name]['n_estimators']} trees, {threads} threads).",
+             model_index, len(config["models"]), model=name)
         begin = time.perf_counter()
         bundle = engine._fit(train, name, deepcopy(FIXED_PARAMS[name]), config, int(config["validation"]["seed"]))
         fitting = time.perf_counter()-begin
+        emit("predict", f"{name} fitted in {fitting:.2f} s. Predicting {len(test.X):,} held-out windows.",
+             model=name, windows=len(test.X))
         check()
         predicted, probabilities = engine._predict(bundle, test.X, classes)
         table = test.meta.copy()
@@ -318,6 +336,8 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
                     out / "models" / (name+"_screening.joblib"))
         pd.concat(predictions, ignore_index=True).to_csv(out / "predictions_oof.csv", index=False)
         write_json(out / "metrics_summary.json", metrics)
+        emit("screening_metrics", f"{name}: saved the model, held-out predictions and scores. "
+             f"Macro F1 {pooled['macro_f1']:.3f}, accuracy {pooled['accuracy']:.3f}.", model=name)
         importance_start = time.perf_counter()
         if config["importance"].get("enabled", True):
             fast = deepcopy(config)
@@ -328,7 +348,8 @@ def _run_screening(path, config, output_dir, heldout_animals, progress, cancelle
                                       test.meta.iloc[ix].reset_index(drop=True), test.diagnostics)
                 values = heldout_multiscale_importance(bundle, subset, classes, fast, animal_index, name,
                     check, engine._predict, feature_spec(config),
-                    lambda done, total, group: emit("importance", f"{name}: grouped screening importance for {animal} · {group}", done, total))
+                    lambda done, total, group: emit("importance", f"{name}: grouped screening importance for {animal} · {group}",
+                        done, total, model=name, animal=str(animal), group=group, group_index=done, group_total=total))
                 importance.extend({**row, "fold": 1, "animal_id": str(animal)} for row in values)
         runtimes.append({"model": name, "fold": 1, "preprocessing_seconds_shared": pre_seconds,
                          "feature_tables_and_checks_seconds_shared": table_seconds,

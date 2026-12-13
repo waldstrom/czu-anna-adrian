@@ -158,7 +158,12 @@ def test_screening_fits_once_without_optuna_and_records_fixed_cohort(revised_stu
     monkeypatch.setattr(engine, "_fit", fit)
     monkeypatch.setattr(engine, "_suggest_params", lambda *args, **kwargs: pytest.fail("Screening must not sample tuning parameters"))
     folder = tmp_path / "screen"
-    result = screening.run_screening(path, config, folder, heldout_animals=["DT6", "DT7"])
+    events = []
+    result = screening.run_screening(path, config, folder, heldout_animals=["DT6", "DT7"], progress=events.append)
+    stages = [event["stage"] for event in events]
+    assert stages.index("feature_extract") < stages.index("screening_fit") < stages.index("predict") < stages.index("screening_metrics")
+    predicted = next(event for event in events if event["stage"] == "predict")
+    assert predicted["model"] == "xgboost" and predicted["windows"] == result["folds"][0]["test_windows"]
     assert len(calls) == 1
     assert calls[0]["animals"] == {"DT1", "DT2", "DT3", "DT4", "DT5"}
     assert calls[0]["augmented"] > 0

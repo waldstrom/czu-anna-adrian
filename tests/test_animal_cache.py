@@ -86,9 +86,14 @@ def test_engine_preserves_oof_predictions_inner_checks_and_final_fit(source, mon
     raw = Mock(wraps=extract_features)
     monkeypatch.setattr(engine, "extract_features", raw)
     fast, plain = tmp_path/"cached", tmp_path/"reference"
-    first = engine.run_validation(path, deepcopy(config), fast)
+    events = []
+    first = engine.run_validation(path, deepcopy(config), fast, progress=events.append)
     assert raw.call_count == 3
-    monkeypatch.setattr(animal_cache, "partition_extractor", lambda frame, config, extract: extract)
+    assert {event["animal"] for event in events if event["stage"] == "feature_animal"} == {"DT1", "DT2", "DT3"}
+    assert {event["fold"] for event in events if event["stage"] == "outer_fit"} == {1, 2, 3}
+    assert any(event["stage"] == "feature_reuse" and event["windows"] > 0 for event in events)
+    assert any(event["stage"] == "deployment_saved" and event["model"] == "random_forest" for event in events)
+    monkeypatch.setattr(animal_cache, "partition_extractor", lambda frame, config, extract, **kwargs: extract)
     second = engine.run_validation(path, deepcopy(config), plain)
     assert first["metrics"] == second["metrics"]
     assert first["deployment_fits"] == second["deployment_fits"]
