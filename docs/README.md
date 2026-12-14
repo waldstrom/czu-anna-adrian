@@ -32,6 +32,14 @@ python tests/field_browser_flow.py
 
 Set `STUDIO_CHROME` to use an installed Chromium browser. The older offline review smoke test uses the separate Node variables described in `tests/test_additional_review.py`. Run `python -m scripts.build_preview` to regenerate the opening screen’s saved prediction preview with the local CPU model.
 
+### Verification on 14 December 2026
+
+On Linux, a fresh Git archive without the original training directory passed **578 tests** in five batches, plus 10 subtests. The Chromium workflow above also passed, including reapplying the locally fine-tuned model and viewing all 20 study candidates.
+
+We requested CUDA twice for the six-class Motion example. The optional CUDA installation used a Tesla V100. The CPU-only installation reported why CUDA was unavailable and completed the job on CPU. Both returned the same 4,749 window times and labels, with 287 bouts. The largest absolute difference in class probability was 0.00000012.
+
+Windows and macOS setup logic was tested with simulated platform settings. Native launches on those systems and checks of [binary layouts](recordings.md#wildbyte-and-ddmt-binary-files) against field recordings remain outstanding. For the separate scientific validation on unseen animals, see the [FULL results](full-cv.md).
+
 ## Historical scripts
 
 [Preprocessing and inference](../pipeline_scripts/README.md), [random-split evaluation](../cv_scripts/README.md) and [historical tuning](../tuning/README.md) remain available for compatibility. Reproducing those random-split experiments requires the explicit setting `CZU_ALLOW_LEGACY_RANDOM_SPLIT=1`. Their test-set reuse and lack of animal separation prevent interpretation as independent transfer performance. See the [source audit](validation-studio.md#what-the-source-code-audit-established).

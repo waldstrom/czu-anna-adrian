@@ -41,4 +41,3 @@ These notes retain the dates and versions previously recorded in this repository
 | v0.3.0 | August 14, 2025 | Chunked inference and class exclusion option |
 | v0.2.0 | August 6, 2025 | Ethogram sorting and duration aggregation |
 | v0.1.0 | July 16, 2025 | Parallel feature extraction and configurable feature windows |
-
