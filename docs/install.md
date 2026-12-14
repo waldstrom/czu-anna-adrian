@@ -1,6 +1,6 @@
 # Start Deer Studio on your computer
 
-**Start with the CPU.** It runs all four study models, training and evaluation. Try the included recording before importing your own files.
+**Run the launcher once.** It selects a suitable installation for your computer. All four study models, training and evaluation work on CPU. On Windows and Linux, Studio checks for an NVIDIA graphics card automatically.
 
 1. Install **64-bit Python 3.12** with pip and venv. Get the [Windows installer](https://www.python.org/downloads/windows/) or the [macOS installer](https://www.python.org/downloads/macos/). On Ubuntu or Debian, use your distribution’s Python 3 and install the corresponding `python3-venv` package if needed.
 2. On [GitHub](https://github.com/waldstrom/czu-anna-adrian), choose **Code → Download ZIP**. Extract the entire folder somewhere you can write files, such as Documents. Keep a few GB of free disk space.
@@ -16,19 +16,23 @@ The browser opens when the local server is ready. If needed, copy the URL printe
 
 Press **Ctrl+C** in the launcher to stop the server. Recordings and analyses remain in `.validation_studio` by default. Keep this directory private and back it up before replacing the project folder. CPU and CUDA launchers use the same data directory. Run one instance per workspace.
 
-## Optional NVIDIA acceleration
+## How Studio chooses the device
 
-The default launcher uses `.validation-venv`. For a compatible NVIDIA card, first run `nvidia-smi` in your terminal. If it lists a card and driver, stop Studio and launch the optional build from the project folder.
+On **Windows x64 and Linux x86-64**, a normal launch checks for NVIDIA cards with `nvidia-smi`. When it finds one, Studio installs the [full XGBoost 3.0.5 package](https://pypi.org/project/xgboost/3.0.5/#files) in `.studio-cuda`, even if you already installed the CPU version. Allow extra time and disk space for the first download. Each launch verifies CUDA by training a small model and making predictions in a separate process. Look for **CUDA verified** in the console.
 
-| System | Command |
-| --- | --- |
-| Windows x64, PowerShell | `.\launch_validation_studio.bat --cuda` |
-| Linux x86-64 | `bash launch_validation_studio.sh --cuda` |
+If setup or verification fails, Studio explains why and starts with the separate CPU environment in `.validation-venv`. It also uses CPU on macOS, including Apple Silicon, or if you have only Intel or AMD graphics. The [XGBoost installation guide](https://xgboost.readthedocs.io/en/release_3.0.0/install.html) lists supported platforms. Linux GPU wheels need glibc 2.28 or later.
 
-This installs a separate `.studio-cuda` environment. Expect a larger download. The launcher leaves your CPU setup available. Launch without `--cuda` to return to it. Both profiles use XGBoost 3.0.5 to keep model files interchangeable and support the V100 workflow. The [XGBoost installation guide](https://xgboost.readthedocs.io/en/release_3.0.0/install.html) lists supported platforms. Linux GPU wheels require glibc 2.28 or later. The desktop app uses one visible NVIDIA device. Use CPU on macOS, including Apple Silicon, and for AMD or Intel graphics.
+**Optional overrides** are useful on managed computers or when troubleshooting. Close Studio first and run one command from the extracted folder. The CUDA option tries setup even when the driver tool is missing. Studio still falls back to CPU if verification fails.
 
-1. In **Setup & hardware**, run the benchmark. The inventory reports physical NVIDIA cards and free memory. A separate process tests a real fit and finite predictions, then checks that XGBoost used its CUDA training algorithm. A driver listing alone cannot establish this.
-2. Choose **Automatic** or **CUDA with CPU fallback** for the analysis. Inference defaults to CPU. Signal processing, feature extraction and exports still use the CPU. Short runs can finish faster there because the GPU has a startup cost.
+| System | Skip GPU setup | Try CUDA directly |
+| --- | --- | --- |
+| Windows x64, PowerShell | `.\launch_validation_studio.bat --cpu` | `.\launch_validation_studio.bat --cuda` |
+| Linux x86-64 | `bash launch_validation_studio.sh --cpu` | `bash launch_validation_studio.sh --cuda` |
+
+### Check a run
+
+1. In **Setup & hardware**, run the benchmark. The inventory lists cards, drivers and free memory. The CUDA test checks that XGBoost actually trained on the first visible device and made finite predictions.
+2. Keep **Automatic** for inference and training. Choose **CPU** for short runs if GPU startup takes longer than the work itself. Signal processing, feature extraction and exports use the CPU.
 3. Check the device recorded in the run console and `analysis.json`. When initialization or a recoverable GPU operation fails, Studio reports the reason and restarts model computation on CPU, including all validation folds. An unexpected native worker crash can still end the job. Choose **CPU** and rerun it.
 
 The benchmark reports milliseconds for eight shallow boosting rounds and a prediction on 4,096 synthetic rows with 12 columns. The CPU benchmark uses one thread. These times exclude interpreter startup and feature extraction. See [a measured recording example](field-engine.md#resource-use) for a full analysis.
@@ -41,7 +45,8 @@ The benchmark reports milliseconds for eight shallow boosting rounds and a predi
 | Missing DLL on Windows | Install the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) for your architecture and reopen the launcher. |
 | Missing `venv` or `ensurepip` on Linux | Install your distribution’s venv package for the Python version in use. On Ubuntu with its default Python, run `sudo apt install python3-venv` if you administer the computer. |
 | Port already in use | Stop the previous Studio. Alternatively choose a separate workspace with `--port 8766 --data-dir "second-study"` after the launcher name. |
-| GPU detected but probe says “built without CUDA” | Restart with `--cuda`. Check the launcher reports `.studio-cuda`. If installation failed, read the error above the CPU fallback message. |
+| GPU detected but probe says “built without CUDA” | This describes the installed XGBoost package. Close the previous launcher with **Ctrl+C**, start the updated launcher normally and look for **CUDA verified**. Studio tries one repair if it finds a CPU-only library in `.studio-cuda`. If detection failed, try the CUDA command above. |
+| Setup falls back to CPU | Read the reason in `.validation_studio/setup.log` in the project folder. The launcher window also shows full package download errors. Check internet access, free disk space and the driver. Restart to retry, or use the CPU command above to skip the download. |
 | GPU memory, driver or initialization error | Run `nvidia-smi`, close other GPU jobs you own, and check the [NVIDIA driver](https://www.nvidia.com/en-us/drivers/) and [XGBoost GPU requirements](https://xgboost.readthedocs.io/en/release_3.0.0/gpu/index.html). On managed machines, ask the administrator which GPU your process can use. Respect `CUDA_VISIBLE_DEVICES` assignments. Reduce tree depth or split recordings by deployment. |
 | Python changed or the project moved | Close Studio, rename the affected package folder (`.validation-venv` or `.studio-cuda`) and relaunch. Preserve `.validation_studio`, which contains your work. |
 
