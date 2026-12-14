@@ -14,8 +14,8 @@ import threading
 from typing import Literal
 import uuid
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -43,6 +43,7 @@ class Range(BaseModel):
 
 class Analysis(BaseModel):
     ranges: list[Range]
+    labels: str | None = None
     model: str | None = None
     mode: Literal["inference", "training", "finetune"] = "inference"
     use_mag: bool = False
@@ -107,8 +108,9 @@ def _study_recording(stem):
 class Desktop:
     def __init__(self, root):
         self.sources = root / "sources"
+        self.labels = root / "labels"
         self.jobs = root / "jobs"
-        for path in (self.sources, self.jobs):
+        for path in (self.sources, self.labels, self.jobs):
             path.mkdir(parents=True, exist_ok=True)
         self.process = None
         self.current = None
@@ -172,6 +174,11 @@ class Desktop:
                     raise HTTPException(422, "Choose a completed training run.")
             if spec.mode == "finetune" and spec.loao:
                 raise HTTPException(422, "A base model can include held-out animals. Disable validation for fine-tuning.")
+            labels = None
+            if spec.labels:
+                labels = read_json(_find(self.labels, spec.labels) / "info.json")
+                if not labels or labels.get("id") != spec.labels:
+                    raise HTTPException(422, "Attach the original label CSV again.")
             if shutil.disk_usage(self.jobs).free < 1024**3:
                 raise HTTPException(507, "Free at least 1 GiB of disk space before running.")
             job = self.jobs / uuid.uuid4().hex
@@ -181,7 +188,8 @@ class Desktop:
                       "validated": spec.mode == "training" and spec.loao}
             write_json(job / "status.json", status)
             write_json(job / "request.json", {"version": __version__, "model": model, "ranges": ranges,
-                                             "options": spec.model_dump(exclude={"model", "ranges"})})
+                                             "labels": labels,
+                                             "options": spec.model_dump(exclude={"model", "ranges", "labels"})})
             self.current = job
             try:
                 with (job / "console.log").open("wb") as log:
@@ -222,6 +230,28 @@ def router(desktop):
     @api.get("/import-status")
     def import_status():
         return desktop.import_status
+
+    @api.post("/labels")
+    async def labels(request: Request, name: str = "labels.csv"):
+        from .field_labels import MAX_BYTES, read_intervals
+        if len(name) > 256 or not name.isprintable() or not name.lower().endswith((".csv", ".tsv")):
+            raise HTTPException(422, "Choose a label CSV or TSV.")
+        data = bytearray()
+        async for block in request.stream():
+            if len(data) + len(block) > MAX_BYTES:
+                raise HTTPException(413, "Choose a label CSV up to 8 MiB.")
+            data.extend(block)
+        try:
+            table = await run_in_threadpool(read_intervals, bytes(data))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        destination = desktop.labels / uuid.uuid4().hex
+        destination.mkdir()
+        (destination / "labels.csv").write_bytes(data)
+        info = dict(id=destination.name, name=name, intervals=len(table),
+                    animals=table.animal_id.nunique(), sha256=hashlib.sha256(data).hexdigest())
+        write_json(destination / "info.json", info)
+        return info
 
     @api.post("/sources")
     async def upload(request: Request, name: str = "", sample: bool = False, rate: float | None = None,
@@ -348,11 +378,72 @@ def router(desktop):
         status = snapshot(job / "status.json")
         if status["status"] == "completed":
             status["result"] = read_json(job / "result.json")
+        elif status["status"] == "running" and status["mode"] == "inference":
+            status["activity"] = read_json(job / "activity.json")
         if (job / "console.log").exists():
             with (job / "console.log").open("rb") as stream:
                 stream.seek(max(0, os.fstat(stream.fileno()).st_size - 12000))
                 status["console"] = stream.read().decode("utf-8", "replace")
         return status
+
+    def activity_job(key):
+        job = _find(jobs, key)
+        status = snapshot(job / "status.json")
+        if not status or status["status"] not in {"running", "completed"}:
+            raise HTTPException(409, "Activity is unavailable for this run. Check Run history.")
+        info = read_json(job / "activity.json")
+        if not info:
+            raise HTTPException(404, "No indexed predictions. Wait for a batch or start a new analysis.")
+        return job, info, status
+
+    @api.get("/jobs/{key}/activity")
+    def activity(key: str):
+        from .field_activity import overview
+        job, info, _ = activity_job(key)
+        view = overview(job)
+        if not view:
+            raise HTTPException(404, "Activity unavailable. Check the run and local storage.")
+        return {**info, **view}
+
+    @api.get("/jobs/{key}/activity/{session}")
+    def activity_view(key: str, session: int, start: float = 0, stop: float | None = None,
+                      offset: int = Query(0, ge=0, le=50_000_000), limit: int = Query(300, ge=1, le=5000),
+                      label: str = Query("", max_length=128)):
+        from .field_activity import detail
+        job, _, _ = activity_job(key)
+        try:
+            return detail(job, session, start=start, stop=stop, offset=offset, limit=limit, label=label)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @api.get("/jobs/{key}/activity/{session}/visible.csv")
+    def visible(key: str, session: int, start: float = 0, stop: float | None = None):
+        from .field_activity import export_csv
+        job, _, status = activity_job(key)
+        if status["status"] != "completed":
+            raise HTTPException(409, "Wait until the run finishes before exporting observations.")
+        try:
+            stream = export_csv(job, session, start=start, stop=stop)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return StreamingResponse(stream, media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="windows-{key[:7]}-{session + 1}.csv"'})
+
+    @api.get("/jobs/{key}/comparison")
+    def comparison(key: str, session: int | None = None, animal: str | None = None,
+                   start: float = 0, stop: float | None = None, threshold: float = 0):
+        from .field_comparison import compare
+        job, info, status = activity_job(key)
+        if (status["status"] == "completed" and animal is None and session is None
+                and start == 0 and stop is None and threshold == info["threshold"]):
+            saved = read_json(job / "outputs/comparison.json")
+            if saved:
+                return saved
+        try:
+            return compare(job, info["classes"], session=session, animal=animal,
+                           start=start, stop=stop, threshold=threshold)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @api.get("/jobs/{key}/sessions/{index}")
     def session(key: str, index: int):

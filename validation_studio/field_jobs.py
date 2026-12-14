@@ -45,7 +45,9 @@ def selections(folder, ranges):
         result.append({**entry, "last": stop, "input": info})
     if total > MAX_ROWS:
         raise ValueError(f"{total:,} rows selected. Split into runs of at most {MAX_ROWS:,} rows.")
-    expected = total * 200 + 256 * 1024**2
+    # Reserve space for indexed predictions, sensor traces and matched labels
+    # alongside the original feature and prediction tables.
+    expected = total * 300 + 256 * 1024**2
     if shutil.disk_usage(folder).free < expected:
         raise ValueError(f"Allow about {expected/1e9:.2f} GB of disk for the combined exports. "
                          "Free space or use a smaller selection.")
@@ -54,7 +56,7 @@ def selections(folder, ranges):
     return result
 
 
-def frames(folder, ranges, log):
+def frames(folder, ranges, log, training_labels=None):
     """Recompute each partial range directly from its original rows. Never join context across ranges, files or clock resets."""
     from .recordings import load_recording
     total = 0
@@ -93,6 +95,8 @@ def frames(folder, ranges, log):
                     raise ValueError("A range contains multiple recorded animals. Keep source IDs or split by animal.")
                 frame["animal_id"] = item["animal"].strip()
             frame["session"] = f"{index}/" + frame.session.astype(str)
+            if training_labels is not None:
+                training_labels.label_samples(frame)
             item["applied"] = {**audit, "animals": frame.animal_id.unique().tolist(),
                                "session_prefix": f"{index}/", "sessions": frame.session.nunique()}
             log(f"{item['input']['name']} · rows {item['first']}–{item['last']} · "
@@ -136,6 +140,26 @@ def _trace(segment, partial):
             "samples": segment[channels].round(5).to_numpy().tolist()}
 
 
+def reference_overlap(job, config):
+    """Look for reused source files and IDs, including parents of continued fits."""
+    digests, animals, seen = set(), set(), set()
+    model = config["model"]
+    while model and ID.fullmatch(model) and model not in seen:
+        seen.add(model)
+        parent = read_json(job.parent / model / "outputs/provenance.json", {})
+        for part in parent.get("ranges", []):
+            digests.add(part["input"]["sha256"])
+            animals.update(part.get("applied", {}).get("animals", []))
+        model = parent.get("model")
+    if model in MODEL_IDS:
+        data = read_json(MODELS.parent / "example_data/recordings.json", {}).get("animals", {})
+        animals.update(data)
+        digests.update(r["sha256"] for d in data.values() for r in d["recordings"])
+    selected = {a for part in config["ranges"] for a in part["applied"]["animals"]}
+    repeated = {part["input"]["sha256"] for part in config["ranges"]} & digests
+    return {"shared_sources": len(repeated), "shared_ids": sorted(selected & animals)}
+
+
 def execute(job):
     from .field_engine import run_field
     config = read_json(job / "request.json")
@@ -164,13 +188,31 @@ def execute(job):
             if isinstance(model, str):
                 config["training_input_sha256"] = read_json(location / "model.json")["input_sha256"]
         from .field_batches import sections
-        stream = sections(frames(base / "sources", config["ranges"], log), log)
-        result = run_field(stream, out, job=job, model_dir=model, log=log, **opts)
+        annotations = None
+        if config.get("labels"):
+            from .field_labels import Intervals, read_intervals
+            source = base / "labels" / config["labels"]["id"] / "labels.csv"
+            if not source.is_file() or digest(source) != config["labels"]["sha256"]:
+                raise ValueError("Label CSV unavailable or changed. Attach the original CSV again.")
+            annotations = Intervals(read_intervals(source.read_bytes()))
+            shutil.copyfile(source, out / "labels.csv")
+            log(f"Using {config['labels']['name']} instead of embedded labels")
+        inference = opts["mode"] == "inference"
+        inputs = frames(base / "sources", config["ranges"], log, None if inference else annotations)
+        stream = sections(inputs, log, live=inference, training_labels=None if inference else annotations)
+        result = run_field(stream, out, job=job, model_dir=model, log=log, annotations=annotations, **opts)
+        if inference:
+            overlap = reference_overlap(job, config)
+            result["training_overlap"] = config["training_overlap"] = overlap
+            if overlap["shared_sources"] or overlap["shared_ids"]:
+                log(f"Training data check · {overlap['shared_sources']} shared source files · "
+                    f"{len(overlap['shared_ids'])} shared animal IDs. Check independence before reporting scores.")
         write_json(out / "provenance.json", config)
         result["files"] = sorted(p.name for p in out.iterdir() if p.is_file() and not p.name.startswith("."))
         write_json(job / "result.json", result)
         log(f"Completed {result['windows']:,} windows · {result['device']}")
         status("completed", windows=result["windows"], device=result["device"],
+               matched=result.get("comparison", {}).get("matched", 0),
                batches=result["batches"], rows=result["rows"], skipped=len(result["skipped"]))
     except Exception as error:
         traceback.print_exc()
