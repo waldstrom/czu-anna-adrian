@@ -5,7 +5,7 @@ Versions identify software in the source tree. A version entry alone does not es
 ## v2.3.0 · 14 December 2026
 
 - Choose between read-only study fits and a custom workspace with synthetic practice data, local continuation, inference and evaluation.
-- Inspect the [selected model](docs/motion-6-manuscript.md), filter by algorithm, sort by any comparison column and return to the paper selection. Download [sensor contributions by behaviour](docs/full-cv.md#sensor-contributions-by-behaviour) for the four fitted XGBoost models.
+- Inspect the [selected model](docs/motion-6-manuscript.md), filter by algorithm, sort by any comparison column and return to the paper selection. Download [feature contributions by behaviour](docs/full-cv.md#feature-importance-by-behaviour) for the four fitted XGBoost models.
 - Large recordings use [disk-aware import](docs/recordings.md#oversized-recordings). Inference streams beyond 50 million prepared samples and preserves the spectral interpolation grid across internal batch boundaries. Training limits remain in place.
 
 ## v2.2.1 · 14 December 2026

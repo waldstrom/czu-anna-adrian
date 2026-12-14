@@ -59,7 +59,7 @@ Select up to 1,024 recordings per import. Files larger than 2 GiB are split auto
 
 ![Study comparison across seven animal holdouts in Deer Studio](docs/images/deer-paper.png)
 
-The **Paper Example** view covers all 15 recordings and all 20 candidates offline. Filter by XGBoost or Random Forest, then click column headings to sort. **Back to final pick** restores six-class Motion with both sensors, ranked by mean per-deer macro F1. [Sensor contributions](docs/full-cv.md#sensor-contributions-by-behaviour) describe the four packaged fits. [Recording summaries](models/paper_series.csv) include per-class time budgets and bout counts. [Paired timelines](models/paper_series.json) preserve every scored interval and the gaps in between. Open **Study files** to download any original TXT or prepare selected animals for local inference and training.
+The **Paper Example** view covers all 15 recordings and all 20 candidates offline. Filter by XGBoost or Random Forest, then click column headings to sort. **Back to final pick** restores six-class Motion with both sensors, ranked by mean per-deer macro F1. [Feature importance](docs/full-cv.md#feature-importance-by-behaviour) shows class-specific TreeSHAP shares by feature family, block, time scale or sensor for all four packaged fits. Export stacked bars, heatmaps and individual predictor values. [Recording summaries](models/paper_series.csv) include per-class time budgets and bout counts. [Paired timelines](models/paper_series.json) preserve every scored interval and the gaps in between. Open **Study files** to download any original TXT or prepare selected animals for local inference and training.
 
 ## Reproduce the study
 

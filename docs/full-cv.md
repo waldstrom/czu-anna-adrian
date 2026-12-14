@@ -63,15 +63,39 @@ For six classes, moving from local one-second features to centred context raised
 
 In the figure, permuting the 10-second interquartile range of acceleration magnitude reduced macro F1 by an average of 7.23 percentage points. The [importance table](../models/importance.csv) records signed drops as fractions. Multiply by 100 for percentage points. Each individual feature was shuffled three times in each held-out fold on a fixed sample of up to 5,000 windows. We average the three drops within a fold, then report the mean and sample SD across the seven folds. Sensor-family and context-scale permutations jointly shuffle groups of columns. These effects can overlap. Correlated predictors can compensate for each other, and permutations can disrupt natural time patterns. Interpret the results as model dependence, without a causal interpretation.
 
-## Sensor contributions by behaviour
+<a id="sensor-contributions-by-behaviour"></a>
 
-In **Paper Example**, choose **Sensor importance** below the animal holdouts. The figure follows the selected study model. Motion includes both sensors and Relative posture uses acceleration alone. Both are available with six or seven classes. Each figure can be exported as a vector SVG, a 3,600 × 2,128 PNG or a CSV with unrounded values. Only the four packaged XGBoost models have saved fits for this calculation.
+## Feature importance by behaviour
+
+In **Paper Example**, select **Feature importance** below the animal holdouts. The figure follows the model selection for the four packaged XGBoost fits. Choose stacked bars for composition or the heatmap to read every percentage. Both formats export as a vector SVG or a 3,600 × 2,128 PNG. **Group values CSV** exports unrounded values in the active grouping. **Predictors CSV** includes each predictor, all four group assignments, its mean absolute contribution and its share of each class score.
+
+The default **Feature families** view separates one-second summaries from longer-window context and motion descriptors. All cross-scale differences have their own family, including those computed from VeDBA. The 140 predictors in Motion form 12 families. The 107 predictors in Relative posture form 11 families. Relative posture omits both magnetic families and two magnetic contrasts, and adds eight relative posture features.
+
+| Feature family | Motion | Relative posture | Definition |
+|---|---:|---:|---|
+| Acceleration axes | 21 | 21 | One-second statistics for the three filtered acceleration axes. |
+| Magnetic axes | 21 | 0 | One-second statistics for the three filtered magnetic axes. |
+| Local VeDBA | 7 | 7 | One-second statistics for vectorial dynamic body acceleration. |
+| VeDBA context | 9 | 9 | VeDBA mean, standard deviation and change between halves of 3, 10 and 30 s windows. |
+| Acceleration context | 18 | 18 | Acceleration magnitude, vector variability, direction dispersion and angular differences over 3, 10 and 30 s. |
+| Magnetic context | 18 | 0 | Magnetic magnitude, vector variability, direction dispersion and angular differences over 3, 10 and 30 s. |
+| Cross-scale contrasts | 10 | 8 | Differences between a 3 s summary and its 10 or 30 s counterpart, including VeDBA, vector variability and direction dispersion. |
+| Magnitude variation | 12 | 12 | Interquartile range, upper-tail spread, range and coefficient of variation of acceleration magnitude. |
+| Dynamic acceleration | 6 | 6 | Root mean square and crest factor of dynamic acceleration. |
+| Jerk | 6 | 6 | Root mean square and 95th percentile of the rate of acceleration change. |
+| Orientation changes | 8 | 8 | Turn rates and variability of the static acceleration vector in the sensor frame. |
+| Periodicity | 4 | 4 | Spectral peak strength and dominant frequency over 3 and 10 s. These describe the measured signal and do not establish gait frequency. |
+| Relative posture | 0 | 8 | Extra direction and energy measures from the Relative posture fits only. |
+
+Switch to **Feature blocks** to compare local statistics, temporal context (including contrasts), motion and any relative posture extension. **Time scales** uses the extraction window or pair of windows for each block. **Sensors** reproduces the original three groups, with posture included under acceleration and VeDBA shown separately. Each view assigns each predictor exactly once. Do not add shares across views.
+
+### TreeSHAP calculation
 
 We sampled 256 eligible one-second windows per deer without replacement (1,792 windows, seed 42). This gives each animal equal weight. For each model we used the same windows for every class output, regardless of the observed or predicted behaviour. We reconstructed predictors using the complete recording for context and applied the saved training medians. We computed exact TreeSHAP contributions to each raw XGBoost class score and checked that the signed values plus the bias reconstructed that score.
 
-For each class we averaged the absolute contributions of each feature, excluded the bias and summed within feature families. We divided each sum by the total over all features for that class. Accelerometer includes posture where present. VeDBA is derived from acceleration and displayed separately. Feature counts and correlations can affect these percentages. They describe the fit trained on all seven deer. Use the held-out permutations or the paired retraining comparisons above to study predictive performance.
+For each class we averaged the absolute contributions of each feature, excluded the bias and summed within feature families. We divided each sum by the total over all features for that class. The sensor view treats VeDBA as a separate quantity derived from acceleration. Feature counts and correlations can affect these percentages. They describe the fit trained on all seven deer. Use the held-out permutations or the paired retraining comparisons above to study predictive performance.
 
-Run `python -m scripts.build_sensor_shap` from the repository root with all 15 original recordings present to rebuild [the sensor report](../models/sensor_shap.json). It records the sampled offsets, source and model checksums, software versions, feature counts, margin checks and unrounded values. An optional `--cache` directory stores the sampled feature rows for repeated runs.
+Run `python -m scripts.build_sensor_shap` from the repository root with all 15 original recordings present to rebuild [the feature report](../models/sensor_shap.json). It records the sampled offsets, source and model checksums, software versions, feature counts, margin checks and unrounded values. An optional `--cache` directory stores the sampled feature rows for repeated runs.
 
 ## Timing and sampling
 

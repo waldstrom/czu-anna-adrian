@@ -44,13 +44,36 @@ These values describe the separate fit on all **103,135 eligible seconds**. Each
 
 The [archived run](../models/provenance.json) used Python 3.12.3, scikit-learn 1.6.1 and Optuna 4.4.0. The [original training code](https://github.com/waldstrom/czu-anna-adrian/blob/bd4511e51277a9f43a8b2b7d5ff07ad031129974/validation_studio/engine.py) defines both search spaces. The [timing log](../models/timings.csv) records 174.33 s for final tuning and 7.75 s for fitting Motion-6 on a host with four Tesla V100 GPUs and eight threads per job. These are single measurements. The full 8 h 37 min 39 s covered the entire comparison.
 
-## Sensor contributions by behavior
+## Feature importance by behavior
 
 ### Figure caption for the six-class model
 
-Relative contributions of feature families to the six-class Motion XGBoost model fitted on all seven deer. Each bar expresses the sum of mean absolute TreeSHAP values for each family as a percentage of the total for one class score. VeDBA is derived from acceleration and shown separately. Fast locomotion combines Running and Trotting.
+Relative importance of 12 feature families for each behavior in the six-class Motion XGBoost model fitted on all seven deer. Each segment shows a family’s share of the total mean absolute TreeSHAP contribution to a class score. The legend gives the predictor count per family. Fast locomotion combines Running and Trotting.
 
-**Methods.** We sampled 256 eligible one-second windows per deer without replacement (1,792 windows, seed 42). We used the same windows for every output class, regardless of the observed behavior. We computed exact TreeSHAP values on the raw class scores, excluded the bias term and averaged absolute values over windows before summing by feature family.
+**Methods.** We sampled 256 eligible seconds per deer without replacement (1,792 seconds, seed 42). For each class score, we computed exact TreeSHAP values for all sampled windows, regardless of the observed behavior. We excluded the bias and averaged absolute contributions per predictor on the raw score scale. We assigned each predictor to one family and divided each family sum by the total for that class. We grouped all contrasts across time scales separately from individual window summaries. The [family definitions](full-cv.md#feature-importance-by-behaviour) describe all 140 predictors.
+
+**Results.** Acceleration context contributed the largest share for Resting (28.38%), Fast locomotion (26.72%), Sleeping (25.45%) and Vigilance (24.11%). One-second acceleration axis summaries led for Foraging (26.21%). Variation in acceleration magnitude led for Walking (28.68%). For Fast locomotion, longer-window VeDBA features contributed 15.02% and one-second VeDBA summaries contributed 0.24%.
+
+| Feature family | Features | Fast locomotion | Foraging | Resting | Sleeping | Vigilance | Walking |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Acceleration axes | 21 | 5.73 | 26.21 | 11.29 | 22.01 | 21.38 | 13.66 |
+| Magnetic axes | 21 | 5.90 | 7.16 | 11.60 | 7.38 | 7.34 | 9.49 |
+| Local VeDBA | 7 | 0.24 | 0.18 | 0.12 | 0.24 | 0.57 | 0.64 |
+| VeDBA context | 9 | 15.02 | 8.72 | 10.65 | 11.14 | 7.98 | 4.07 |
+| Acceleration context | 18 | 26.72 | 19.16 | 28.38 | 25.45 | 24.11 | 16.52 |
+| Magnetic context | 18 | 13.64 | 8.54 | 15.59 | 10.23 | 17.16 | 13.72 |
+| Cross-scale contrasts | 10 | 0.56 | 1.66 | 2.47 | 1.57 | 5.01 | 3.93 |
+| Magnitude variation | 12 | 15.94 | 22.45 | 15.37 | 14.29 | 6.52 | 28.68 |
+| Dynamic acceleration | 6 | 1.86 | 0.79 | 1.04 | 2.47 | 0.81 | 1.81 |
+| Jerk | 6 | 9.66 | 2.29 | 1.18 | 1.80 | 7.34 | 1.23 |
+| Orientation changes | 8 | 0.90 | 2.34 | 1.75 | 2.29 | 1.16 | 3.88 |
+| Periodicity | 4 | 3.83 | 0.50 | 0.58 | 1.14 | 0.61 | 2.37 |
+
+Values are percentages of the total within each column before rounding. Feature counts and correlations influence these shares. They describe the fitted model. We evaluated predictive performance separately on held-out deer.
+
+### Alternative grouping by sensor
+
+The sensor view assigns cross-scale contrasts to the quantity from which they were calculated. For example, the 15.53% VeDBA share for Fast locomotion includes the local statistics, the longer-window summaries and the VeDBA contrasts.
 
 **Results.** Accelerometer features accounted for the largest share in every class, from 60.60% for Resting to 74.34% for Foraging. Magnetometer contributions peaked for Resting (27.96%) and VeDBA contributions peaked for Fast locomotion (15.53%). In the separate seven-class model, VeDBA contributed 26.92% for Trotting and 14.02% for Running.
 
@@ -65,7 +88,7 @@ Relative contributions of feature families to the six-class Motion XGBoost model
 
 Rounding can cause a row to differ slightly from 100%. These percentages describe how the fitted model used its predictors. Correlations and the number of predictors per family influence the shares. Use the paired animal holdouts to discuss the effect of removing the magnetometer on predictive performance.
 
-The [report](../models/sensor_shap.json) and [analysis script](../scripts/build_sensor_shap.py) document this calculation. The [figure export instructions](full-cv.md#sensor-contributions-by-behaviour) cover both label sets. Use the seven-class fit for separate gait bars. The six-class model was trained on pooled labels, so its Fast locomotion bar cannot be reconstructed by averaging the two gait bars.
+The [report](../models/sensor_shap.json) and [analysis script](../scripts/build_sensor_shap.py) document this calculation. The [figure export instructions](full-cv.md#feature-importance-by-behaviour) cover both label sets. Use the seven-class fit for separate gait bars. The six-class model was trained on pooled labels, so its Fast locomotion bar cannot be reconstructed by averaging the two gait bars.
 
 ## Supplementary tables
 
