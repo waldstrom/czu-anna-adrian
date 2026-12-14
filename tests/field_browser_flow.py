@@ -111,6 +111,19 @@ def test_flow(page, url):
     page.locator(".paper-chart").wait_for()
     wait_for('document.querySelector(".paper-chart").naturalWidth > 0')
     page.locator("#paper-session").wait_for()
+    click("study-files")
+    assert page.locator("[data-study-animal]").count() == 7
+    assert page.locator(".archive-list a").count() == 15
+    page.locator("#all-study").uncheck()
+    assert page.locator("#study-training").is_disabled()
+    page.locator('[data-study-animal][value="DT3"]').check()
+    assert "1 deer · 1 file" in page.locator("#study-count").text_content()
+    page.locator("#study-inference").click()
+    wait_for('state.page==="inference" && state.ranges.length===1 && !state.importing')
+    check_complete()
+    assert page.evaluate("sources()[0].study_id") == "172_DT3"
+    assert page.evaluate("sources()[0].animals") == ["DT3"]
+    navigate("paper")
     assert page.locator(".scorecell").count() == 70
     assert page.locator(".record-list tbody tr").count() == 15
     assert page.locator("#paper-model option").count() == 20
