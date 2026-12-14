@@ -34,6 +34,10 @@ Set `STUDIO_CHROME` to use an installed Chromium browser. The older offline revi
 
 ### Verification on 14 December 2026
 
+The v2.2 Chromium tests on Linux compared embedded labels and a separate interval CSV, changed confidence and animal filters, checked exported time ranges and tested a local model on a fresh selection. A further browser run with `032_DT1.txt` displayed the first 507 predictions during processing. The completed explorer loaded all 555 bouts and zoomed to an individual bout beyond the first 300. The local holdout illustration uses DT1, DT3 and DT4. Its 7,974 scored seconds cover 14.13% of the 56,430 complete seconds across those sessions.
+
+#### Prior archive and deployment checks
+
 On Linux, a fresh Git archive containing all 19 original study and historical files passed **627 tests** in five batches, plus 10 subtests. The Chromium workflow above also passed, including loading DT3 directly from the bundled recordings, a nested folder with missing IDs, repeated content and an invalid TXT, reopening a saved import, applying the locally fine-tuned model and exporting a held-out study timeline.
 
 We verified all 19 files against the original Git blobs. Reassembling the 15 TXT recordings with the event workbook reproduced the [FULL input checksum](full-cv.md#reproduce-the-evidence). Rebuilding the result tables, individual timelines, four model packages and companion metadata from the saved run reproduced all 20 generated files byte for byte. This verification used the saved fits. It did not repeat the nested search.

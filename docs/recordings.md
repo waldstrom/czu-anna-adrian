@@ -53,7 +53,26 @@ Only enable the paper code mapping if your annotations use [the study codebook](
 | Unmerged DDMT `.raw` with RS identifier | Reads the six fixed-point channels and whole-second calendar fields. Other RAW layouts are rejected. |
 | DDMT `_accel_binary_*.bin` | Reads ten-channel float records, using the first six axes. Enter source Hz because no timestamp channel is available. This export can contain smoothed acceleration and offset-corrected magnetic axes. |
 
-Magnetic axes that are all empty or all zero throughout the selected data are treated as absent. These profiles supply sensor input only. Export labelled text to train a model. For other firmware, merged files, unsupported binary layouts, external-device `.ddmt` files or uncertain timing, use DDMT to export the original axes and millisecond times as delimited text. Renaming a binary file cannot convert its contents.
+Magnetic axes that are all empty or all zero throughout the selected data are treated as absent. These profiles supply sensor input only. Attach a separate label CSV or export labelled text for training. For other firmware, merged files, unsupported binary layouts, external-device `.ddmt` files or uncertain timing, use DDMT to export the original axes and millisecond times as delimited text. Renaming a binary file cannot convert its contents.
+
+## Separate observations
+
+Use **Add label CSV** in **Inference** or **Training** when a field observer kept a separate log. Select the sensor files first and check the animal IDs. The dialog offers a template with the first source ID and clock. Store the field log outside a folder of sensor files so the importer can distinguish the two.
+
+Save four columns as UTF-8 CSV or TSV. The limit is 8 MiB and 100,000 intervals. An example for one animal is
+
+```csv
+animal_id,start,end,label
+007,2026-01-01 08:00:00.000,2026-01-01 08:00:12.500,Walking
+007,2026-01-01 08:00:19.000,2026-01-01 08:00:44.000,Resting
+```
+
+- Keep leading zeros. Match the assigned biological ID and the imported sensor clock, including the date. Use `YYYY-MM-DD HH:MM:SS` with optional fractional seconds and no zone suffix. For a recording imported with an explicit UTC offset use its converted UTC clock.
+- Intervals include their start and exclude their end. Leave unobserved time empty, as between the two rows above. Intervals for one animal cannot overlap. Adjacent entries of the same class are joined. For one animal, the same clock times apply to every selected session, so separate runs are appropriate when clocks reset to overlapping dates.
+- The attached CSV replaces all embedded labels in the selection, including for animals absent from the CSV. **Use embedded labels** switches back. Choose **Run inference** or **Start training** to apply the new selection. Studio preserves the original CSV and its checksum with the run.
+- On inference, match model class names. Case differences are accepted only for unambiguous names. During training, capitalisation distinguishes local classes. See [comparison rules and excluded seconds](field-engine.md#compare-observations).
+
+Re-import older resampled files to regenerate their labels with v2.2 gap handling. Native recordings retain their measured sampling clock.
 
 ## How Studio handles sampling
 
@@ -61,7 +80,7 @@ Magnetic axes that are all empty or all zero throughout the selected data are tr
 
 - A backward or repeated precise timestamp starts a new session. For a nominal 10 Hz clock, the hard gap is above 150 ms. For other rates the threshold is 1.5 times the median positive interval within an animal and recording.
 - A clock containing only repeated whole seconds needs approximate fractions. Studio uses the row order and count in each second, or the declared source frequency if supplied. Short or ambiguous inputs can require **Source Hz**. This approximation cannot recover missing timing information.
-- Outside 9–11 Hz, Studio creates a 100 ms grid starting at the first measurement, stopping at or before the last. For faster streams it first applies a fourth-order, zero-phase Butterworth low-pass filter at 4.5 Hz in sample order. Sensor values then use linear interpolation and labels use the nearest observation. No interpolation crosses a session break. A slower source cannot recover unobserved movements through upsampling. Validate the model locally when using substantially different acquisition rates.
+- Outside 9–11 Hz, Studio creates a 100 ms grid starting at the first measurement, stopping at or before the last. For faster streams it first applies a fourth-order, zero-phase Butterworth low-pass filter at 4.5 Hz in sample order. Sensor values then use linear interpolation. Each 100 ms cell retains a label only if the overlapping observations agree. A missing label leaves a gap. Conflicting labels mark a transition. The importer holds the current annotation until the next measurement. No interpolation crosses a session break. A slower source cannot recover unobserved movements through upsampling. Validate the model locally when using substantially different acquisition rates.
 - The preview VeDBA trace smooths acceleration with a five-sample, second-order Savitzky–Golay filter, then subtracts the local static acceleration on each axis and computes the Euclidean norm. The static estimate uses all measurements within one second either side of the current time, clipped to the segment. Short segments with fewer than five samples skip smoothing. Model features are recalculated from the axes in their own partitions.
 - In the JSON audit, `sampling` is `native`, `resampled` or `mixed` across segments. For synthetic clocks, `native` means the declared rate was retained. The [held-out sampling check](full-cv.md#timing-and-sampling) also evaluates deliberately forcing every segment onto the 10 Hz grid.
 

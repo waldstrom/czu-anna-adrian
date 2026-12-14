@@ -2,6 +2,13 @@
 
 Versions identify software in the source tree. A version entry alone does not establish a tagged GitHub release or a deposited dataset.
 
+## v2.2.0 · 14 December 2026
+
+- **Inference** shows activity as batches finish. Zoom to one second, load up to 5,000 bouts per page and export the exact windows in view. The [download guide](docs/field-engine.md#read-the-exports) describes the complete scientific tables.
+- **Observed vs predicted** aligns embedded labels or [separate observation intervals](docs/recordings.md#separate-observations) to the logger clock. Compare accuracy, macro F1, coverage, confusion and class performance in a selected interval. Incomplete observations, transitions, unknown classes and confidence exclusions are reported separately.
+- **Evaluation** focuses on local animal holdouts and labelled predictions from local models. **Test this model** starts with a fresh selection. Published performance, curves and importance are available under **Paper Example**.
+- Local training and inference now check the entire reference interval, including fractional sample overlaps. Re-import recordings resampled in older versions to use the stricter gap handling. Earlier jobs keep their original preview and exports. Start a new run for indexed exploration.
+
 ## Reviewer data update · 14 December 2026
 
 - All 15 continuous recordings, the event workbook, two historical ZIPs and their earlier CSV metadata are available directly in [example_data](example_data/README.md). The DT1 startup example points to its original path.
