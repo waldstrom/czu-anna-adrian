@@ -79,20 +79,20 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
       assert.equal(response.headers()['x-content-type-options'],'nosniff');
       staticResponses[file]=response.headers()['content-type'];
     }
-    const html=await live.page.request.get(base+'/');
+    const html=await live.page.request.get(base+'/index.html');
     assert.equal(html.status(),200);
     assert(/no-store/i.test(html.headers()['cache-control']||''),'The HTML shell must not retain an obsolete DOM contract.');
     const body=await html.text();
     const inlineGuard=body.search(/<script\b[^>]*\bid=["']studio-startup["']/i);
     assert(inlineGuard>=0 && inlineGuard<body.indexOf('/static/styles.css'),'The inline startup guard must execute before any blocking stylesheet.');
     assert(!/<script\b[^>]*\bsrc=["']\/static\/startup\.js/i.test(body),'Recovery must not require a second external script request.');
-    assert(/\bid=["']version-label["'][^>]*>[^<]*0\.4\.2/.test(body),'The version must be visible in the initial HTML before JavaScript executes.');
+    assert(/\bid=["']version-label["'][^>]*>[^<]*\d+\.\d+\.\d+/.test(body),'The version must be visible in the initial HTML before JavaScript executes.');
     assert(/\bdata-studio-instance=/.test(body));
     assert(/<meta\b[^>]*name=["']studio-build["']/.test(body));
     assert(/\bid=["']startup-diagnostics-link["'][^>]*href=["']\/diagnostics["']|href=["']\/diagnostics["'][^>]*\bid=["']startup-diagnostics-link["']/.test(body));
     pass('Live static responses supply explicit MIME and no-store HTML; the hash-authorized inline guard precedes CSS and the initial shell contains version, instance and diagnostics',{contentTypes:staticResponses});
     await live.context.addInitScript(()=>{window.__startupInitialStorageCount=localStorage.length;});
-    await live.page.goto(base+'/');await healthy(live.page);
+    await live.page.goto(base+'/index.html');await healthy(live.page);
     assert(live.trace.requests.some(item=>item.path==='/api/bootstrap'));
     assert.equal(await live.page.locator('.step-button').count(),8);
     assert.equal(await live.page.evaluate(()=>window.__startupInitialStorageCount),0,'The healthy browser context must begin with empty localStorage.');
@@ -119,7 +119,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
 
     const mime=await makePage('injected text/plain app MIME');
     const mimeOverride=async route=>{const response=await route.fetch();await route.fulfill({response,headers:{...response.headers(),'content-type':'text/plain; charset=utf-8','x-content-type-options':'nosniff'}});};
-    await mime.page.route(appPattern,mimeOverride);await mime.page.goto(base+'/');await failure(mime.page);
+    await mime.page.route(appPattern,mimeOverride);await mime.page.goto(base+'/index.html');await failure(mime.page);
     assert.equal(mime.trace.requests.filter(item=>item.path==='/api/bootstrap').length,0);
     assert(mime.trace.consoleErrors.some(message=>/MIME type|not executable|strict MIME/i.test(message)));
     await capture(mime.page,'startup-mime-failure-desktop');
@@ -138,7 +138,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     let heldCSS,signalCSS;const cssStarted=new Promise(resolve=>signalCSS=resolve);
     await stalledCSS.page.route('**/static/styles.css*',route=>{heldCSS=route;signalCSS();});
     const appDownloaded=stalledCSS.page.waitForResponse(response=>new URL(response.url()).pathname==='/static/app.js');
-    await stalledCSS.page.goto(base+'/',{waitUntil:'commit'});await cssStarted;
+    await stalledCSS.page.goto(base+'/index.html',{waitUntil:'commit'});await cssStarted;
     await (await appDownloaded).finished();
     await stalledCSS.page.locator('#step-content').waitFor({state:'attached'});
     await stalledCSS.page.waitForFunction(()=>typeof window.StudioStartup==='object');
@@ -150,8 +150,8 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     await finish(stalledCSS);
 
     const stale=await makePage('injected stale HTML shell');
-    await stale.page.route(base+'/',async route=>{const response=await route.fetch();const original=await response.text();const modified=original.replace(/\s*<input\b[^>]*\bid=["']manuscript-file["'][^>]*>/i,'');assert.notEqual(original,modified);await route.fulfill({response,body:modified});});
-    await stale.page.goto(base+'/');await failure(stale.page);
+    await stale.page.route(base+'/index.html',async route=>{const response=await route.fetch();const original=await response.text();const modified=original.replace(/\s*<input\b[^>]*\bid=["']manuscript-file["'][^>]*>/i,'');assert.notEqual(original,modified);await route.fulfill({response,body:modified});});
+    await stale.page.goto(base+'/index.html');await failure(stale.page);
     assert.equal(stale.trace.requests.filter(item=>item.path==='/api/bootstrap').length,0);
     assert(stale.trace.pageErrors.some(message=>/addEventListener|null/.test(message)));
     pass('A stale shell missing manuscript-file shows the startup diagnostic instead of the unchanged loading screen');
@@ -160,7 +160,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     for(const [name,kind] of [['blocked app request','blocked'],['app syntax error','syntax']]) {
       const session=await makePage('injected '+name);
       await session.page.route(appPattern,async route=>{if(kind==='blocked')return route.abort('blockedbyclient');const response=await route.fetch();await route.fulfill({response,body:(await response.text())+'\nconst deliberateStartupSyntaxError = ;\n'});});
-      await session.page.goto(base+'/');await failure(session.page);
+      await session.page.goto(base+'/index.html');await failure(session.page);
       assert.equal(session.trace.requests.filter(item=>item.path==='/api/bootstrap').length,0);
       if(kind==='syntax')assert(session.trace.pageErrors.some(message=>/Unexpected token|SyntaxError/i.test(message)));
       pass(`Injected ${name} produces a visible startup diagnostic before any bootstrap request`);
@@ -176,7 +176,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     const seedDraft=async context=>context.addInitScript(({key,draft})=>{if(!sessionStorage.getItem('startup-test-draft-seeded')){localStorage.setItem(key,draft);sessionStorage.setItem('startup-test-draft-seeded','yes');}},{key:savedKey,draft:savedDraft});
     await seedDraft(service.context);
     const serviceOverride=route=>route.fulfill({status:500,json:{detail:'Injected startup service failure'}});
-    await service.page.route(bootstrapPattern,serviceOverride);await service.page.goto(base+'/');
+    await service.page.route(bootstrapPattern,serviceOverride);await service.page.goto(base+'/index.html');
     await service.page.locator('[data-action="bootstrap"]').waitFor();
     assert((await service.page.locator('#step-content').innerText()).includes('Injected startup service failure'));
     assert.equal(await service.page.locator('#save-status').innerText(),'Connection needed');
@@ -210,7 +210,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     await lateMetadata.page.route(metadataPattern,async route=>{const response=await route.fetch();signalMetadata();await metadataGate;await route.fulfill({response});});
     await lateMetadata.page.route('**/api/runs',route=>route.fulfill({status:500,json:{detail:'Injected startup history failure'}}));
     const historyFailed=lateMetadata.page.waitForResponse(response=>new URL(response.url()).pathname==='/api/runs'&&response.status()===500);
-    await lateMetadata.page.goto(base+'/');await metadataStarted;await historyFailed;await healthy(lateMetadata.page);
+    await lateMetadata.page.goto(base+'/index.html');await metadataStarted;await historyFailed;await healthy(lateMetadata.page);
     await lateMetadata.page.locator('#sidebar-history [role="status"][data-history-error]').waitFor();
     assert((await lateMetadata.page.locator('#sidebar-history').innerText()).includes('You can start a new analysis'));
     assert.equal(await lateMetadata.page.locator('[data-action="bootstrap"]').count(),0);
@@ -230,7 +230,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     const historyRoutes=[];
     await slowHistory.page.route('**/api/runs',route=>{historyRoutes.push(route);});
     const historyStarted=slowHistory.page.waitForRequest(request=>new URL(request.url()).pathname==='/api/runs');
-    await slowHistory.page.goto(base+'/');await historyStarted;await healthy(slowHistory.page);
+    await slowHistory.page.goto(base+'/index.html');await historyStarted;await healthy(slowHistory.page);
     assert.equal(await slowHistory.page.evaluate(()=>Studio.getState().datasetId),null);
     assert.equal(await slowHistory.page.evaluate(()=>Studio.getState().runId),null);
     assert.equal(historyRoutes.length,1);
@@ -247,7 +247,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     const heldRoutes=[];
     await timeout.page.route(bootstrapPattern,route=>{heldRoutes.push(route);});
     const bootstrapStarted=timeout.page.waitForRequest(isBootstrap);
-    await timeout.page.goto(base+'/');await bootstrapStarted;
+    await timeout.page.goto(base+'/index.html');await bootstrapStarted;
     await timeout.page.clock.fastForward(16000);
     await timeout.page.locator('[data-action="bootstrap"]').waitFor();
     const timeoutText=await timeout.page.locator('#step-content').innerText();
@@ -262,7 +262,7 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
     const silent=await makePage('injected nonstarting app with controlled clock');
     await silent.page.clock.install();
     await silent.page.route(appPattern,route=>route.fulfill({status:200,contentType:'text/javascript',body:'/* Deliberately does not initialize Studio. */'}));
-    await silent.page.goto(base+'/');await silent.page.clock.fastForward(16000);await failure(silent.page);
+    await silent.page.goto(base+'/index.html');await silent.page.clock.fastForward(16000);await failure(silent.page);
     assert.equal(silent.trace.requests.filter(item=>item.path==='/api/bootstrap').length,0);
     assert((await silent.page.locator('#startup-error details').innerText()).includes('Technical details'));
     await silent.page.locator('#startup-error summary').click();
@@ -272,13 +272,13 @@ const pass = (name, detail={}) => { checks.push({name, pass:true, ...detail}); c
 
     const storage=await makePage('localStorage denied');
     await storage.context.addInitScript(()=>Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Storage disabled for startup test','SecurityError');}}));
-    await storage.page.goto(base+'/');await healthy(storage.page);
+    await storage.page.goto(base+'/index.html');await healthy(storage.page);
     assert.equal(await storage.page.locator('#save-status').innerText(),'Export to save');
     pass('Denied localStorage still opens the Data screen and reports the available export fallback');
     await finish(storage);
 
     const disabled=await makePage('JavaScript disabled',{javaScriptEnabled:false});
-    await disabled.page.goto(base+'/');
+    await disabled.page.goto(base+'/index.html');
     assert.equal(await disabled.page.locator('.noscript').isVisible(),true);
     assert((await disabled.page.locator('.noscript').innerText()).includes('JavaScript is required'));
     assert.equal(disabled.trace.requests.filter(item=>item.path==='/api/bootstrap').length,0);

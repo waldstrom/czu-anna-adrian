@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 300 310">
+ <defs>
+  <linearGradient id="mist" x2="0" y2="1"><stop stop-color="#edf3ed"/><stop offset="1" stop-color="#f7e9c8"/></linearGradient>
+  <linearGradient id="ground" x2="0" y2="1"><stop stop-color="#234b43"/><stop offset="1" stop-color="#133a35"/></linearGradient>
+  <path id="pine" d="M0 0L-4 17l2-1-6 13 4-2-7 12 5-2-8 14 6-3-9 14 7-3-10 15 7-3-6 10 17-5v10h4V76l16 5-4-10 7 3-10-16 5 3-8-14 5 3-8-15 5 3-7-12 4 3-5-13 2 2Z"/>
+  <g id="grove"><use xlink:href="#pine" transform="translate(0 18) scale(.72)"/><use xlink:href="#pine" x="19"/><use xlink:href="#pine" transform="translate(37 10) scale(.86)"/><use xlink:href="#pine" transform="translate(54 24) scale(.61)"/></g>
+ </defs>
+ <path fill="url(#mist)" d="M0 0h300v310H0z"/>
+ <circle cx="213" cy="92" r="45" fill="#f5d59a"/>
+ <g stroke="#557767" stroke-width="1.4" fill="none" stroke-linecap="round"><path d="M55 59q6-2 10 4 2-5 9-5m2-15q5 0 7 3 2-4 8-4M33 78q6-1 8 3 2-5 9-6"/></g>
+ <path fill="#d1ddcc" d="M0 83L32 103l10-2 24 24 35-14 16 7 41-23 11 3 32 23 26-10 27-28 11 4 35-18v160H0Z"/>
+ <path fill="#adc6b9" d="M0 137l33-16 21 12 16-1 48 28 40-14 69-30 20 7 53-21v158H0Z"/>
+ <path fill="#93afa3" d="M0 122q30 1 81 26t113 34l106-51v104H0Z"/>
+ <g fill="#709788"><use xlink:href="#grove" transform="translate(-10 110) scale(.84)"/><use xlink:href="#grove" transform="translate(44 134) scale(.62)"/><use xlink:href="#grove" transform="translate(78 157) scale(.38)"/><use xlink:href="#grove" transform="translate(230 125) scale(.6)"/><use xlink:href="#grove" transform="translate(266 97) scale(.79)"/><path d="M0 157q90 9 152 58l148-69v108H0Z"/></g>
+ <g fill="#446f61"><use xlink:href="#grove" transform="translate(-12 77) scale(1.52)"/><use xlink:href="#grove" transform="translate(50 166) scale(.75)"/><use xlink:href="#grove" transform="translate(244 141) scale(1.12)"/><path d="M0 184q72 10 157 51l143-50v97H0Z"/></g>
+ <path fill="url(#ground)" d="M0 196Q67 233 98 227t64-2q37-6 63-4t75-20v109H0Z"/>
+ <g fill="#1c4139"><use xlink:href="#pine" transform="translate(1 119) scale(1.4)"/><use xlink:href="#pine" transform="translate(31 172) scale(.75)"/><use xlink:href="#pine" transform="translate(299 136) scale(1.3)"/></g>
+ <g fill="#173936" transform="translate(93 117)">
+  <path d="M12 56Q6 52 8 47l5 3Q20 42 40 46Q61 49 71 38L84 19 78 11Q87 10 91 16l8-1 6 5 12 4-2 5-12-1-6 4-4 14-8 9 1 3-8 8-2 14 3 24-5 1-5-27-4-11-4 19-4 20-5 1 4-22-1-15Q48 72 34 66L22 79l-1 8 6 20-5 1-8-23-1-4 4-12-8 15-6 24-5 2 5-31 5-16Z"/>
+  <g fill="none" stroke="#173936" stroke-linecap="round"><path stroke-width="2.5" d="M93 18Q71 0 66-16t3-28M97 17Q76-5 82-26l5-12"/><path stroke-width="1.6" d="M85 11Q81 0 86-6M75-1Q68-4 53-7L44-16M65-18Q57-24 57-36M65-28L60-45M83-1Q90-4 94-15M83-27L79-42M68-10L72-25M81-17L75-30M86-31L94-40"/></g>
+ </g>
+</svg>

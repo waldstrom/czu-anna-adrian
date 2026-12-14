@@ -136,6 +136,12 @@ def test_gaps_and_missing_labels_are_not_targets_or_bridged(tmp_path, recordings
     assert inferred["bouts"][1]["start"] == "2026-01-01T00:00:08.000"
 
 
+def test_bout_preview_preserves_first_selected_recording(tmp_path, recordings):
+    frame = pd.concat([recordings.iloc[560:], recordings.iloc[:560]], ignore_index=True)
+    inferred = run(frame, tmp_path / "infer", "inference", model_dir="motion-6", threshold=1)
+    assert [item["animal_id"] for item in inferred["bouts"]] == ["03", "01", "02"]
+
+
 def test_guardrails(tmp_path, recordings, monkeypatch):
     with pytest.raises(ValueError, match="magnetometry"):
         run(recordings.drop(columns="mag_y"), tmp_path, "inference", model_dir="motion-6")

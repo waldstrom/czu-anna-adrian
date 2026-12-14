@@ -127,7 +127,7 @@ def test_status_identifies_exact_build_and_instance_without_a_session_token(clie
     assert status["process_id"] == os.getpid()
     assert status["source_directory"] == str(Path(service.__file__).resolve().parent.parent)
     assert status["data_directory"] == str(client.app.state.data_dir)
-    assert set(status["assets"]) == {"index.html", "startup.js", "app.js", "styles.css",
+    assert set(status["assets"]) == {"field.html", "field.js", "field.css", "landscape.svg", "index.html", "startup.js", "app.js", "styles.css",
                                      "overnight.html", "overnight.js", "overnight.css", "workbench.js", "workbench.css"}
     for name, asset in status["assets"].items():
         contents = (Path(service.__file__).parent / "static" / name).read_bytes()
@@ -166,7 +166,8 @@ def test_shell_stamps_identity_and_exact_inline_guard_csp_before_styles(client, 
     assert guard_index < stylesheet_index
     assets = [attrs["src"] for tag, attrs in inspected.elements if tag == "script" and attrs.get("src")]
     assets += [attrs["href"] for tag, attrs in inspected.elements if tag == "link" and attrs.get("rel") == "stylesheet"]
-    assert {urlsplit(url).path for url in assets} == {"/static/app.js", "/static/styles.css"}
+    expected_assets = {"/static/field.js", "/static/field.css"} if path == "/" else {"/static/app.js", "/static/styles.css"}
+    assert {urlsplit(url).path for url in assets} == expected_assets
     assert all(parse_qs(urlsplit(url).query).get("v") == [status["build_id"]] for url in assets)
 
 

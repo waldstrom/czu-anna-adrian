@@ -168,9 +168,13 @@ def _rows(frame, cfg, inference):
             raise ValueError("Use labels up to 128 characters. Uncertain is reserved for low confidence.")
         rows["_label"] = labels
     rows["_row_id"] = np.arange(len(rows))
-    rows = rows.sort_values(list(columns.values()), ignore_index=True)
+    # Keep the first selected recording first in the preview even when the
+    # other animals or sessions sort earlier alphabetically.
+    rows["_order"] = rows.groupby(["_animal", "_session"], sort=False).ngroup()
+    rows = rows.sort_values(["_order", "_timestamp"], ignore_index=True)
     rows["_time_ns"] = rows["_timestamp"].astype("datetime64[ns]").astype("int64")
-    same = rows["_animal"].eq(rows["_animal"].shift()) & rows["_session"].eq(rows["_session"].shift())
+    order = rows.pop("_order")
+    same = order.eq(order.shift())
     delta = rows["_time_ns"].diff()
     if (same & (delta <= 0)).any():
         raise ValueError("Overlapping samples in an animal/session. Split files into unique sessions.")

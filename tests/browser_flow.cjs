@@ -28,7 +28,7 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     }
   };
   try {
-    await page.goto(url);
+    await page.goto(url+'/index.html');
     await page.locator('[data-action="load-demo"]').waitFor({ timeout: 20000 });
     await capture('studio-overview');
     assert.equal(await page.locator('h1').count(), 1);
