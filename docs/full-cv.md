@@ -43,7 +43,7 @@ The [class table](../models/classes.csv) includes reference bout counts. Adjacen
 
 ![Animal-level results for six-class models in Paper Example](images/deer-paper.png)
 
-Open **Paper Example** in Deer Studio. Switch between six and seven classes, then between macro F1 and overall accuracy. Each of the ten model rows contains seven scores, one per deer. Select a row and then a recording to inspect the observed and predicted timelines. Open **Study files** for [all 15 original recordings by deer](../example_data/README.md#find-a-deer), the codebook and source checksums.
+Open **Paper Example** in Deer Studio. Switch between six and seven classes, then between macro F1 and overall accuracy. Filter by XGBoost or Random Forest. Each task has nine XGBoost configurations and one matched Motion Random Forest. Sort by model, algorithm, individual deer, mean or pooled score. **Back to final pick** restores six classes, all algorithms, descending mean macro F1 and the Motion XGBoost study selection. Each of the ten model rows contains seven scores, one per deer. Select a row and then a recording to inspect the observed and predicted timelines. Open **Study files** for [all 15 original recordings by deer](../example_data/README.md#find-a-deer), the codebook and source checksums.
 
 - The [recording table](../models/paper_series.csv) has one row for each combination of model and recording. Source row counts repeat across models. Choose one model before summing them.
 - The [timeline data](../models/paper_series.json) stores runs as `[start, duration, observed, predicted]`. Start is an offset in seconds from the first sample and duration is in seconds. Both labels index the model’s class list from zero. **Export this timeline** writes the selected comparison with readable labels.
@@ -62,6 +62,16 @@ The [example predictions](../models/paper_example.csv) are the original fold res
 For six classes, moving from local one-second features to centred context raised mean animal macro F1 from 63.94% to 73.89%. All seven deer improved in that comparison. Motion added another 1.18 percentage points, with gains on six deer. Adding posture and gait together gave 74.57%, below Motion's 75.07%. This run gives little reason to add those features to the magnetometer model.
 
 In the figure, permuting the 10-second interquartile range of acceleration magnitude reduced macro F1 by an average of 7.23 percentage points. The [importance table](../models/importance.csv) records signed drops as fractions. Multiply by 100 for percentage points. Each individual feature was shuffled three times in each held-out fold on a fixed sample of up to 5,000 windows. We average the three drops within a fold, then report the mean and sample SD across the seven folds. Sensor-family and context-scale permutations jointly shuffle groups of columns. These effects can overlap. Correlated predictors can compensate for each other, and permutations can disrupt natural time patterns. Interpret the results as model dependence, without a causal interpretation.
+
+## Sensor contributions by behaviour
+
+In **Paper Example**, choose **Sensor importance** below the animal holdouts. The figure follows the selected study model. Motion includes both sensors and Relative posture uses acceleration alone. Both are available with six or seven classes. Each figure can be exported as a vector SVG, a 3,600 × 2,128 PNG or a CSV with unrounded values. Only the four packaged XGBoost models have saved fits for this calculation.
+
+We sampled 256 eligible one-second windows per deer without replacement (1,792 windows, seed 42). This gives each animal equal weight. For each model we used the same windows for every class output, regardless of the observed or predicted behaviour. We reconstructed predictors using the complete recording for context and applied the saved training medians. We computed exact TreeSHAP contributions to each raw XGBoost class score and checked that the signed values plus the bias reconstructed that score.
+
+For each class we averaged the absolute contributions of each feature, excluded the bias and summed within feature families. We divided each sum by the total over all features for that class. Accelerometer includes posture where present. VeDBA is derived from acceleration and displayed separately. Feature counts and correlations can affect these percentages. They describe the fit trained on all seven deer. Use the held-out permutations or the paired retraining comparisons above to study predictive performance.
+
+Run `python -m scripts.build_sensor_shap` from the repository root with all 15 original recordings present to rebuild [the sensor report](../models/sensor_shap.json). It records the sampled offsets, source and model checksums, software versions, feature counts, margin checks and unrounded values. An optional `--cache` directory stores the sampled feature rows for repeated runs.
 
 ## Timing and sampling
 

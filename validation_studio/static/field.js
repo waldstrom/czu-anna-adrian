@@ -17,6 +17,8 @@ const time = (s) =>
 const date = (v) => new Date(v).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const localClock = (s) => Date.parse(s + "Z"); // Preserve wall-clock labels across DST.
 const icons = {
+  grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
   wave: "M2 12h4l3-8 4 16 4-12 2 4h3",
   layers: "m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5",
   chart: "M4 3v17h17M8 15v-5m5 5V5m5 10v-3",
@@ -67,8 +69,11 @@ const color = (label) =>
     : `hsl(${Array.from(label).reduce((n, c) => ((n * 31) % 360) + c.charCodeAt(0), 1) % 360} 42% 46%)`;
 const dot = (label) => `<span class="dot" style="background:${color(label)}"></span>${esc(label)}`;
 const pages = {
-  inference: ["Inference", "Predict behaviour from collar recordings."],
-  training: ["Training", "Fit a new classifier or continue training a saved model."],
+  models: ["Choose a model", "Red deer behaviour from collar recordings"],
+  method: ["Training details", "Inspect the data, predictors and fitted settings for each pre-trained model."],
+  inference: ["Apply a pre-trained model", "Choose a study model and run inference on your recordings."],
+  predict: ["Custom inference", "Use a local model. Choose new animals for an independent test."],
+  training: ["Train your own model", "Start a new XGBoost fit or add trees to a local model."],
   evaluation: [
     "Evaluation",
     "Explore your own training runs and compare predictions with your observations.",
@@ -77,12 +82,102 @@ const pages = {
   history: ["Run history", "Reopen local analyses, fitted models and scientific exports."],
   setup: ["Setup & hardware", "Install Deer Studio and check which devices can run XGBoost."],
 };
+// A new workspace never inherits the other one's recordings, labels or predictions.
+function workspace(model) {
+  return { model, ranges: [], labels: null, sourceTrace: null, lastImport: null, view: null,
+    device: "auto", threshold: 0 };
+}
+const workspaces = { study: workspace("motion-6"), custom: workspace(null) };
+const scopeFor = (page) =>
+  ["training", "predict", "evaluation"].includes(page) ? "custom" : page === "inference" ? "study" : null;
+function selectWorkspace(scope) {
+  if (!scope || state.scope === scope) return;
+  state.scope = scope;
+  state.explorer = null;
+}
+function setStudyModel(id) {
+  if (!currentStudy(id)?.packaged || id === state.studyModel) return;
+  workspaces.study.model = id;
+  workspaces.study.view = null;
+  if (state.scope === "study") state.explorer = null;
+}
+function jobPage(job) {
+  return job.mode === "inference" ? (currentStudy(job.model) ? "inference" : "predict") : "training";
+}
+function startPage() {
+  const pick = currentStudy("motion-6");
+  const count = fitted().length;
+  return `<section class="panel model-choice study-choice">
+    <div class="choice-content">
+      <div class="row"><div class="smallcap">Study models</div><span class="tag">${icon("lock")} Read only</span></div>
+      <h2>Apply a pre-trained model</h2>
+      <p>Predict behaviour from your collar recordings or try the DT1 example. No training or labels required.</p>
+      <div class="choice-name"><b>Motion</b> · XGBoost · 6 classes · Acc + Mag</div>
+      <p class="note">The paper’s pick combines Running and Trotting as Fast locomotion. Three other fits are available, including two for acceleration alone.</p>
+      <div class="actions">
+        <a class="download start-primary" href="#inference">Apply model ${icon("arrow")}</a>
+        <a class="download" href="#method" data-study-id="motion-6">Training details</a>
+        <a class="download" href="#paper">Paper evaluation</a>
+      </div>
+    </div>
+    <div class="choice-evidence">
+      <div class="smallcap">Motion · Held-out deer</div>
+      <div class="headline-score"><strong>${pct(pick.animal_macro_f1)}</strong> mean macro F1</div>
+      <div class="animal-scores" role="img" aria-label="Macro F1 by held-out deer">${pick.animals.map(a =>
+        `<div title="${esc(a.id)} · ${pct(a.macro_f1)}"><span>${(a.macro_f1 * 100).toFixed(1)}</span><i style="height:${a.macro_f1 * 88}px"></i><b>${esc(a.id)}</b></div>`
+      ).join("")}</div>
+      <small>Each deer counts equally. Scores in %.</small>
+    </div>
+  </section>
+  <section class="panel model-choice">
+    <div class="choice-content">
+      <div class="smallcap">Custom model</div>
+      <h2>Train your own model</h2>
+      <p>Start with labelled recordings or a synthetic example. Set the sensors and training parameters, then check how well the model transfers to new animals.</p>
+      <div class="actions"><a class="download start-primary" href="#training">Open training ${icon("arrow")}</a>
+        <a class="download" href="/index.html#data" target="_blank" rel="noopener">Advanced validation ${icon("external")}</a>
+      </div>
+    </div>
+    <div class="choice-steps"><div class="smallcap">Your workspace</div>
+      ${[["training", "layers", "Train with labels"], ["predict", "wave", "Apply your model"], ["evaluation", "chart", "Review results"]].map(([id, symbol, title]) =>
+        `<a ${count || id === "training" ? 'href="#' + id + '"' : 'aria-disabled="true"'}>${icon(symbol)} ${title}</a>`).join("")}
+      <small>${count ? fmt(count) + " saved local " + (count === 1 ? "fit" : "fits") : "Inference and evaluation unlock after training."}</small>
+    </div>
+  </section>`;
+}
+function emptyTraining() {
+  return `<section class="panel empty-training">
+    <h2>Start with labelled data</h2>
+    <p>Import your recordings with behaviour labels or attach a separate observation CSV after import. For animal holdouts, include at least two individuals.</p>
+    <div class="actions">${button("upload", "Files or folder", "folder", "primary")}
+      ${button("synthetic", "Try synthetic data", "wave")}
+      ${button("study-files", "Use study recordings", "book")}</div>
+  </section>`;
+}
+async function useSynthetic() {
+  if (state.active || state.importing || state.scope !== "custom" || !sample()) return;
+  state.importing = { synthetic: true };
+  progress("Preparing seven synthetic animals…");
+  render();
+  try {
+    const src = state.history.sources.find((s) => s.synthetic) || await api("field/synthetic", "POST");
+    if (!state.history.sources.some((s) => s.id === src.id)) state.history.sources.unshift(src);
+    state.labels = state.lastImport = null;
+    state.train.mode = "training";
+    state.train.loao = true;
+    addRange(src);
+    await refreshInput();
+  } finally {
+    state.importing = null;
+    progress();
+    render();
+  }
+}
+
 const state = {
   history: { sources: [], jobs: [] },
-  ranges: [],
-  model: "motion-6",
-  device: "auto",
-  threshold: 0,
+  scope: "study",
+  get studyModel() { return workspaces.study.model; },
   train: {
     mode: "training",
     rounds: 80,
@@ -96,13 +191,16 @@ const state = {
   paperId: "motion-6",
   paperSession: 0,
   messages: [],
-  sourceTrace: null,
   job: null,
   active: null,
-  view: null,
   channel: 3,
-  labels: null,
 };
+for (const key of Object.keys(workspaces.study)) {
+  Object.defineProperty(state, key, {
+    get: () => workspaces[state.scope][key],
+    set: (value) => { workspaces[state.scope][key] = value; },
+  });
+}
 const log = (msg) => {
   state.messages.push(new Date().toLocaleTimeString() + "  " + msg);
   $("#events").textContent = state.messages.slice(-100).join("\n") + "\n" + (state.job?.console || "");
@@ -148,7 +246,7 @@ function dialog(title, body) {
 }
 const sample = () => !state.ranges.length;
 function sources() {
-  if (sample()) return [state.preview.audit];
+  if (sample()) return state.scope === "study" ? [state.preview.audit] : [];
   const lookup = new Map(state.history.sources.map((s) => [s.id, s]));
   return state.ranges.map((r) => lookup.get(r.source));
 }
@@ -157,16 +255,15 @@ const labelFor = (m) =>
   `${m.id.startsWith("posture-no-mag") ? "Relative posture" : m.name} · ${m.classes.length} classes · ${m.mag ? "Acc + Mag" : "Acc only"}`;
 const fitted = () => state.history.jobs.filter((j) => j.status === "completed" && j.mode !== "inference");
 function modelOptions() {
-  return (
-    state.study.models
-      .filter((m) => m.packaged)
-      .sort((a, b) => a.classes.length - b.classes.length)
-      .map((m) => option(m.id, labelFor(m), state.model))
-      .join("") +
-    fitted()
+  if (state.scope === "custom")
+    return fitted()
       .map((j) => option(j.id, "Local · " + j.id.slice(0, 7) + " · " + j.source, state.model))
-      .join("")
-  );
+      .join("");
+  return state.study.models
+    .filter((m) => m.packaged)
+    .sort((a, b) => a.classes.length - b.classes.length)
+    .map((m) => option(m.id, labelFor(m), state.model))
+    .join("");
 }
 const devices = (current) =>
   ["auto", "cpu", "cuda"]
@@ -206,21 +303,21 @@ function settingsPanel() {
   );
 }
 function addRange(src, animal = src.suggested_animal || "") {
-  if (
-    !src.example &&
-    state.ranges.length &&
-    state.history.sources.find((s) => s.id === state.ranges[0].source)?.example
-  )
+  if (!sample() && (src.example || src.synthetic || sources().some((s) => s.example || s.synthetic))) {
     state.ranges = [];
+    state.labels = state.lastImport = null;
+  }
   state.ranges.push({ source: src.id, animal, first: 1, last: src.source_rows });
 }
 async function refreshInput() {
+  const selected = workspaces[state.scope];
   state.view = null;
-  state.sourceTrace = sample() ? null : await api("field/sources/" + sources()[0].id + "/trace.json");
+  selected.sourceTrace = sample() ? null : await api("field/sources/" + sources()[0].id + "/trace.json");
+  if (selected !== workspaces[state.scope]) return;
   const mag = sources().every((s) => s.has_mag);
   if (currentStudy(state.model)?.mag && !mag)
     state.model = "posture-no-mag" + (state.model.endsWith("-6") ? "-6" : "");
-  if (!mag) state.train.use_mag = false;
+  if (!mag && state.scope === "custom") state.train.use_mag = false;
   state.explorer = null;
   render();
 }
@@ -243,7 +340,17 @@ function rangeRows() {
       .join("")}</div>`;
 }
 async function rangesPanel() {
-  if (sample()) await materialize();
+  if (sample()) {
+    state.importing = { example: true };
+    render();
+    try {
+      await materialize();
+    } finally {
+      state.importing = null;
+      render();
+    }
+    if (state.page !== "inference") return;
+  }
   dialog("Recordings & animal IDs", rangeRows() + button("apply-ranges", "Done", null, "primary"));
   $("#modal").onclose = () => {
     $("#modal").onclose = null;
@@ -273,10 +380,15 @@ function budget(result) {
     <div class="budget"><div class="donut" style="background:conic-gradient(${slices.join(",")})"><div><b>${fmt(result.windows)}</b><small>seconds</small></div></div>
     <div class="shares">${counts.map(([l, n]) => `<div title="${time(n)}"><span>${dot(l)}</span><b>${((100 * n) / result.windows).toFixed(1)}%</b></div>`).join("")}</div></div></section>`;
 }
+const reusingTraining = () => state.page === "predict" &&
+  sources().some((s) => state.trainingSources?.has(s.sha256));
 function inference() {
+  if (state.scope === "custom" && sample())
+    return `<section class="panel">${modelPanel()}<p>Import a recording to start. You can include observations for a label comparison.</p>
+      ${button("upload", "Files or folder", "folder", "primary")}</section>`;
   const live = state.active?.mode === "inference" ? state.active : null;
   const job = live || state.view;
-  const demo = !job && sample() && state.model === "motion-6" && !state.threshold && !state.labels;
+  const demo = !job && state.scope === "study" && sample() && state.model === "motion-6" && !state.threshold && !state.labels;
   const result = job?.result;
   const indexed = live || result?.activity;
   const data = demo ? state.preview.result : job?.segment || result;
@@ -284,6 +396,10 @@ function inference() {
   return `<div class="row intro"><h2>Recording &amp; model</h2><div class="actions">
     ${result ? button("export", "Export results", "down") : ""}${button("upload", "Files or folder", "folder")}</div></div>
     ${importNote()}${configPanel()}${referenceInput()}
+    ${state.scope === "custom" ? `<div class="row note">${button("test-selected", "Replace with independent recordings", "folder", "text")}${button("clear-ranges", "Clear selection", "x", "text")}</div>` :
+      `<p class="micro"><a href="#method">Training details</a> · <a href="#paper" data-model="${state.model}">Held-out evaluation</a> · Model weights and preprocessing are fixed.</p>`}
+    ${reusingTraining() ? '<p class="import-note attention">This selection includes data from the last training run. Use independent animals to measure transfer. Importing new recordings here replaces the training selection and its labels.</p>' : ""}
+    ${syntheticNote(sources().some((s) => s.synthetic) || fitted().some((j) => j.id === state.model && j.synthetic))}
     ${
       result
         ? `<div class="row note"><span>Completed · ${fmt(result.windows)} seconds · ${fmt(result.bout_count)} bouts · ${fmt(result.elapsed_s)} s on ${esc(result.device.toUpperCase())} · ${esc(job.id.slice(0, 7))}</span>
@@ -300,16 +416,23 @@ function inference() {
     ${indexed ? explorer(job) : explorer(job, trace, data)}
     ${result ? fileLinks(job, true) : ""}`;
 }
+function syntheticNote(used = sources().some((s) => s.synthetic)) {
+  return used
+    ? '<p class="import-note attention"><b>Synthetic data</b> · For learning the workflow only. Scores have no scientific interpretation.</p>'
+    : "";
+}
 function training() {
   const t = state.train;
-  return `<div class="row intro"><h2>Labelled recordings</h2><div class="actions">${button("upload", "Files or folder", "folder")}</div></div>
-  ${importNote()}${referenceInput()}<section class="panel">${sample() ? sourcePanel() + `<p>The example contains one animal. Import more labelled individuals for leave-one-animal-out cross-validation (LOAO), or fit without validation.</p>` : rangeRows()}</section>
-  <section class="panel"><div class="row"><h2>Fit XGBoost</h2><select id="mode" aria-label="Training mode">${option("training", "Train from scratch", t.mode)}${option("finetune", "Fine-tune a model", t.mode)}</select></div>
+  return `${sample() ? emptyTraining() : `<div class="row intro"><h2>Labelled recordings</h2>
+      <div class="actions">${button("upload", "Files or folder", "folder")}</div></div>
+    ${importNote()}${syntheticNote()}${referenceInput()}<section class="panel">${rangeRows()}</section>`}
+  <section class="panel"><div class="row"><h2>Fit XGBoost</h2><select id="mode" aria-label="Training mode">${option("training", "Train a new model", t.mode)}<option value="finetune" ${t.mode === "finetune" ? "selected" : ""} ${fitted().length ? "" : "disabled"}>Continue a local model</option></select></div>
   ${
     t.mode === "finetune"
       ? modelPanel() +
-        `<p>Append trees to a copy. Provide all original classes and matching sensors. Fine-tuning has no independent validation because the parent may have seen these animals.</p>`
-      : `<label class="check"><input type="checkbox" data-train="use_mag" ${t.use_mag ? "checked" : ""}> Include magnetic axes in addition to acceleration</label>
+        `<p>Fine-tuning adds trees to a new copy of your local fit. Include every original class and matching sensors. The parent may have seen these animals, so use independent recordings for evaluation.</p>`
+      : `<p>Training from scratch learns all trees from your labels. Once you have a local fit, you can continue it on more data. Study models stay read only.</p>
+      <label class="check"><input type="checkbox" data-train="use_mag" ${t.use_mag ? "checked" : ""}> Include magnetic axes in addition to acceleration</label>
     <label class="check"><input type="checkbox" data-train="loao" ${t.loao ? "checked" : ""}> Hold out each animal once, then fit all labelled windows</label>
     <p>Keep the same animal ID across deployments. Each training fold needs at least two classes. Only complete, consistently labelled seconds provide training targets.</p>`
   }
@@ -326,8 +449,16 @@ function training() {
       .join("")}
     <label>Device<select data-train="device">${devices(t.device)}</select></label>
   </div>
-  <div class="row"><a href="/overnight.html">Nested tuning in Validation Studio ↗</a>${button("run", t.mode === "training" ? "Start training" : "Fine-tune model", "play", "primary run")}</div></section>
-  ${state.job?.result && state.job.mode !== "inference" ? trainingResult(state.job) : ""}`;
+  <div class="row"><small>${sample() ? "Choose data above to enable training." : "Each run saves a new local model."}</small>
+    ${button("run", t.mode === "training" ? "Start training" : "Continue training", "play", "primary run")}</div></section>
+  <section class="panel"><h2>Advanced validation</h2>
+    <p>Open the full workspace for feature selection, model comparisons and split settings. Stratified animal groups and time blocks are available for compatible feature sets. These tools have their own data selection.</p>
+    <div class="actions">
+      <a class="download" href="/index.html#data" target="_blank" rel="noopener">Validation Studio ${icon("external")}</a>
+      <a class="download" href="/overnight.html" target="_blank" rel="noopener">Nested tuning ${icon("external")}</a>
+    </div>
+  </section>
+  ${state.trainingJob ? trainingResult(state.trainingJob) : ""}`;
 }
 function skippedSections(result) {
   if (!result.skipped?.length) return "";
@@ -339,9 +470,10 @@ function skippedSections(result) {
 }
 function trainingResult(job) {
   const r = job.result;
-  return `<section class="panel"><div class="row"><h2>Local model · ${job.id.slice(0, 7)}</h2>
+  return `<section class="panel"><div class="row"><h2>Saved local model · ${job.id.slice(0, 7)}</h2>
     <div class="actions">${button("local-eval", "Evaluation", "chart")}${button("use-model", "Use in Inference", "arrow", "primary")}</div></div>
-    <p>${fmt(r.windows)} windows · ${esc(r.device)} · ${fmt(r.elapsed_s)} s · ${r.metrics ? "LOAO macro F1 " + pct(r.metrics.macro_f1) : "Fit only, no independent score"}</p>
+    ${syntheticNote(!!job.synthetic)}
+    <p>${esc(job.source)} · ${fmt(job.ranges)} ranges · ${fmt(r.windows)} windows · ${esc(r.device)} · ${fmt(r.elapsed_s)} s · ${r.metrics ? "LOAO macro F1 " + pct(r.metrics.macro_f1) : "Fit only, no independent score"}</p>
     ${skippedSections(r)}<p>${esc(r.warnings.join(" "))}</p>${fileLinks(job)}</section>`;
 }
 function chartSvg(classes) {
@@ -387,11 +519,13 @@ function studyEvaluation() {
     m = currentStudy(state.evalId);
   const picker = `<div class="row intro">
     ${button("study-overview", "← All study recordings", null, "text")}
+    ${button("paper-reset", "Back to final pick", "history")}
     <select id="evaluate" aria-label="Paper model"><optgroup label="Paper · 20 comparisons">${e.models.map((x) => option(x.id, labelFor(x) + " · " + (x.algorithm === "xgboost" ? "XGB" : "RF"), m.id)).join("")}</optgroup></select></div>
-    <h2>Published cross-validation</h2><p class="note">${esc(labelFor(m))}</p>`;
+    <h2>Held-out evaluation</h2><p class="note">${esc(labelFor(m))}</p>`;
   return `${picker}${evaluationMetrics(m, e.windows, e.animals)}
    <p class="note">Pooled out-of-fold results · 95% intervals resample seven animals. ${m.classes.length === 6 ? "Running and Trotting form Fast locomotion." : "Running and Trotting are distinct."} Independent performance on new populations is unknown.</p>
    ${charts(m, false)}
+   ${sensorChart(m)}
    <section class="panel"><div class="row"><h2>Between animals</h2><small>Equal-animal macro F1 · ${pct(m.animal_macro_f1)}</small></div>
     ${table(
       ["Animal", "Seconds", "Accuracy", "Macro F1"],
@@ -462,7 +596,7 @@ function setup() {
     <section class="panel help"><h2>Sampling &amp; file limits</h2>
       <p>The importer estimates mean frequency within each continuous section. It preserves measured intervals at 9–11 Hz and converts other rates to 10 Hz. Upsampling cannot restore lost motion. Always check sensor orientation, calibration and units.</p>
       <p>Select files or a folder, including subfolders. Studio prepares large recordings in blocks automatically. Keep at least 1 GiB of free space in addition to your data and exports.</p>
-      <p>Choose up to 1,024 files, 2 GiB each and 8 GiB total per import. A job accepts up to 2,048 ranges, 50 million prepared samples and 20,000 continuous segments. Training accepts up to one million labelled windows, subject to available memory.</p>
+      <p>Choose up to 1,024 files per import. Studio checks available space and prepares up to 2,048 parts per file. A job accepts 2,048 ranges and 20,000 continuous segments. Training is limited to 50 million prepared samples and one million labelled windows, subject to available memory.</p>
       <p>Use Review data &amp; ranges to keep only the deployments you want. Use the same biological ID for all parts from one animal. Check the import report for any files the app skipped.</p>
     </section>`;
 }
@@ -508,10 +642,13 @@ function showJob(job) {
     ${active(job) ? button("stop", "Stop run") : job.result ? button("export", "Export", "down") : ""}`;
 }
 async function run() {
-  if (state.active) throw Error("An analysis is already running. Open the console for progress.");
+  if (state.active || state.importing) throw Error("Wait for the current import or analysis to finish.");
+  state.importing = { starting: true };
+  render();
   try {
     progress("Checking inputs and resources…");
     const train = state.page === "training";
+    if (state.scope === "custom" && sample()) throw Error("Choose recordings first.");
     if (sample()) await materialize();
     const opts = train
       ? { ...state.train }
@@ -519,17 +656,19 @@ async function run() {
     if (opts.mode === "finetune") opts.loao = false;
     state.active = await api("field/jobs", "POST", {
       ...opts,
-      model: state.model,
+      model: opts.mode === "training" ? null : state.model,
       labels: state.labels?.id,
       ranges: state.ranges,
     });
     if (!train) state.view = null;
-    render();
-    await poll();
   } catch (e) {
     progress();
     throw e;
+  } finally {
+    state.importing = null;
+    render();
   }
+  await poll();
 }
 async function poll() {
   const id = state.active.id;
@@ -605,7 +744,7 @@ async function openRun(id) {
     return;
   }
   if (await restoreJob(job)) {
-    location.hash = job.mode === "inference" ? "inference" : "training";
+    location.hash = jobPage(job);
     render();
   }
 }
@@ -620,6 +759,8 @@ async function restoreJob(job) {
     );
     return;
   }
+  selectWorkspace(scopeFor(jobPage(job)));
+  state.lastImport = null;
   state.ranges = spec.ranges.map(({ source, first, last, animal }) => ({ source, first, last, animal }));
   state.labels = spec.labels || null;
   state.sourceTrace = await api("field/sources/" + sources()[0].id + "/trace.json");
@@ -635,6 +776,8 @@ async function restoreJob(job) {
     if (job.result.sessions?.length && !job.result.activity) await selectSession(0);
     if (!currentStudy(job.model) && job.result.comparison?.matched) state.evalRun = job.id;
   } else {
+    state.trainingJob = job;
+    state.trainingSources = new Set(sources().map((s) => s.sha256));
     state.model = job.id;
     state.evalRun = job.id;
     state.localEval = job;
@@ -645,7 +788,24 @@ async function restoreJob(job) {
 }
 function render() {
   const hash = location.hash.slice(1),
-    page = Object.hasOwn(pages, hash) ? hash : "inference";
+    requested = Object.hasOwn(pages, hash) ? hash : "models",
+    hasFit = fitted().length > 0,
+    page = !hasFit && ["predict", "evaluation"].includes(requested) ? "training" : requested;
+  const scope = scopeFor(page);
+  const blocked = scope && scope !== state.scope && (state.active || state.importing);
+  if (!blocked) selectWorkspace(scope);
+  if (state.scope === "custom" && !state.model && hasFit) state.model = fitted()[0].id;
+  $$("[data-needs-fit]").forEach((link) => {
+    if (hasFit) {
+      link.removeAttribute("aria-disabled");
+      link.removeAttribute("title");
+      link.removeAttribute("tabindex");
+    } else {
+      link.setAttribute("aria-disabled", "true");
+      link.title = "Train a local model to unlock this step.";
+      link.tabIndex = -1;
+    }
+  });
   state.page = page;
   if (page !== "paper") state.paperDetail = false;
   const [title, subtitle] = pages[page];
@@ -657,16 +817,18 @@ function render() {
       ? a.setAttribute("aria-current", "page")
       : a.removeAttribute("aria-current"),
   );
-  $("#step-content").innerHTML = { inference, training, evaluation, paper, setup, history: historyPage }[
-    page
-  ]();
+  $("#step-content").innerHTML = blocked
+    ? '<p>Wait for the current import or analysis to finish before switching workspaces.</p>'
+    : { models: startPage, method: studyTraining, inference, predict: inference, training, evaluation, paper, setup, history: historyPage }[page]();
+  if (!blocked && page === "training" && sample()) $('[data-action="run"]').disabled = true;
+  if ($("#study-model") && (state.active || state.importing)) $("#study-model").disabled = true;
   if ($(".gear")) {
     $(".gear").setAttribute("aria-label", "Inference settings");
     $(".gear").title = "Inference settings";
   }
   if (state.active || state.importing)
     $$(
-      '#step-content .reference-input button,#step-content .gear,#step-content [data-action="test-local"],#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train],#step-content [data-action^="add-"],#step-content [data-action^="collection-"],#step-content [data-action^="open-"],#step-content [data-action^="delete-"],#step-content [data-action="clear-ranges"],#step-content [data-action="study-files"],#step-content [data-action="sample"]',
+      '#step-content [data-action="synthetic"],#step-content #mode,#step-content [data-action="test-selected"],#step-content [data-action="use-model"],#step-content .reference-input button,#step-content .gear,#step-content [data-action="test-local"],#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train],#step-content [data-action^="add-"],#step-content [data-action^="collection-"],#step-content [data-action^="open-"],#step-content [data-action^="delete-"],#step-content [data-action="clear-ranges"],#step-content [data-action="study-files"],#step-content [data-action="sample"]',
     ).forEach((el) => (el.disabled = true));
   if ($("#explorer")) state.explorer.load(!state.explorer.preview).catch(error);
 }
@@ -676,11 +838,9 @@ async function click(action) {
     $("dialog[open]")?.close();
     return;
   }
-  if (action === "study-overview") {
-    state.paperDetail = false;
-    render();
-    return;
-  }
+  if (handlePaperAction(action) || handleSensorDownload(action)) return;
+  if (action === "synthetic") return useSynthetic();
+  if (action === "test-selected") return uploadPanel(state.model);
   if (action === "attach-labels") return labelsPanel();
   if (action === "remove-labels") {
     state.labels = null;
@@ -691,9 +851,8 @@ async function click(action) {
   if (action === "test-local") {
     return uploadPanel(state.localEval.mode === "inference" ? state.localEval.model : state.localEval.id);
   }
-  if (action === "upload") return uploadPanel();
+  if (action === "upload") return uploadPanel(reusingTraining() ? state.model : null);
   if (action === "study-files") return studySources();
-  if (action === "series-export") return exportSeries();
   if (action === "report") return importReport();
   if (action === "download-report") return downloadReport();
   if (action === "cancel-import") {
@@ -724,6 +883,7 @@ async function click(action) {
     $("#modal").close();
   }
   if (action === "sample") {
+    selectWorkspace("study");
     state.lastImport = null;
     state.labels = null;
     $("#modal").close();
@@ -759,6 +919,7 @@ async function click(action) {
     } else state.ranges.splice(i, 1);
     state.view = null;
     if (!state.ranges.length) {
+      state.labels = null;
       $("#modal").close();
       return refreshInput();
     }
@@ -774,46 +935,35 @@ async function click(action) {
     dialog("Export results", `<p>${esc(job.source)} · ${esc(job.id.slice(0, 7))}</p>${fileLinks(job)}`);
     return;
   }
-  if (action.startsWith("paper-model-")) {
-    state.paperId = action.slice(12);
-    render();
-    $("#study-focus").scrollIntoView({ block: "start" });
-    return;
-  }
-  if (action.startsWith("paper-view-")) {
-    state.paperSession = Number(action.slice(11));
-    render();
-    $("#record-focus").scrollIntoView({ block: "start" });
-    return;
-  }
-  if (action === "retry-study") {
-    state.paperError = null;
-    render();
-    return;
-  }
   if (action.startsWith("eval-")) return chooseEval(action.slice(5));
-  if (action === "local-eval") return chooseEval(state.job.id);
+  if (action === "local-eval") return chooseEval(state.trainingJob.id);
   if (action === "use-model") {
-    state.model = state.job.id;
+    state.model = state.trainingJob.id;
     state.view = null;
-    location.hash = "inference";
+    location.hash = "predict";
   }
   if (action.startsWith("open-")) return openRun(action.slice(5));
   if (action.startsWith("collection-")) {
     const all = state.history.sources.filter((s) => s.collection === action.slice(11)).reverse();
     if (!all.length) throw Error("Import no longer available.");
+    if (all.some((s) => s.synthetic)) selectWorkspace("custom");
     state.ranges = [];
     state.lastImport = null;
     state.labels = null;
     for (const s of all) addRange(s);
-    location.hash = "inference";
+    location.hash = state.scope === "custom" ? "training" : "inference";
     return refreshInput();
   }
   if (action.startsWith("add-")) {
     const src = state.history.sources.find((s) => s.id === action.slice(4));
-    if (src.example) state.ranges = [];
+    if (src.example) selectWorkspace("study");
+    if (src.synthetic) selectWorkspace("custom");
+    if (src.example || src.synthetic) {
+      state.ranges = [];
+      state.labels = state.lastImport = null;
+    }
     if (!state.ranges.some((r) => r.source === src.id)) addRange(src);
-    location.hash = "inference";
+    location.hash = state.scope === "custom" ? "training" : "inference";
     return refreshInput();
   }
   if (action.startsWith("delete-")) {
@@ -822,7 +972,14 @@ async function click(action) {
     const key = action.slice(7);
     await api("field/sources/" + key, "DELETE");
     state.history = await api("field/history");
-    state.ranges = state.ranges.filter((r) => r.source !== key);
+    for (const selection of Object.values(workspaces)) {
+      if (!selection.ranges.some((r) => r.source === key)) continue;
+      selection.ranges = selection.ranges.filter((r) => r.source !== key);
+      selection.view = null;
+      if (!selection.ranges.length) selection.labels = null;
+      selection.sourceTrace = selection.ranges.length
+        ? await api("field/sources/" + selection.ranges[0].source + "/trace.json") : null;
+    }
     return refreshInput();
   }
   if (action === "probe") {
@@ -856,27 +1013,10 @@ async function selectSession(position) {
 }
 async function change(e) {
   const el = e.target;
-  if (el.id === "paper-task" || el.id === "paper-metric") {
-    if (el.id === "paper-task") {
-      const m = currentStudy(state.paperId);
-      const peer = state.study.models.find(
-        (x) =>
-          x.name === m.name &&
-          x.algorithm === m.algorithm &&
-          x.mag === m.mag &&
-          x.classes.length === Number(el.value),
-      );
-      state.paperId = peer.id;
-    } else state.paperMetric = el.value;
+  if (handlePaperChange(el)) return;
+  if (el.id === "study-model") {
+    setStudyModel(el.value);
     render();
-    $("#" + el.id).focus({ preventScroll: true });
-    return;
-  }
-  if (el.id === "paper-model" || el.id === "paper-session") {
-    if (el.id === "paper-model") state.paperId = el.value;
-    else state.paperSession = Number(el.value);
-    render();
-    $("#" + el.id).focus({ preventScroll: true });
     return;
   }
   if (el.id === "session") return selectSession(Number(el.value));
@@ -915,6 +1055,12 @@ async function init() {
     throw Error("Server instance changed. Use the URL shown in the current launcher.");
   Object.assign(state, { token: boot.session_token, preview, study, history });
   document.addEventListener("click", (e) => {
+    if (e.target.closest('a[aria-disabled="true"]')) {
+      e.preventDefault();
+      return;
+    }
+    const link = e.target.closest("[data-study-id]");
+    if (link && !state.active && !state.importing) setStudyModel(link.dataset.studyId);
     const el = e.target.closest("[data-action],[data-model]");
     if (el?.dataset.model) {
       state.evalId = el.dataset.model;
@@ -951,6 +1097,9 @@ async function init() {
   state.active = history.jobs.find(active);
   if (state.active) {
     const config = await api("field/jobs/" + state.active.id + "/files/request.json");
+    const page = jobPage(state.active);
+    selectWorkspace(scopeFor(page));
+    location.hash = page;
     state.ranges = config.ranges.map(({ source, first, last, animal }) => ({ source, first, last, animal }));
     state.labels = config.labels || null;
     if (state.active.mode === "inference") {
@@ -958,7 +1107,7 @@ async function init() {
       state.threshold = config.options.threshold;
       state.device = config.options.device;
     } else {
-      if (config.model) state.model = config.model;
+      if (config.model && !currentStudy(config.model)) state.model = config.model;
       Object.assign(state.train, config.options);
     }
     render();

@@ -1,6 +1,7 @@
 """Local desktop API. Uploads are recordings only, never executable model archives."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .field_jobs import ID, selections, trace
+from .recording_parts import DISK_RESERVE, MAX_UPLOAD_BYTES as LIMIT, InsufficientSpace, prepare_parts
 from .runtime import digest, now, read_json, write_json
 from .study_models import MODEL_IDS, ROOT as MODELS
 
@@ -28,10 +30,9 @@ PROJECT = MODELS.parent
 EXAMPLES = PROJECT / "example_data"
 SAMPLE = EXAMPLES / "revision-dataset" / "032_DT1_3.txt"
 EXAMPLE_FILES = {"preview.json", "archive.json", "recordings.json", "explanation_revision_data.xlsx"}
-LIMIT = 2 * 1024**3
 STUDY_FILES = {"overall.csv", "classes.csv", "animals.csv", "importance.csv", "pr.csv", "evaluation.json",
                "timings.csv", "comparisons.csv", "sampling.csv", "provenance.json", "paper_example.csv",
-               "paper_series.json", "paper_series.csv"}
+               "paper_series.json", "paper_series.csv", "sensor_shap.json"}
 
 
 class Range(BaseModel):
@@ -66,7 +67,8 @@ def prepare(path, name, directory, rate, paper, start, stop, thumb, *, source_of
         audit["animals"] = [provisional]
     table = directory / "samples.parquet"
     frame.to_parquet(table, index=False)
-    frame.to_csv(directory / "samples.csv.gz", index=False)
+    frame.to_csv(directory / "samples.csv.gz", index=False,
+                 compression={"method": "gzip", "compresslevel": 1})
     write_json(directory / "trace.json", trace(frame))
     info = {**audit, "name": name, "id": directory.name, "sha256": digest(path),
             "table_sha256": digest(table), "source_start": start, "source_stop": stop,
@@ -159,19 +161,27 @@ class Desktop:
             if self.check():
                 raise HTTPException(409, "Another analysis is running. Wait or stop it in Run history.")
             try:
-                ranges = selections(self.sources, [r.model_dump() for r in spec.ranges])
+                ranges = selections(self.sources, [r.model_dump() for r in spec.ranges],
+                                    inference=spec.mode == "inference")
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             if spec.mode == "training" and spec.loao and any(
                     item["input"].get("needs_id") and not item["animal"].strip() for item in ranges):
                 raise HTTPException(422, "Set a biological animal ID for each recording without a source ID.")
             model = None if spec.mode == "training" else spec.model
+            synthetic = any(item["input"].get("synthetic", False) for item in ranges)
+            if synthetic and not all(item["input"].get("synthetic") for item in ranges):
+                raise HTTPException(422, "Keep the synthetic example separate from recorded animals.")
+            if spec.mode == "finetune" and model in MODEL_IDS:
+                raise HTTPException(422, "Study models are read only. Continue a completed local fit.")
             if spec.mode != "training" and model not in MODEL_IDS:
                 if not model:
                     raise HTTPException(422, "Choose a fitted model.")
                 previous = _find(self.jobs, model)
-                if read_json(previous / "status.json", {}).get("status") != "completed" or not (previous / "outputs/model.ubj").exists():
+                parent = read_json(previous / "status.json", {})
+                if parent.get("status") != "completed" or not (previous / "outputs/model.ubj").exists():
                     raise HTTPException(422, "Choose a completed training run.")
+                synthetic = synthetic or parent.get("synthetic", False)
             if spec.mode == "finetune" and spec.loao:
                 raise HTTPException(422, "A base model can include held-out animals. Disable validation for fine-tuning.")
             labels = None
@@ -185,7 +195,7 @@ class Desktop:
             job.mkdir()
             status = {"id": job.name, "created": now(), "status": "queued", "mode": spec.mode,
                       "model": model, "source": ranges[0]["input"]["name"], "ranges": len(ranges),
-                      "validated": spec.mode == "training" and spec.loao}
+                      "synthetic": synthetic, "validated": spec.mode == "training" and spec.loao}
             write_json(job / "status.json", status)
             write_json(job / "request.json", {"version": __version__, "model": model, "ranges": ranges,
                                              "labels": labels,
@@ -206,6 +216,32 @@ class Desktop:
 def router(desktop):
     api = APIRouter(prefix="/api/field")
     sources, jobs = desktop.sources, desktop.jobs
+
+    @api.get("/models/{model_id}")
+    def model_metadata(model_id: str):
+        if model_id not in MODEL_IDS:
+            raise HTTPException(404, "Unknown study model.")
+        return _send(MODELS / model_id, "model.json", {"model.json"})
+
+    @api.post("/synthetic")
+    def synthetic():
+        """Run the same preparation and provenance checks as a real local recording."""
+        from .demo import create_demo
+
+        if not desktop.importing.acquire(blocking=False):
+            raise HTTPException(409, "Wait for the current import to finish.")
+        try:
+            def mark_demo(*args, **kwargs):
+                return {**prepare(*args, **kwargs), "synthetic": True}
+
+            with tempfile.TemporaryDirectory(prefix="demo-", dir=sources.parent) as temp:
+                path = Path(temp) / "Synthetic-deer.csv"
+                create_demo(path)
+                return prepare_parts(path, path.name, sources, None, False, 0, None, False, mark_demo)[0]
+        except InsufficientSpace as exc:
+            raise HTTPException(507, str(exc)) from exc
+        finally:
+            desktop.importing.release()
 
     @api.get("/study/{name}")
     def study(name: str):
@@ -257,7 +293,6 @@ def router(desktop):
     async def upload(request: Request, name: str = "", sample: bool = False, rate: float | None = None,
                      paper: bool = False, thumb: bool = False, start: int = 0, stop: int | None = None,
                      collection: str = "", folder_ids: bool = False, study_id: str | None = None):
-        from .recording_parts import prepare_parts
         if collection and not ID.fullmatch(collection):
             raise HTTPException(422, "Invalid import identifier.")
         if study_id is not None:
@@ -283,15 +318,21 @@ def router(desktop):
             raise HTTPException(409, "Another import is running. Wait for it to finish.")
         try:
             size = 0
-            free = shutil.disk_usage(sources).free - 1024**3
+            declared = int(request.headers.get("content-length", 0))
+            available = shutil.disk_usage(sources).free - DISK_RESERVE
+            checked = 0
+            # A complete upload temporarily coexists with its replayable raw
+            # parts. A partial selection can be much smaller than the upload.
+            copies = 2 if start == 0 and stop is None else 1
 
             def check_size(count):
                 if count > LIMIT:
-                    raise HTTPException(413, "The desktop limit is 2 GiB per recording. Choose a shorter export.")
-                if count > free:
-                    raise HTTPException(507, "Insufficient disk space. Keep at least 1 GiB free during import.")
+                    raise HTTPException(413, f"Recording exceeds the {LIMIT // 1024**3} GiB part capacity.")
+                if count * copies > available:
+                    raise HTTPException(507, "Insufficient disk space for the upload and local copies. "
+                                        "Free space for the prepared data and keep at least 1 GiB in reserve.")
 
-            check_size(int(request.headers.get("content-length", 0)))
+            check_size(declared)
             with tempfile.TemporaryDirectory(prefix="incoming-", dir=sources.parent) as temp:
                 if sample or study_id is not None:
                     path, source_sha256 = await run_in_threadpool(
@@ -301,13 +342,20 @@ def router(desktop):
                     checksum = hashlib.sha256()
                     with path.open("wb") as stream:
                         async for block in request.stream():
+                            # Recheck storage during long uploads, including
+                            # chunked requests with no declared content length.
+                            if size + len(block) - checked >= 16 * 1024**2:
+                                available = size + shutil.disk_usage(sources).free - DISK_RESERVE
+                                checked = size
                             size += len(block)
                             check_size(size)
                             checksum.update(block)
                             stream.write(block)
-                            desktop.import_status = {"bytes": size}
+                            desktop.import_status = {"bytes": size, "total_bytes": declared or None}
                     if not size:
                         raise HTTPException(422, "Empty file. Select a recording with sensor observations.")
+                    if declared and size != declared:
+                        raise HTTPException(422, "The upload was incomplete. Choose the original file and retry.")
                     source_sha256 = checksum.hexdigest()
 
                 def report(source_path, *args, **kwargs):
@@ -322,15 +370,21 @@ def router(desktop):
                         animal = name.split("/")[-2].strip()
                         if 0 < len(animal) <= 100:
                             info["suggested_animal"] = animal
-                    desktop.import_status = {"rows": desktop.import_status["rows"] + info["source_rows"]}
                     return info
+
+                def progress(status):
+                    desktop.import_status = status
 
                 desktop.import_status = {"rows": 0}
                 items = await run_in_threadpool(
                     prepare_parts, path, name, sources, rate, paper, start, stop, thumb, report,
-                    source_sha256=source_sha256)
+                    source_sha256=source_sha256, progress=progress)
                 return items[0] if len(items) == 1 else {"parts": items}
+        except InsufficientSpace as exc:
+            raise HTTPException(507, f"{name}: {exc}") from exc
         except (ValueError, OSError, KeyError, OverflowError, MemoryError) as exc:
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                raise HTTPException(507, "Disk full during import. Free space and retry.") from exc
             raise HTTPException(422, f"{name}: {exc or type(exc).__name__}") from exc
         finally:
             desktop.import_status = {}
@@ -407,7 +461,7 @@ def router(desktop):
 
     @api.get("/jobs/{key}/activity/{session}")
     def activity_view(key: str, session: int, start: float = 0, stop: float | None = None,
-                      offset: int = Query(0, ge=0, le=50_000_000), limit: int = Query(300, ge=1, le=5000),
+                      offset: int = Query(0, ge=0, le=2**63-1), limit: int = Query(300, ge=1, le=5000),
                       label: str = Query("", max_length=128)):
         from .field_activity import detail
         job, _, _ = activity_job(key)

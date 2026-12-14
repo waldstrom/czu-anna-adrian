@@ -60,7 +60,7 @@ function uploadPanel(testModel = null) {
     <input id="folder" hidden type="file" webkitdirectory multiple>
     <span id="chosen" role="status"></span>
   </div>
-  <p>Studio prepares large files in parts automatically. Up to 1,024 files, 2 GiB each and 8 GiB total.</p>
+  <p>Studio checks disk space and splits large files automatically. Select up to 1,024 files. Keep at least 1 GiB free beyond the space needed for local copies, tables and exports.</p>
   <label class="check" id="folder-choice" hidden><input type="checkbox" id="folder-ids">Use the immediate subfolder as the animal ID where the file has none</label>
   <label class="check"><input type="checkbox" id="paperCodes"> Interpret Marked event using the paper’s deer codes (0–8)</label>
   <details id="import-options"><summary>Source rate, row interval &amp; binary settings</summary>
@@ -73,7 +73,7 @@ function uploadPanel(testModel = null) {
     <label class="check"><input type="checkbox" id="thumb"> I confirm Thumb hardware for SPA binary data</label>
     <p>Binary support is experimental. Use RS .raw, DDMT acceleration exports or Thumb SPA 32 GB.</p>
   </details>
-  <div class="actions">${button("import", "Import files", "up", "primary run")}${testModel ? "" : button("sample", "Use paper example")}</div>`,
+  <div class="actions">${button("import", "Import files", "up", "primary run")}${state.scope === "study" ? button("sample", "Use paper example") : ""}</div>`,
   );
   $("#drop").testModel = testModel;
   const accept = (files) => {
@@ -87,8 +87,8 @@ function uploadPanel(testModel = null) {
     );
     const total = allowed.reduce((sum, f) => sum + f.size, 0);
     const message =
-      allowed.length > 1024 || total > 8 * 1024 ** 3
-        ? "Select a smaller folder or fewer files before importing."
+      allowed.length > 1024
+        ? "Select at most 1,024 supported files per import."
         : "";
     $("#chosen").textContent =
       `${fmt(allowed.length)} files · ${sizeText(total)}${files.length === allowed.length ? "" : ` · ${fmt(files.length - allowed.length)} other files skipped`} ${message}`;
@@ -138,8 +138,10 @@ async function importFiles() {
 
 async function prepareQueue(selection, params, studyTarget = null, testModel = null) {
   if (state.importing || state.active) throw Error("Wait for the active job to finish.");
+  if (studyTarget) selectWorkspace(scopeFor(studyTarget));
   const previous = state.ranges;
-  if (studyTarget || testModel) state.ranges = [];
+  const replaceDemo = !sample() && sources().some((s) => s.synthetic);
+  if (studyTarget || testModel || replaceDemo) state.ranges = [];
   params.set("collection", crypto.randomUUID().replaceAll("-", ""));
   const batch = { stop: false };
   state.importing = batch;
@@ -164,11 +166,11 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
   }
   const status = $("#progress");
   let current = 0;
-  const update = (detail = "") => {
+  const update = (detail = "", fraction = null) => {
     if (state.importing !== batch || current >= queue.length) return;
     status.innerHTML = `<div class="row"><strong>${batch.stop ? "Stopping after this file" : "Preparing " + fmt(current + 1) + " of " + fmt(queue.length)} · ${esc(filePath(queue[current]))}</strong>
       ${batch.stop ? "" : button("cancel-import", "Stop after file", "x", "text")}</div>
-      <progress max="${queue.length}" value="${current}"></progress><small>${esc(detail)}</small>`;
+      <progress aria-label="Current import stage" ${fraction == null ? "" : `max="1" value="${fraction}"`}></progress><small>${esc(detail)}</small>`;
   };
   let pending = false;
   const timer = setInterval(async () => {
@@ -177,14 +179,16 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
     const ix = current;
     try {
       const status = await api("field/import-status");
-      if (ix === current)
-        update(
-          status.bytes
-            ? sizeText(status.bytes) + " received"
-            : status.rows
-              ? fmt(status.rows) + " rows prepared"
-              : "Reading samples and computing VeDBA…",
-        );
+      if (ix !== current) return;
+      const stage = (label, count, total, display) =>
+        update(`${label} · ${display(count)}${total ? " of " + display(total) : ""}`, total ? count / total : null);
+      if (status.bytes != null)
+        stage("Receiving", status.bytes, status.total_bytes, sizeText);
+      else if (status.indexed_bytes != null)
+        stage("Indexing rows", status.indexed_bytes, status.total_bytes, sizeText);
+      else if (status.total_rows)
+        stage(`Preparing · ${fmt(status.parts)} parts complete`, status.rows, status.total_rows, fmt);
+      else update("Reading samples and computing VeDBA…");
     } catch {
       /* The upload request reports any connection error. */
     } finally {
@@ -205,8 +209,7 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
       if (studyTarget) params.set("study_id", file.studyId);
       else params.set("name", path);
       try {
-        if (!file.size || file.size > 2 * 1024 ** 3)
-          throw Error(!file.size ? "Empty recording." : "Recording exceeds the 2 GiB safety limit.");
+        if (!file.size) throw Error("Empty recording.");
         const received = await api("field/sources?" + params, "POST", studyTarget ? undefined : file, true);
         const parts = received.parts || [received];
         if (
@@ -261,14 +264,14 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
       );
       return;
     }
-    state.model = "motion-6";
+    if (studyTarget === "inference") state.model = "motion-6";
     state.threshold = 0;
     if (studyTarget === "training") {
       state.train.mode = "training";
       state.train.use_mag = true;
       state.train.loao = new Set(queue.map((f) => f.studyId.split("_")[1])).size > 1;
     }
-    state.job = null;
+    state.view = null;
     location.hash = studyTarget;
   }
   if (testModel) {
@@ -282,9 +285,10 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
     state.threshold = 0;
     state.view = null;
     state.labels = null;
-    location.hash = "inference";
+    location.hash = "predict";
   }
-  if (studyTarget) state.labels = null;
+  if (replaceDemo && !report.some((r) => r.parts)) state.ranges = previous;
+  else if (studyTarget || replaceDemo) state.labels = null;
   await refreshInput();
   if (!report.some((r) => r.parts))
     error(

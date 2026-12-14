@@ -1,6 +1,6 @@
 # Importing collar recordings
 
-Try **Inference → Files or folder → Use paper example** to inspect [a DDMT text export](../example_data/revision-dataset/032_DT1_3.txt). Review the trace, sample count, inferred rate and recording dates before running a model. The supplied file covers one deer and is suitable for trying prediction. Leave-one-animal-out validation requires multiple independent individuals.
+Try **Pre-trained → Apply model → Files or folder → Use paper example** to inspect [a DDMT text export](../example_data/revision-dataset/032_DT1_3.txt). Review the trace, sample count, inferred rate and recording dates before running a model. The supplied file covers one deer and is suitable for trying prediction. Leave-one-animal-out validation requires multiple independent individuals.
 
 ## Prepare your own files
 
@@ -102,12 +102,12 @@ All 3,392,375 records from the original 15 files were within the accepted range 
 
 | Scope | Limit |
 |---|---|
-| Import | Up to 1,024 supported files, 2 GiB each and 8 GiB total |
+| Import | Up to 1,024 supported files, with disk checks during transfer and preparation. The part format supports at most 2,048 parts and 256 GiB per source |
 | Internal part | Up to 128 MiB, one million selected source rows and one million prepared rows |
-| Analysis | Up to 2,048 ranges, 50 million prepared samples and 20,000 continuous segments |
-| Training | Up to one million labelled windows, subject to memory availability |
+| Analysis | Up to 2,048 ranges and 20,000 continuous segments. Inference can stream more than 50 million prepared samples |
+| Training | Up to 50 million prepared samples and one million labelled windows, subject to memory availability |
 
-Keep at least 1 GiB free **in addition to** storage for the temporary upload, local source copies, prepared tables, compressed CSVs and results. Large selections can require several times the original file size. If you reach a job limit, use **Review data & ranges** to select fewer recordings or use **First data row** and **Last data row** on import. For a single file above 2 GiB, export a shorter recording from DDMT first.
+Keep at least 1 GiB free **in addition to** storage for the temporary upload, local source copies, prepared tables, compressed CSVs and results. Large selections can require several times the original file size. If you reach a job limit, use **Review data & ranges** to select fewer recordings or use **First data row** and **Last data row** on import. Files above 2 GiB use the same upload path. Watch **Receiving**, **Indexing rows** for large text files and **Preparing** for part counts and progress. The browser sends each file directly, in sequence. The server checks available space during transfer and again while preparing each part. A rejected file leaves no partial selection. A complete upload needs space for two source copies temporarily, plus the prepared tables.
 
 The audit records the original file SHA-256, part index and count, source row bounds and a checksum of the local part. JSON uses zero-based, half-open bounds. For a full single recording, a null `source_stop` means the end of the file. For example, the browser range 1–3200 corresponds to JSON `source_start` 0 and `source_stop` 3200.
 

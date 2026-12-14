@@ -75,6 +75,30 @@ def test_text_byte_limit_and_selected_range_replay(tmp_path, monkeypatch):
         selections(folder, [dict(source=info["id"], animal="", first=1)] * 2)
 
 
+def test_late_selection_keeps_absolute_positions_and_reports_progress(tmp_path, monkeypatch):
+    # Exercise sparse index blocks with no retained offsets at either end.
+    path = tmp_path / "upload.csv"
+    start, stop = 27043, 30101
+    with path.open("wb") as stream:
+        stream.write(b"Ax,Ay,Az,Category,Notes\r\n")
+        for i in range(62000):
+            stream.write(f"{i},1,0,Walk,{'x' * 40}\r\n".encode())
+    monkeypatch.setattr(recordings, "MAX_FILE_BYTES", 70000)
+    reports = []
+    directory = tmp_path / "sources"
+    parts = prepare_parts(path, path.name, directory, 10, False, start, stop,
+                          False, prepare, progress=reports.append)
+    index = [p["indexed_bytes"] for p in reports if "indexed_bytes" in p]
+    assert len(index) > 1 and index == sorted(index) and index[-1] == path.stat().st_size
+    prepared = [p for p in reports if "rows" in p]
+    assert len(parts) > 1
+    assert [p["parts"] for p in prepared] == list(range(len(parts) + 1))
+    assert prepared[-1]["rows"] == prepared[-1]["total_rows"] == stop - start
+    assert sum(p["labelled_rows"] for p in parts) == stop - start
+    original, = _continuous(directory, parts)
+    assert original.data.acc_x.tolist() == list(range(start, stop))
+
+
 def test_automatic_upsample_split_bridges_continuous_input_only(tmp_path, monkeypatch):
     path = tmp_path / "upload.col"
     path.write_text("".join(f"{i}\t0\t1\n" for i in range(174)))

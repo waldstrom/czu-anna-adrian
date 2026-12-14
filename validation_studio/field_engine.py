@@ -540,6 +540,8 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
                     # Keep the original grid and annotation identities, even
                     # when context windows overlap across internal cuts.
                     rows["_segment_start_ns"] = section.anchor
+                    if section.start != section.anchor:
+                        rows.attrs["motion_grid_origin_ns"] = section.anchor
                     if training and "_annotation_id" in section.data:
                         rows["_bout"] = section.data["_annotation_id"].to_numpy()
                 if activity and training:
