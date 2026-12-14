@@ -2,6 +2,7 @@
 import hashlib
 from io import BytesIO
 import time
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import numpy as np
@@ -148,8 +149,8 @@ def test_bad_ranges_unknown_ids_and_invalid_model_requests(client, monkeypatch):
     for mode in ("training", "finetune"):
         assert client.post(f"{API}/jobs", json={**base, "mode": mode, "loao": True}).status_code == 422
     monkeypatch.setattr(field_jobs, "MAX_ROWS", 100)
-    limited = client.post(f"{API}/jobs", json=base)
-    assert limited.status_code == 422 and "Split" in limited.text
+    limited = client.post(f"{API}/jobs", json={**base, "mode": "training", "model": None, "loao": False})
+    assert limited.status_code == 422 and "prepared samples" in limited.text
     assert client.delete(f"{API}/sources/{key}").status_code == 200
     assert client.get(f"{API}/history").json() == {"jobs": [], "sources": []}
 
@@ -164,6 +165,42 @@ def test_rejected_upload_is_not_saved(client, tmp_path, monkeypatch):
     assert client.post(url, content=recording()).status_code == 413
     assert client.post(url, content=iter([b"0" * 40, b"1" * 40])).status_code == 413
     assert not list((tmp_path / "field/sources").iterdir())
+
+
+def test_large_upload_admission_checks_storage_and_completeness(client, tmp_path, monkeypatch):
+    url = f"{API}/sources?name=recording.csv"
+    size = 2 * 1024**3 + 1
+    remaining = field_api.DISK_RESERVE + 2 * size
+    monkeypatch.setattr(field_api.shutil, "disk_usage", lambda _: SimpleNamespace(free=remaining))
+    # The size alone is acceptable. Truncation must still be detected.
+    headers = {"Content-Length": str(size)}
+    failed = client.post(url, content=recording(), headers=headers)
+    assert failed.status_code == 422 and "incomplete" in failed.text
+    remaining -= 1
+    assert client.post(url, content=recording(), headers=headers).status_code == 507
+    remaining = field_api.DISK_RESERVE + len(recording())
+    assert client.post(url, content=iter([recording()])).status_code == 507
+    assert client.get(f"{API}/import-status").json() == {}
+    assert not list((tmp_path / "field/sources").iterdir())
+    assert not list((tmp_path / "field").glob("incoming-*"))
+
+
+def test_insufficient_space_mid_preparation_rolls_back(client, tmp_path, monkeypatch):
+    from validation_studio import recordings
+    data = recording()
+    monkeypatch.setattr(recordings, "MAX_ROWS", 120)
+
+    def disk_usage(directory):
+        # Simulate the disk filling up after the first part was prepared.
+        staged = list(directory.glob("*/samples.parquet")) if directory.name.startswith(".preparing-") else []
+        return SimpleNamespace(free=0 if staged else 4 * 1024**3)
+
+    monkeypatch.setattr(field_api.shutil, "disk_usage", disk_usage)
+    response = client.post(f"{API}/sources?name=test.csv", content=data)
+    assert response.status_code == 507 and "disk space" in response.text
+    assert not list((tmp_path / "field/sources").iterdir())
+    assert not list((tmp_path / "field").glob(".preparing-*"))
+    assert client.get(f"{API}/import-status").json() == {}
 
 
 def test_paper_assets_and_sample_import(client):
@@ -210,7 +247,7 @@ def test_changed_inputs_are_rejected_before_fitting(client, tmp_path, member, fi
         list(field_jobs.frames(tmp_path / "field/sources", ranges, lambda line: None))
 
 
-def test_directory_upload_has_ordered_reusable_parts(client, monkeypatch):
+def test_directory_upload_has_ordered_reusable_parts(client, tmp_path, monkeypatch):
     from validation_studio import recordings
     monkeypatch.setattr(recordings, "MAX_ROWS", 125)
     data = recording()
@@ -229,12 +266,24 @@ def test_directory_upload_has_ordered_reusable_parts(client, monkeypatch):
         assert p["name"] == "field/007/collar.csv"
     assert client.get(f"{API}/history").json()["sources"][::-1] == parts
     assert client.get(f"{API}/import-status").json() == {}
-    job = client.post(f"{API}/jobs", json={"ranges": [{"source": p["id"], "animal": "007"} for p in parts],
-                                           "model": "posture-no-mag-6", "device": "cpu"})
+    # Each prepared part fits under this simulated training limit, but the
+    # combined recording is longer. Check both validation and worker reads.
+    monkeypatch.setattr(field_jobs, "MAX_ROWS", 100)
+    ranges = [{"source": p["id"], "animal": "007", "first": 1} for p in parts]
+    folder = tmp_path / "field/sources"
+    selected = field_jobs.selections(folder, ranges, inference=True)
+    with pytest.raises(ValueError, match="prepared samples"):
+        list(field_jobs.frames(folder, selected, print))
+    stream = field_jobs.frames(folder, selected, print, inference=True)
+    assert sum(len(frame) for frame in stream) == sum(p["rows"] for p in parts) > 100
+    job = client.post(f"{API}/jobs", json={"ranges": ranges, "model": "posture-no-mag-6", "device": "cpu"})
+    assert job.status_code == 200, job.text
     result = wait_for_job(client, f"{API}/jobs/" + job.json()["id"])
     assert result["status"] == "completed", result
     assert result["result"]["windows"] == 12
     assert not result["result"].get("sessions")
+    page = client.get(f"{API}/jobs/{job.json()['id']}/activity/0?offset=50000001")
+    assert page.status_code == 200 and page.json()["bouts"] == []
 
 
 def test_folder_paths_and_hardware_profile(client, monkeypatch):
@@ -254,3 +303,43 @@ def test_paper_api_includes_all_recordings_and_models(client):
     series = client.get(root + "paper_series.json").json()
     assert len(series["sessions"]) == 15 and len(series["classes"]) == 20
     assert len(pd.read_csv(BytesIO(client.get(root + "paper_series.csv").content))) == 300
+
+
+def test_study_settings_are_read_only_and_match_the_paper(client):
+    study = client.get(f"{API}/study/evaluation.json").json()
+    src = upload(client)
+    for model in (m for m in study["models"] if m["packaged"]):
+        key = model["id"]
+        before = (ROOT / key / "model.json").read_bytes()
+        url = f"{API}/models/{key}"
+        response = client.get(url)
+        assert response.content == before
+        metadata = response.json()
+        assert metadata["training_windows"] == study["windows"]
+        assert metadata["input_sha256"] == study["input_sha256"]
+        assert metadata["config"]["features"]["include_magnetometer"] == model["mag"]
+        assert metadata["classes"] == [c["label"] for c in model["classes"]]
+        assert client.post(url, json={}).status_code == 405
+        job = client.post(f"{API}/jobs", json={"ranges": [{"source": src["id"]}],
+                          "mode": "finetune", "model": key, "loao": False})
+        assert job.status_code == 422 and "read only" in job.text
+    assert client.get(f"{API}/models/unknown").status_code == 404
+    assert not client.get(f"{API}/history").json()["jobs"]
+
+
+def test_synthetic_demo_runs_local_animal_holdouts(client):
+    response = client.post(f"{API}/synthetic")
+    assert response.status_code == 200, response.text
+    src = response.json()
+    assert src["synthetic"] and not src["example"] and not src["study_codes"]
+    assert len(src["animals"]) == 7 and src["sessions"] == 14
+    assert client.get(f"{API}/sources/{src['id']}/source.json").json() == src
+    job = client.post(f"{API}/jobs", json={"mode": "training", "ranges": [{"source": src["id"]}],
+                      "device": "cpu", "rounds": 2, "loao": True, "use_mag": True})
+    assert job.status_code == 200 and job.json()["model"] is None
+    url = f"{API}/jobs/{job.json()['id']}"
+    done = wait_for_job(client, url)
+    assert done["status"] == "completed", done
+    assert done["synthetic"] is True
+    assert len(done["result"]["metrics"]["folds"]) == 7
+    assert client.get(url + "/files/provenance.json").json()["ranges"][0]["input"]["synthetic"]

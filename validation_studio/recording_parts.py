@@ -6,6 +6,7 @@ its chosen rows are used to prepare sensor values, features and labels.
 """
 from __future__ import annotations
 
+from array import array
 import math
 from pathlib import Path
 import shutil
@@ -19,11 +20,18 @@ import pandas as pd
 from . import recordings as rec
 from .runtime import digest, write_json
 
-MAX_UPLOAD_BYTES = 2 * 1024**3
-MAX_PREPARED_ROWS = 50_000_000
 MAX_PARTS = 2048
+# Bound a request by the capacity of the existing part format. The machine's
+# free disk, actual row width and sampling rate usually bind well before this.
+MAX_UPLOAD_BYTES = MAX_PARTS * rec.MAX_FILE_BYTES
+MAX_PREPARED_ROWS = MAX_PARTS * rec.MAX_ROWS
+DISK_RESERVE = 1024**3
 CLOCK_ROWS = 1000
 _INDEX_STEP = 1024
+
+
+class InsufficientSpace(ValueError):
+    """The private source copies and prepared data need more local storage."""
 
 
 def _copy(stream, out, position, length):
@@ -39,7 +47,7 @@ def _copy(stream, out, position, length):
 class _Text:
     """Sparse byte index. No list of individual rows or repeated full scans."""
 
-    def __init__(self, path):
+    def __init__(self, path, start, stop, progress):
         self.path = path
         _, _, names, col = rec._text_layout(path)
         fields = rec._mapping(names)
@@ -47,21 +55,33 @@ class _Text:
         self.length = path.stat().st_size
         with path.open("rb") as stream:
             self.header = b"" if col else stream.readline()
-            self.positions = [len(self.header)]
+            # Only store offsets useful to the requested rows and the small
+            # clock margins. Even a very late selection in a huge file needs
+            # at most one 64-bit pointer per 1,024 selected source rows.
+            self.base = max(0, start - CLOCK_ROWS) // _INDEX_STEP
+            last = ((stop if stop is not None else start + MAX_PARTS * rec.MAX_ROWS)
+                    + CLOCK_ROWS) // _INDEX_STEP
+            self.positions = array("Q", [len(self.header)] if self.base == 0 else [])
             self.count = 0
             while block := stream.read(2**20):
                 newline = np.flatnonzero(np.frombuffer(block, dtype="u1") == 10)
                 first = _INDEX_STEP - 1 - self.count % _INDEX_STEP
-                self.positions.extend((newline[first::_INDEX_STEP] + stream.tell() - len(block) + 1).tolist())
+                entry = self.count // _INDEX_STEP + 1
+                keep = newline[first::_INDEX_STEP][max(0, self.base - entry):max(0, last - entry + 1)]
+                self.positions.extend((keep.astype(np.int64) + stream.tell() - len(block) + 1).tolist())
                 self.count += len(newline)
                 if stream.tell() == self.length and block[-1] != 10:
                     self.count += 1
+                if stop is None and self.count - start > MAX_PARTS * rec.MAX_ROWS:
+                    raise ValueError(f"Over {MAX_PARTS:,} parts. Choose a shorter source interval.")
+                if progress:
+                    progress({"indexed_bytes": stream.tell(), "total_bytes": self.length})
 
     def _offset(self, stream, row):
         if row == self.count:
             return self.length
         index, extra = divmod(row, _INDEX_STEP)
-        stream.seek(self.positions[index])
+        stream.seek(self.positions[index - self.base])
         for _ in range(extra):
             if len(stream.readline(65537)) > 65536:
                 raise ValueError("Use one measurement per line, no longer than 64 KiB.")
@@ -158,14 +178,17 @@ def _ranges(first, last, limit, rate):
     yield left, last
 
 
-def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare, *, source_sha256=None):
+def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare, *,
+                  source_sha256=None, progress=None):
     """Stage one upload. Publish its prepared directories only after all succeed."""
     path, sources = Path(path), Path(sources)
     size = path.stat().st_size
     if size < 1 or size > MAX_UPLOAD_BYTES:
-        raise ValueError("Choose a nonempty recording up to 2 GiB.")
+        raise ValueError(f"Choose a nonempty recording up to {MAX_UPLOAD_BYTES // 1024**3} GiB.")
     if start < 0 or (stop is not None and stop <= start):
         raise ValueError("Select a valid source row interval.")
+    if stop is not None and stop - start > MAX_PARTS * rec.MAX_ROWS:
+        raise ValueError(f"Over {MAX_PARTS:,} parts. Choose a shorter source interval.")
     if rate is not None and not 1 <= rate <= 1000:
         raise ValueError("Enter 1–1000 Hz or leave the source rate blank.")
     suffix = path.suffix.lower()
@@ -175,16 +198,17 @@ def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare,
     group_id = uuid.uuid4().hex
     uploaded_sha = source_sha256 or digest(path)
     infos, published = [], []
-    prepared = 0
+    prepared = source_rows = 0
+    total_rows = stop - start if stop is not None else None
     with tempfile.TemporaryDirectory(prefix=".preparing-", dir=sources.parent) as temp:
         staging = Path(temp)
 
         def save(a, b, layout=None):
-            nonlocal prepared
+            nonlocal prepared, source_rows
             if len(infos) >= MAX_PARTS:
                 raise ValueError(f"Over {MAX_PARTS:,} parts. Select a shorter source interval.")
-            if shutil.disk_usage(staging).free < 1024**3 + min(size, rec.MAX_FILE_BYTES):
-                raise ValueError("Insufficient free disk space to prepare the next part. Free space and try again.")
+            if shutil.disk_usage(staging).free < DISK_RESERVE + min(size, rec.MAX_FILE_BYTES):
+                raise InsufficientSpace("Insufficient free disk space to prepare the next part. Free space and try again.")
             directory = staging / uuid.uuid4().hex
             directory.mkdir()
             raw = directory / ("upload" + suffix)
@@ -205,12 +229,15 @@ def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare,
             prepared += info["rows"]
             if prepared > MAX_PREPARED_ROWS:
                 raise ValueError(f"Over {MAX_PREPARED_ROWS:,} prepared samples. Choose a shorter source interval.")
-            if shutil.disk_usage(staging).free < 1024**3:
-                raise ValueError("Too little free disk space after preparation. Free space and try again.")
+            if shutil.disk_usage(staging).free < DISK_RESERVE:
+                raise InsufficientSpace("Too little free disk space after preparation. Free space and try again.")
             info.update(group_id=group_id, part_index=len(infos) + 1, raw_offset=offset,
                         local_start=a - offset, source_start=a, source_stop=b,
                         raw_sha256=info["sha256"], sha256=uploaded_sha, original_bytes=size)
             infos.append(info)
+            source_rows += info["source_rows"]
+            if progress:
+                progress({"rows": source_rows, "total_rows": total_rows or source_rows, "parts": len(infos)})
 
         limit = rec.MAX_ROWS
         if size <= rec.MAX_FILE_BYTES and (stop is None or stop - start <= limit):
@@ -222,12 +249,15 @@ def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare,
             with path.open("rb") as stream:
                 prefix = stream.read(1024)
             binary = suffix in {".bin", ".raw"} or b"\0" in prefix or prefix[1006:1009] == b"SPA"
-            layout = _Binary(path, prefix) if binary else _Text(path)
+            layout = _Binary(path, prefix) if binary else _Text(path, start, stop, progress)
             if layout.untimed and not rate:
                 raise ValueError("No timestamps. Enter the source sampling rate in Hz or export date and time.")
             last = layout.count if stop is None else stop
             if start >= last or last > layout.count:
                 raise ValueError(f"Choose a range within the {layout.count:,} source measurements.")
+            total_rows = last - start
+            if progress:
+                progress({"rows": 0, "total_rows": total_rows, "parts": 0})
             if rate is not None and rate < 9:
                 limit = min(limit, int(rec.MAX_ROWS * rate / 10))
             target = rate if rate and 9 <= rate <= 11 else 10

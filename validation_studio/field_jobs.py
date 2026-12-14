@@ -15,12 +15,14 @@ import psutil
 from .runtime import digest, now, read_json, write_json
 from .study_models import MODEL_IDS, ROOT as MODELS
 
+# Training retains a joint table of labelled feature windows. Inference
+# streams sections and writes results incrementally, regardless of duration.
 MAX_ROWS = 50_000_000
 MAX_RANGES = 2_048
 ID = re.compile("[a-f0-9]{32}")
 
 
-def selections(folder, ranges):
+def selections(folder, ranges, *, inference=False):
     """Validate 1-based inclusive source row ranges before loading any tables."""
     if not 1 <= len(ranges) <= MAX_RANGES:
         raise ValueError(f"Select 1–{MAX_RANGES:,} recording ranges.")
@@ -43,8 +45,9 @@ def selections(folder, ranges):
         previous.append((start_abs, stop_abs))
         total += int((stop - start + 1) * info["rows"] / info["source_rows"])
         result.append({**entry, "last": stop, "input": info})
-    if total > MAX_ROWS:
-        raise ValueError(f"{total:,} rows selected. Split into runs of at most {MAX_ROWS:,} rows.")
+    if not inference and total > MAX_ROWS:
+        raise ValueError(f"{total:,} rows selected. Select at most {MAX_ROWS:,} prepared samples "
+                         "for training, keeping each animal's data together.")
     # Reserve space for indexed predictions, sensor traces and matched labels
     # alongside the original feature and prediction tables.
     expected = total * 300 + 256 * 1024**2
@@ -56,7 +59,7 @@ def selections(folder, ranges):
     return result
 
 
-def frames(folder, ranges, log, training_labels=None):
+def frames(folder, ranges, log, training_labels=None, *, inference=False):
     """Recompute each partial range directly from its original rows. Never join context across ranges, files or clock resets."""
     from .recordings import load_recording
     total = 0
@@ -88,8 +91,8 @@ def frames(folder, ranges, log, training_labels=None):
                 for note in audit["warnings"]:
                     log(note)
             total += len(frame)
-            if total > MAX_ROWS:
-                raise ValueError(f"Over {MAX_ROWS:,} prepared samples. Split into smaller jobs.")
+            if not inference and total > MAX_ROWS:
+                raise ValueError(f"Over {MAX_ROWS:,} prepared samples. Select shorter training ranges.")
             if item["animal"].strip():
                 if frame.animal_id.nunique() > 1:
                     raise ValueError("A range contains multiple recorded animals. Keep source IDs or split by animal.")
@@ -99,7 +102,10 @@ def frames(folder, ranges, log, training_labels=None):
                 training_labels.label_samples(frame)
             item["applied"] = {**audit, "animals": frame.animal_id.unique().tolist(),
                                "session_prefix": f"{index}/", "sessions": frame.session.nunique()}
-            log(f"{item['input']['name']} · rows {item['first']}–{item['last']} · "
+            start = info["source_start"] + item["first"]
+            end = info["source_start"] + item["last"]
+            log(f"{info['name']} · range {index:,}/{len(ranges):,} · source rows {start:,}–{end:,} · "
+                f"{total:,} prepared samples read · "
                 f"{frame.animal_id.nunique()} animal(s) · {frame.session.nunique()} session(s)")
             frame.attrs["source"] = {**info, "full_part": item["first"] == 1 and item["last"] == info["source_rows"]}
             yield frame
@@ -198,7 +204,8 @@ def execute(job):
             shutil.copyfile(source, out / "labels.csv")
             log(f"Using {config['labels']['name']} instead of embedded labels")
         inference = opts["mode"] == "inference"
-        inputs = frames(base / "sources", config["ranges"], log, None if inference else annotations)
+        inputs = frames(base / "sources", config["ranges"], log, None if inference else annotations,
+                        inference=inference)
         stream = sections(inputs, log, live=inference, training_labels=None if inference else annotations)
         result = run_field(stream, out, job=job, model_dir=model, log=log, annotations=annotations, **opts)
         if inference:

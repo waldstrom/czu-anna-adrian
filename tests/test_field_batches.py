@@ -38,6 +38,9 @@ def streamed(tmp_path, frames, mode="inference", **kwargs):
 @pytest.mark.parametrize("same_file", [True, False])
 def test_internal_context_overlaps_emit_no_extra_targets_or_bouts(tmp_path, monkeypatch, same_file):
     frame = recording()
+    # A stationary, nearly sinusoidal signal can hide a spectral phase
+    # shift when a new batch starts off the session's 100 ms FFT grid.
+    frame[["acc_x", "acc_y", "acc_z"]] += np.random.default_rng(42).normal(0, .12, (len(frame), 3))
     full = streamed(tmp_path/"full", [frame], threshold=1)
     monkeypatch.setattr(field_batches, "BATCH_ROWS", 370)
     chunked = streamed(tmp_path/"split", split(frame,same_file=same_file), threshold=1)
@@ -56,6 +59,11 @@ def test_internal_context_overlaps_emit_no_extra_targets_or_bouts(tmp_path, monk
         assert current.end.equals(original.end)
         np.testing.assert_allclose(current.filter(regex="^probability_"), original.filter(regex="^probability_"),
                                    atol=1e-6)
+        spectral = "periodicity_strength|dominant_frequency"
+        expected = pd.read_csv(tmp_path/"full"/"outputs"/"features.csv.gz").filter(regex=spectral)
+        actual = pd.read_csv(out/"features.csv.gz").filter(regex=spectral)
+        assert expected.shape == (211, 4)
+        np.testing.assert_allclose(actual, expected, atol=1e-8, equal_nan=True)
         assert chunked["bouts"][0]["confidence"] == pytest.approx(full["bouts"][0]["confidence"])
         assert json.loads((out/"trace.json").read_text())["seconds"] > 210
     else:
@@ -102,6 +110,32 @@ def test_many_ranges_accepted_with_overlap_and_storage_guards(tmp_path):
         field_jobs.selections(tmp_path,[*ranges,ranges[-1]])
     with pytest.raises(ValueError, match="recording ranges"):
         field_jobs.selections(tmp_path,ranges*10)
+
+
+def test_inference_above_50m_rows_still_requires_disk_and_part_memory(tmp_path, monkeypatch):
+    # Exercise actual preflight counts without materialising a multi-GB recording.
+    ranges = []
+    for i in range(51):
+        key = f"{i:032x}"
+        (tmp_path / key).mkdir()
+        write_json(tmp_path / key / "source.json", dict(name="long.csv", sha256="a",
+            source_rows=1_000_000, rows=1_000_000, source_start=i*1_000_000))
+        ranges.append(dict(source=key, first=1))
+    disk = SimpleNamespace(free=20 * 1024**3)
+    memory = SimpleNamespace(available=4 * 1024**3)
+    monkeypatch.setattr(field_jobs.shutil, "disk_usage", lambda folder: disk)
+    monkeypatch.setattr(field_jobs.psutil, "virtual_memory", lambda: memory)
+    assert len(field_jobs.selections(tmp_path, ranges, inference=True)) == 51
+    with pytest.raises(ValueError, match="prepared samples"):
+        field_jobs.selections(tmp_path, ranges)
+    with pytest.raises(ValueError, match="overlap"):
+        field_jobs.selections(tmp_path, [*ranges, ranges[-1]], inference=True)
+    memory.available = 1024**3
+    with pytest.raises(ValueError, match="RAM"):
+        field_jobs.selections(tmp_path, ranges, inference=True)
+    disk.free = 1024**3
+    with pytest.raises(ValueError, match="disk"):
+        field_jobs.selections(tmp_path, ranges, inference=True)
 
 
 def test_cuda_profile_can_probe_without_nvidia_smi(monkeypatch, tmp_path):

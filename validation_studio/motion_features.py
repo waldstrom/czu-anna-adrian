@@ -191,7 +191,7 @@ def _window_blocks(counts, valid, workers):
 
 
 def build_motion_features(times, sample_ends, acc, static, window_starts, window_ends, check_cancel=None,
-                          *, relative_posture=False, raw_gait_acc=None, workers=1):
+                          *, relative_posture=False, raw_gait_acc=None, workers=1, grid_origin_ns=None):
     workers = max(1, int(workers))
     times = np.asarray(times, dtype=np.int64)
     sample_ends = np.asarray(sample_ends, dtype=np.int64)
@@ -208,7 +208,15 @@ def build_motion_features(times, sample_ends, acc, static, window_starts, window
     dots = np.sum(static[1:]*static[:-1], axis=1)
     cosines = np.divide(dots, products, out=np.full(len(delta), np.nan), where=products > 1e-12)
     turning = np.r_[np.nan, np.degrees(np.arccos(np.clip(cosines, -1, 1)))/delta]
-    uniform_times = np.arange(0., relative[-1]+1e-10, .1)
+    if grid_origin_ns is None:
+        uniform_times = np.arange(0., relative[-1]+1e-10, .1)
+    else:
+        # A desktop batch can begin on an arbitrary native sample in its
+        # left context. Preserve the recording's 10 Hz interpolation phase
+        # without allocating a grid for earlier batches or crossing gaps.
+        step = 100_000_000
+        first = (grid_origin_ns - times[0]) % step
+        uniform_times = np.arange(first, times[-1] - times[0] + 1, step, dtype=np.int64) / 1e9
     uniform_dynamic = np.interp(uniform_times, relative, dynamic)
     switches = {"relative_posture": relative_posture, "raw_gait": raw_gait_acc is not None}
     if raw_gait_acc is not None:

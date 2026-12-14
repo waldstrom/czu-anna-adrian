@@ -620,6 +620,7 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
                 retained_times, vals["_sample_end_ns"].to_numpy(dtype=np.int64),
                 motion_acc, motion_static, geometry["window_starts"], geometry["window_ends"], check_cancel,
                 relative_posture=f.get("relative_posture", False), workers=workers,
+                grid_origin_ns=rows.attrs.get("motion_grid_origin_ns"),
                 raw_gait_acc=raw_acc if f.get("raw_gait") else None)
             features.update(extra)
             context_meta.update(motion_meta)
