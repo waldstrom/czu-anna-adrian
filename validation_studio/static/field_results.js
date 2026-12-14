@@ -266,8 +266,8 @@ function evaluation() {
     <p>Start with labelled recordings from at least two animals. Keep an animal’s ID consistent across files and select <b>Hold out each animal once</b> in Training.</p>
     <div class="two">
       <div><h3>1 · Train and validate</h3><p>Studio fits one model per held-out animal. Explore predictions against your labels, including gaps and errors.</p><a href="#training">Open Training →</a></div>
-      <div><h3>2 · Test new recordings</h3><p>Run your saved model on other labelled animals. The comparison will also appear here.</p><a href="#inference">Open Inference →</a></div>
-    </div></section><a href="#paper">View published study results in Paper Example →</a>`
+      <div><h3>2 · Test new recordings</h3><p>Run your saved model on other labelled animals. The comparison will also appear here.</p><a href="#predict">Open Inference →</a></div>
+    </div></section><a href="#paper">View study results in Paper Example →</a>`
     );
   const local = state.localEval?.id === selected.id ? state.localEval : null;
   const type = (j) => (j.validated ? "Animal holdouts" : j.mode === "inference" ? "Label check" : "Fit only");
@@ -293,7 +293,7 @@ function evaluation() {
   }
   const r = local.result,
     model = local.mode === "inference" ? local.model : local.id;
-  const intro = `<div class="row note"><span>${type(local)} · Model ${esc(model.slice(0, 7))} · ${fmt(r.windows)} windows · ${esc(r.classes.join(", "))}</span>
+  const intro = `${syntheticNote(!!local.synthetic)}<div class="row note"><span>${type(local)} · Model ${esc(model.slice(0, 7))} · ${fmt(r.windows)} windows · ${esc(r.classes.join(", "))}</span>
     <div class="actions">${button("test-local", "Test this model", "wave", "text")}${button("export-local", "Download results", "down")}</div></div>
     ${skippedSections(r)}${r.warnings.map((w) => `<p class="note">${esc(w)}</p>`).join("")}`;
   if (!r.activity && !r.metrics)

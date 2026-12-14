@@ -12,6 +12,7 @@ import threading
 import numpy as np
 import pandas as pd
 from playwright.sync_api import sync_playwright
+from field_paper_controls import check_paper_controls
 
 
 def recording(identifier, interval, count):
@@ -46,12 +47,22 @@ def test_flow(page, url):
 
     def navigate(key):
         page.locator(f'nav a[href="#{key}"]').click()
+        wait_for("k=>state.page===k", arg=key)
 
     def check_complete():
         wait_for('!document.body.classList.contains("busy")')
         assert not page.locator("#alert").is_visible(), page.locator("#alert").text_content()
         assert not errors, errors
 
+    assert page.locator(".model-choice").count() == 2
+    assert page.locator('nav [aria-disabled="true"]').count() == 2
+    navigate("method")
+    page.get_by_text("Final XGBoost settings").wait_for()
+    assert "400 boosting rounds" in page.locator("#step-content").inner_text()
+    assert "140" in page.locator(".metrics").inner_text()
+    navigate("inference")
+    page.locator(".bands rect").first.wait_for()
+    assert page.locator("#model option").count() == 4
     assert page.locator(".bands rect").count() == 287
     click("zoom-4")
     page.locator("#channel").select_option("1")
@@ -94,11 +105,22 @@ def test_flow(page, url):
     # A fresh tab has the sample only as an illustration, outside the user's training set.
     page.reload(wait_until="networkidle")
     navigate("training")
+    assert page.locator('[data-action="run"]').is_disabled()
+    click("synthetic")
+    page.locator(".assignment").wait_for()
+    check_complete()
+    assert page.evaluate("sources()[0].synthetic && sources()[0].animals.length === 7")
+    navigate("inference")
+    assert page.evaluate("sample() && state.scope === 'study'")
+    navigate("training")
+    assert page.evaluate("sources()[0].synthetic")
+    # Real imports replace synthetic selections without requiring a manual reset.
     click("upload")
     page.locator("#upload").set_input_files([recording(1, "96ms", 800), recording(2, "50ms", 1600)])
     click("import")
     page.locator(".assignment").nth(1).wait_for()
     check_complete()
+    assert page.evaluate("sources().length === 2 && sources().every(s => !s.synthetic)")
     assert "native" in page.locator(".assignment").first.inner_text()
     assert "→ 10 Hz" in page.locator(".assignment").nth(1).inner_text()
     click("split-0")
@@ -121,12 +143,17 @@ def test_flow(page, url):
     print("PASS native and resampled multi-import, three animal holdouts, local PR curves", flush=True)
     navigate("training")
     page.locator("#mode").select_option("finetune")
+    assert page.locator("#model option").count() == 1
     click("run")
     wait_for("state.active != null")
     check_complete()
     click("use-model")
     page.locator(".gear").wait_for()
     assert page.locator("#model").input_value() == page.evaluate("state.job.id")
+    assert "includes data from the last training run" in page.locator("#step-content").inner_text()
+    click("upload")
+    assert page.evaluate("document.querySelector('#drop').testModel === state.model")
+    page.locator('#modal [data-action="dismiss"]').click()
     click("run")
     wait_for("state.active != null")
     check_complete()
@@ -141,7 +168,7 @@ def test_flow(page, url):
     click("test-local")
     page.locator("#upload").set_input_files([recording(3, "100ms", 800)])
     click("import")
-    wait_for("state.page==='inference' && !state.importing && state.ranges.length===1")
+    wait_for("state.page==='predict' && !state.importing && state.ranges.length===1")
     click("attach-labels")
     page.locator("#label-file").set_input_files({
         "name": "observations.csv", "mimeType": "text/csv",
@@ -166,6 +193,7 @@ def test_flow(page, url):
     page.locator(".paper-chart").wait_for()
     wait_for('document.querySelector(".paper-chart").naturalWidth > 0')
     page.locator("#paper-session").wait_for()
+    check_paper_controls(page)
     click("study-files")
     page.locator("#study-training").wait_for()
     assert page.locator("[data-study-animal]").count() == 7
@@ -202,6 +230,7 @@ def test_flow(page, url):
         page.locator("#evaluate").select_option(option.get_attribute("value"))
         assert page.locator(".pr polyline").count() in (6, 7)
     page.goto(url, wait_until="networkidle")
+    navigate("inference")
     assert page.evaluate("state.device") == "auto"
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -236,7 +265,7 @@ def test_flow(page, url):
         assert page.evaluate("state.ranges.map(r=>r.animal)") == ["Deer-1", "Deer-2"]
         print("PASS folder import, duplicate handling, report and saved selection", flush=True)
     page.set_viewport_size({"width": 390, "height": 844})
-    for key in ["paper", "inference", "training", "evaluation", "history", "setup"]:
+    for key in ["models", "method", "paper", "inference", "training", "predict", "evaluation", "history", "setup"]:
         page.evaluate("k=>location.hash=k", key)
         wait_for("k=>state.page===k", arg=key)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1"), key
