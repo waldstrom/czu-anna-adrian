@@ -1,4 +1,4 @@
-"""Rebuild per-class sensor shares for the packaged all-animal XGBoost fits.
+"""Rebuild per-class feature shares for the packaged all-animal XGBoost fits.
 
 Run python -m scripts.build_sensor_shap from the repository root. The scored
 timelines identify eligible seconds only. No held-out model or prediction
@@ -34,6 +34,63 @@ VERSIONS = dict(numpy=np.__version__, pandas=pd.__version__, scipy=scipy.__versi
 
 def fingerprint(record):
     return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def feature_groups(record):
+    """Partition each dictionary entry by computation, feature block, scale and sensor.
+
+    Check contrasts first. For example, a 3 s minus 10 s VeDBA statistic
+    belongs to the contrasts family, even though it uses only VeDBA.
+    """
+    prefix, stat = record["feature"].split("__", 1)
+    sensor = FAMILIES[FAMILY_INDEX[record["family"]]]
+    if prefix.startswith("ctx_"):
+        block = "Temporal context"
+        scale = prefix
+        family = ("Cross-scale contrasts" if "_minus_" in prefix else
+                  {"acceleration": "Acceleration context", "magnetometry": "Magnetic context",
+                   "VeDBA": "VeDBA context"}[record["family"]])
+    elif prefix.startswith("motion_"):
+        block = "Motion"
+        scale = prefix
+        if stat.startswith(("acc_magnitude_", "acc_burst_")):
+            family = "Magnitude variation"
+        elif stat.startswith("dynamic_"):
+            family = "Dynamic acceleration"
+        elif stat.startswith("jerk_"):
+            family = "Jerk"
+        elif stat.startswith(("direction_", "static_")):
+            family = "Orientation changes"
+        elif stat in {"periodicity_strength", "dominant_frequency"}:
+            family = "Periodicity"
+        else:
+            raise ValueError(f"Unclassified motion statistic: {stat}")
+    elif prefix.startswith("posture_"):
+        family = block = "Relative posture"
+        scale = prefix
+    else:
+        require(prefix in {"acc_x", "acc_y", "acc_z", "mag_x", "mag_y", "mag_z", "vedba"},
+                f"Unclassified local signal: {prefix}")
+        block = "Local statistics"
+        scale = "local_1s"
+        family = {"acceleration": "Acceleration axes", "magnetometry": "Magnetic axes",
+                  "VeDBA": "Local VeDBA"}[record["family"]]
+    return dict(sensor=sensor, family=family, block=block, scale=scale)
+
+
+def grouped_shares(labels, absolute, assignments, key):
+    """Use one partition of the same non-negative per-feature contributions."""
+    groups = [a[key] for a in assignments]
+    # Preserve the original three-column sensor export, including excluded sensors.
+    names = FAMILIES if key == "sensor" else list(dict.fromkeys(groups))
+    indices = np.array([names.index(group) for group in groups])
+    classes = []
+    for label, contributions in zip(labels, absolute):
+        mean_abs = np.bincount(indices, weights=contributions, minlength=len(names))
+        total = float(mean_abs.sum())
+        percent = (100 * mean_abs / total).tolist() if total else None
+        classes.append(dict(label=label, mean_abs=mean_abs.tolist(), total=total, percent=percent))
+    return dict(names=names, feature_counts=np.bincount(indices, minlength=len(names)).tolist(), classes=classes)
 
 
 def scored_seconds(session):
@@ -122,7 +179,7 @@ def sensor_shares(model, features):
     spec = feature_spec(model["config"])
     require(list(features.columns) == model["feature_names"] == [f["feature"] for f in spec],
             "TreeSHAP feature order")
-    groups = np.array([FAMILY_INDEX[f["family"]] for f in spec])
+    assignments = [feature_groups(f) for f in spec]
     booster = model["model"].get_booster()
     data = xgb.DMatrix(model["imputer"].transform(features), nthread=2)
     values = booster.predict(data, pred_contribs=True, approx_contribs=False, strict_shape=True)
@@ -133,14 +190,13 @@ def sensor_shares(model, features):
             "TreeSHAP values plus bias must recover the raw class margins")
     # Each class output is explained on every sampled row. Exclude the bias.
     absolute = np.abs(values[:, :, :-1]).mean(axis=0, dtype=np.float64)
-    classes = []
-    for label, contributions in zip(labels, absolute):
-        mean_abs = np.bincount(groups, weights=contributions, minlength=len(FAMILIES))
-        total = float(mean_abs.sum())
-        percent = (100 * mean_abs / total).tolist() if total else None
-        classes.append(dict(label=label, mean_abs=mean_abs.tolist(), total=total, percent=percent))
-    return dict(sha256=model["sha256"], feature_counts=np.bincount(groups, minlength=len(FAMILIES)).tolist(),
-                max_margin_error=float(np.abs(reconstructed - margin).max()), classes=classes)
+    sensor = grouped_shares(labels, absolute, assignments, "sensor")
+    views = {key: grouped_shares(labels, absolute, assignments, key) for key in ("family", "block", "scale")}
+    predictors = [dict(name=entry["feature"], **assignment, mean_abs=contributions.tolist())
+                  for entry, assignment, contributions in zip(spec, assignments, absolute.T)]
+    return dict(sha256=model["sha256"], feature_counts=sensor["feature_counts"],
+                max_margin_error=float(np.abs(reconstructed - margin).max()), classes=sensor["classes"],
+                views=views, predictors=predictors)
 
 
 def build(source=SOURCE, cache=None):
@@ -184,8 +240,9 @@ def build(source=SOURCE, cache=None):
                 method="Exact TreeSHAP for the all-animal deployment fits, in raw class-margin units",
                 aggregation="Sum of mean absolute feature contributions over the same sampled seconds for "
                             "every output class, excluding bias. Percentages divide by the within-class total.",
-                grouping="Accelerometer includes posture. VeDBA is derived from acceleration. "
-                         "Groups follow the feature dictionary.",
+                grouping="Family, block, scale and sensor are alternative partitions of the same predictors. "
+                         "In the sensor view, accelerometer includes posture and VeDBA is separate. "
+                         "Per-predictor mean_abs follows the output order in classes.",
                 sampling="Uniform without replacement per deer across all eligible seconds. "
                          "Offsets are zero-based seconds from the first recorded timestamp.",
                 versions=VERSIONS, seed=SEED, per_animal=PER_ANIMAL, animals=study["animals"],

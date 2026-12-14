@@ -52,6 +52,10 @@ def test_real_sensor_shares_exclude_bias_and_include_every_output(tmp_path, key,
     assert [c["label"] for c in measured["classes"]] == model["classes"]
     matrix = xgb.DMatrix(model["imputer"].transform(features), nthread=2)
     values = model["model"].get_booster().predict(matrix, pred_contribs=True)
+    np.testing.assert_allclose(
+        [p["mean_abs"] for p in measured["predictors"]],
+        np.abs(values[:, :, :-1]).mean(axis=0, dtype=np.float64).T,
+    )
     spec = feature_spec(model["config"])
     for index, row in enumerate(measured["classes"]):
         assert row["total"] == pytest.approx(np.abs(values[:, index, :-1]).sum(axis=1).mean())
@@ -86,3 +90,46 @@ def test_published_sensor_shares_match_study_inputs():
             assert c["percent"] == pytest.approx(100 * np.asarray(c["mean_abs"]) / c["total"])
             if "no-mag" in key:
                 assert c["percent"][1] == 0
+
+
+@pytest.mark.parametrize("key", MODEL_IDS)
+def test_feature_partitions_recover_the_same_class_contributions(key):
+    report = read(ROOT / "sensor_shap.json")
+    fit = report["models"][key]
+    metadata = read(ROOT / key / "model.json")
+    predictors = fit["predictors"]
+    assert [p["name"] for p in predictors] == metadata["feature_names"]
+    assert len({p["name"] for p in predictors}) == len(predictors)
+    assert all(len(p["mean_abs"]) == len(fit["classes"]) and min(p["mean_abs"]) >= 0 for p in predictors)
+
+    expected = {
+        "Acceleration axes": 21, "Local VeDBA": 7, "Acceleration context": 18,
+        "VeDBA context": 9, "Magnitude variation": 12, "Dynamic acceleration": 6,
+        "Jerk": 6, "Orientation changes": 8, "Periodicity": 4,
+    }
+    if "no-mag" in key:
+        expected.update({"Cross-scale contrasts": 8, "Relative posture": 8})
+        assert fit["views"]["block"]["feature_counts"] == [28, 35, 36, 8]
+    else:
+        expected.update({"Magnetic axes": 21, "Magnetic context": 18, "Cross-scale contrasts": 10})
+        assert fit["views"]["block"]["feature_counts"] == [49, 55, 36]
+    assert Counter(p["family"] for p in predictors) == expected
+
+    for p in predictors:
+        prefix = p["name"].split("__")[0]
+        assert p["scale"] == (prefix if prefix.startswith(("motion_", "posture_", "ctx_")) else "local_1s")
+        assert ("_minus_" in prefix) == (p["family"] == "Cross-scale contrasts")
+    for dimension, view in {**fit["views"], "sensor": dict(fit, names=FAMILIES)}.items():
+        names = view["names"]
+        assert len(names) == len(set(names)) == len(view["feature_counts"])
+        members = [[p for p in predictors if p[dimension] == name] for name in names]
+        assert [len(group) for group in members] == view["feature_counts"]
+        assert sum(view["feature_counts"]) == len(predictors)
+        assert len(view["classes"]) == len(fit["classes"])
+        for index, c in enumerate(view["classes"]):
+            raw = [sum(p["mean_abs"][index] for p in group) for group in members]
+            assert c["label"] == fit["classes"][index]["label"]
+            assert c["total"] == pytest.approx(fit["classes"][index]["total"])
+            assert c["mean_abs"] == pytest.approx(raw)
+            assert c["percent"] == pytest.approx(100 * np.array(raw) / sum(raw))
+            assert sum(c["percent"]) == pytest.approx(100)
