@@ -4,7 +4,7 @@ The browser app runs locally. Start with [installation](install.md) and [recordi
 
 ## Apply a model
 
-1. Open **Inference**. Import a recording and inspect the animal, clock, source rate, sensor axes and derived VeDBA. Match the units, collar placement and orientation used to train the model. Use a relative-posture model if any recording lacks a complete magnetometer triplet.
+1. Open **Inference**. Choose **Files or folder**. Import one recording or a whole folder and inspect the animal, clock, source rate, sensor axes and derived VeDBA. Match the units, collar placement and orientation used to train the model. Use a relative-posture model if any recording lacks a complete magnetometer triplet.
 2. Choose six classes for a combined **Fast locomotion** category or seven to separate Running and Trotting. A local model uses the label set and sensors saved by its training job.
 3. Choose **Run inference**. Check the time series, changes in behaviour and confidence before exporting. The model assigns a known class to every complete window. An unfamiliar behaviour can still receive a high probability.
 4. Optionally set a confidence threshold. If the largest class probability falls below it, the displayed label becomes **Uncertain**. The original prediction and every class probability remain available. This is a review aid. Check calibration on local annotations before using a threshold as evidence of reliability.
@@ -15,7 +15,7 @@ With several recordings, select a session above the activity timeline. The time 
 
 ## Train on your own animals
 
-Assign the same biological ID to every deployment of one animal. A reused recorder can represent several animals. Split its recordings by the source rows belonging to each individual. Avoid overlapping ranges and duplicated exports. Keep unlabelled periods as signal context where available. A single file or animal can train a model, but cannot provide an independent animal holdout.
+All selected files contribute to a single training set. The app extracts features in batches, then combines the eligible windows before it assigns animal folds or fits the model. Assign the same biological ID to every deployment of one animal. A reused recorder can represent several animals. Split its recordings by the source rows belonging to each individual. Avoid overlapping ranges and duplicated exports. Keep unlabelled periods as signal context where available. A single file or animal can train a model, but cannot provide an independent animal holdout.
 
 In **Training**, select **Train from scratch**. Use 2–32 distinct behaviours. Labels are case-sensitive after trimming. Blank labels, 0, Other, Not labelled and Unlabelled provide context only. The name Uncertain is reserved. A target second must be complete and consistently labelled. Check class counts after this filter, especially for short behaviours.
 
@@ -49,6 +49,8 @@ Select a study comparison or a completed local validation in **Evaluation**. Use
 | `predictions.csv` | Inference or held-out predictions for complete seconds, input sample count, raw prediction, displayed label, confidence and numbered probability columns. |
 | `bouts.csv` | All predicted bouts, including those beyond the 300-bout result preview. |
 | `time_budgets.csv` | Predicted seconds, bout counts and fraction of eligible predictions per animal and displayed label across sessions. |
+| `reference_time_budgets.csv` | Training reference seconds and fractions by animal and class. |
+| `skipped.csv` | Sections without a complete eligible window, when present. For training, check labels on those sections. |
 | `analysis.json` | Probability column map, software versions, device, warnings, timing and extraction diagnostics. |
 | `features.csv.gz`, `feature_definitions.csv` | Compressed features before imputation and the definitions for this run. Empty numeric cells indicate undefined features. |
 | `performance.json`, `folds.csv` | Held-out summary, class support, confusion matrix and per-animal results when validation ran. |
@@ -61,7 +63,11 @@ Overall accuracy is the fraction of correctly classified held-out seconds. Macro
 
 ## Resource use
 
-The desktop engine accepts up to two million prepared rows and 5,000 continuous segments per analysis. Before feature extraction it estimates working memory from row count, tree depth, rounds and class count. It stops if the estimate exceeds 75% of available RAM or disk headroom is insufficient. These are planning estimates. Leave room for the operating system and other jobs. Prefer natural deployment boundaries when [splitting large files](recordings.md), because new boundaries shorten context and restart the window grid.
+The desktop engine accepts up to 50 million prepared samples, 2,048 selected ranges and 20,000 segments in one analysis. Feature extraction works in batches of about 200,000 samples with 18 seconds of signal context on each available side of an internal cut. Predictions, features and bouts are written incrementally. A bout that continues across two internal batches is counted once. [Recording boundaries and resampling](recordings.md#oversized-recordings) affect the available context.
+
+A joint fit requires memory for all labelled windows. The limit is one million labelled seconds. The engine estimates memory before extraction and fitting, and stops if the estimate exceeds 75% of available RAM or disk headroom is insufficient. Leave room for the operating system and other jobs.
+
+**Whole-folder check.** Selecting the 15 original TXT files in one 565 MiB folder yielded 3,392,375 sensor samples. Six-class Motion on CPU took about 129 s after preparation, including exports. Its 24 batches produced 326,548 complete prediction seconds and 16,845 bouts across 15 sessions. A separate fixed-setting training check on a Tesla V100 used 80 rounds, depth 5 and both sensors. It took about 75 s to evaluate seven animal folds and fit the combined model on 103,135 labelled seconds. These desktop checks measure resource use. The [paper metrics](full-cv.md) come from nested model selection.
 
 An illustrative check on Linux used 64-bit Python 3.12, XGBoost 3.0.5, up to eight CPU threads on Intel Xeon Gold 6152 and a Tesla V100 32 GB. It loaded the bundled TXT, applied Motion with six classes at threshold zero and wrote the analysis exports. The 46,748 native samples averaged 9.843 Hz. Of 4,749 complete seconds, 4,004 contained ten samples and 745 contained nine. Both runs returned the same 4,749 top labels and 287 bouts. The largest difference in class probability was below 0.00000012.
 

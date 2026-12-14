@@ -14,6 +14,10 @@ Try **Inference → Files or folder → Use paper example** to inspect [a DDMT t
 8. In **Review data & ranges**, review the animal IDs and download the audit or prepared CSV for each part. If an animal ID is missing, enter it and choose **Use ID for all parts** when the whole recording belongs to one animal.
 9. If the same logger recorded different animals in succession, choose **Split**, enter the original row ranges and assign each animal. Row numbers in the browser always refer to the original file, even after importing a subset. Both endpoints count and the first measurement is row 1, excluding the header. For example, use 1–3200 for one deer and 3201–6400 for the next. Each manual range is processed separately to keep its filtering and model context within that range.
 
+**Run history → Saved imports → Select all** reopens a folder or group of recordings in import order, including all its available parts. Use the saved analysis above it to recover any later changes to ranges and animal IDs.
+
+![Selecting the complete 15-file study folder in the local import dialog](images/deer-folder-import.png)
+
 ### Columns
 
 CSV, TXT and TSV accept a header and comma, tab or semicolon separators. UTF-8 is recommended. Tab and semicolon files may use decimal commas. Each measurement belongs on its own line. DDMT COL is a special case with no header and exactly three tab-separated columns in acceleration X, Y, Z order. Enter its source Hz.

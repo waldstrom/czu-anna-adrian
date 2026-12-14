@@ -204,7 +204,12 @@ function settingsPanel() {
   );
 }
 function addRange(src, animal = src.suggested_animal || "") {
-  if (!src.example && state.ranges.length === 1 && sources()[0].example) state.ranges = [];
+  if (
+    !src.example &&
+    state.ranges.length &&
+    state.history.sources.find((s) => s.id === state.ranges[0].source)?.example
+  )
+    state.ranges = [];
   state.ranges.push({ source: src.id, animal, first: 1, last: src.source_rows });
 }
 async function refreshInput() {
@@ -546,12 +551,21 @@ function setup() {
             ["CPU threads", h.cpu_threads],
             ["Available RAM", fmt(h.ram_available_gb) + " GB", "of " + fmt(h.ram_total_gb) + " GB"],
             ["NVIDIA GPUs", h.gpus.length],
-            ["CUDA", h.cuda_ready == null ? "Untested" : h.cuda_ready ? "Verified" : "CPU fallback"],
+            [
+              "CUDA",
+              h.cuda_ready == null
+                ? "Untested"
+                : h.cuda_ready
+                  ? "Verified"
+                  : h.profile === "cpu" && (!h.gpus.length || h.setup?.includes("--cpu"))
+                    ? "CPU selected"
+                    : "CPU fallback",
+            ],
           ]) +
-          `${h.setup ? `<div class="import-note"><strong>Launcher · ${esc(h.profile.toUpperCase())}</strong> ${esc(h.setup)}</div>` : ""}
+          `${h.setup ? `<div class="import-note"><strong>Startup check</strong> · ${esc(h.setup)}</div>` : ""}
           <p>${esc(h.detail)}</p>
       ${h.gpus.map((g, i) => `<div>GPU ${i} · ${esc(g)}</div>`).join("")}
-      <p>The benchmark runs a small XGBoost fit and prediction in a separate process. Times include initialisation. Larger training sets may behave differently.</p>
+      <p>The benchmark times a small XGBoost fit and prediction. In Automatic mode, XGBoost uses verified CUDA. Preparing signals, extracting features and writing exports still use the CPU.</p>
       ${h.benchmark_ms.cpu ? `<b>CPU ${fmt(h.benchmark_ms.cpu)} ms · CUDA ${h.benchmark_ms.cuda ? fmt(h.benchmark_ms.cuda) + " ms" : "unavailable"}</b>` : ""}`
         : "Detecting hardware…"
     }</section>

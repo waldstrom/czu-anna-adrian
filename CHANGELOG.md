@@ -2,6 +2,12 @@
 
 Versions identify software in the source tree. A version entry alone does not establish a tagged GitHub release or a deposited dataset.
 
+## v2.1.0 · 14 December 2026
+
+- **Paper Example** covers 15 recordings and 20 model variants. Compare [seven animal holdouts](docs/full-cv.md#explore-all-15-recordings), review observed and predicted bouts, and download individual timelines or all 300 summaries.
+- **Files or folder** includes subfolders, optional animal IDs from folder names, automatic file partitioning, a downloadable import report and saved selections. One analysis can process [up to 50 million prepared samples](docs/recordings.md#oversized-recordings). Training uses one set of animal folds across the folder.
+- **Windows and Linux launchers** try a separate CUDA installation on detected NVIDIA hardware. A test fit and prediction verify GPU support before launch. Inference and training default to automatic device selection. See [startup diagnostics and CPU fallback](docs/install.md#how-studio-chooses-the-device).
+
 ## v2.0.0 · 14 December 2026
 
 - **Inference** opens by default. The browser displays the example data and trained red deer models without requiring a previous experiment. New recordings retain their measured clock near 10 Hz. Users can compare bouts across sessions and export time budgets, features and probabilities.

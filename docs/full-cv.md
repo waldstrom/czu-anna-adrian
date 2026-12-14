@@ -39,6 +39,16 @@ In the seven-class Motion task, **Running had only 251 reference windows**. Reca
 
 The [class table](../models/classes.csv) includes reference bout counts. Adjacent windows within bouts share context, so a large window count can greatly exceed the number of independent events. The [curve points](../models/pr.csv) are sampled for display at roughly one-percent recall increments. AP uses every score. The [evaluation JSON](../models/evaluation.json) includes confusion matrices with true classes in rows and predictions in columns, following each model's class order.
 
+### Explore all 15 recordings
+
+![Animal-level results for six-class models in Paper Example](images/deer-paper.png)
+
+Open **Paper Example** in Deer Studio. Switch between six and seven classes, then between macro F1 and overall accuracy. Each of the ten model rows contains seven scores, one per deer. Select a row and then a recording to inspect the observed and predicted timelines. This works from the compact checkout without the raw study folder.
+
+- The [recording table](../models/paper_series.csv) has one row for each combination of model and recording. Source row counts repeat across models. Choose one model before summing them.
+- The [timeline data](../models/paper_series.json) stores runs as `[start, duration, observed, predicted]`. Start is an offset in seconds from the first sample and duration is in seconds. Both labels index the model’s class list from zero. **Export this timeline** writes the selected comparison with readable labels.
+- Each run ends when either behaviour changes or a scored interval ends. The app counts observed and predicted bouts separately. Grey gaps have no eligible reference. Duration sums describe the scored portions of the recording. Models trained on all seven deer also make predictions during unlabelled periods in **Inference**.
+
 ### A recording where the model struggled
 
 ![Annotated and predicted bouts for DT1. The classifier frequently calls vigilance resting.](../models/paper_example.png)
@@ -93,8 +103,9 @@ Use the current Studio checkout for the following commands. Use the recorded Pyt
 ```bash
 python scripts/restore_study.py
 python -m scripts.build_study "$RUN_DIR"
+python -m scripts.build_paper_series "$RUN_DIR"
 python -m scripts.check_sampling "$RUN_DIR" example_data/revision-dataset
 python -m scripts.build_study_figures
 ```
 
-The publisher verifies file hashes, split checks, trial counts, confusion matrices and AP against the saved out-of-fold probabilities. It compares native XGBoost probabilities with the trusted refits after format conversion. The figure command alone works from the compact published results. Use `python -m pytest tests/test_study_models.py` for a local integrity check.
+The publisher verifies file hashes, split checks, trial counts, confusion matrices and AP against the saved out-of-fold probabilities. It compares native XGBoost probabilities with the trusted refits after format conversion. The figure command alone works from the compact published results. Use `python -m pytest tests/test_study_models.py tests/test_paper_series.py` for a local integrity check.
