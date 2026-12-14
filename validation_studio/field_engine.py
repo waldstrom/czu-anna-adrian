@@ -440,7 +440,8 @@ def _training_batch(parts):
 
 
 def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, device="auto",
-              rounds=80, depth=5, learning_rate=.1, loao=True, threshold=0., log=print, job=None):
+              rounds=80, depth=5, learning_rate=.1, loao=True, threshold=0., log=print, job=None,
+              annotations=None):
     """Read a single frame or a bounded stream of recording sections.
 
     Inference consumes one section at a time. Training retains only labelled
@@ -449,8 +450,11 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
     model ID (str) or an application-owned completed training directory (Path).
     """
     from . import __version__
+    from .field_activity import ActivityStore
     from .field_batches import Exports, Section
+    from .field_comparison import compare, export_comparison
     from .field_jobs import trace
+    from .field_observations import attach_observations
     import xgboost as xgb
 
     started = perf_counter()
@@ -514,6 +518,7 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
     warned_seam = False
     classes = [] if training else base["classes"]
     with Exports(out, job) as exports:
+        activity = exports.enter_context(ActivityStore(job)) if job and (not training or (mode == "training" and loao)) else None
         for section in stream:
             core = section.core()
             if section.resampled_seam and not warned_seam:
@@ -537,9 +542,26 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
                     rows["_segment_start_ns"] = section.anchor
                     if training and "_annotation_id" in section.data:
                         rows["_bout"] = section.data["_annotation_id"].to_numpy()
+                if activity and training:
+                    for (animal, session), segment in rows.groupby(["_animal", "_session"], sort=False):
+                        activity.add_extent(animal, session, segment._time_ns.iat[0], segment._sample_end_ns.iat[-1])
                 batch = extract_features(rows, cfg, check_cancel=feature_progress)
+                if annotations is None:
+                    intervals = rows[["_animal", "_session", "_time_ns", "_sample_end_ns", "_row_id"]]
                 del rows
                 section.trim(batch)
+                if training and not batch.X.empty:
+                    if annotations is not None:
+                        keep = annotations.complete_targets(batch.meta)
+                    else:
+                        # The paper extractor checks sample timestamps inside
+                        # each target. A preceding sample on a jittered clock
+                        # can also cover part of its first millisecond(s).
+                        coverage = attach_observations(_windows(batch, True), intervals, section.data, [])
+                        keep = coverage.observed.ne("").to_numpy()
+                        del coverage, intervals
+                    batch = FeatureBatch(batch.X.loc[keep].reset_index(drop=True), batch.y[keep],
+                                         batch.meta.loc[keep].reset_index(drop=True), batch.diagnostics)
             else:
                 batch = None
             if batch is None or batch.X.empty:
@@ -567,7 +589,20 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
                 parts.append(batch)
             else:
                 _, proba, _ = compute(batch, classes)
-                exports.write_predictions(*_predictions(windows, proba, classes, threshold), section)
+                predicted, bouts = _predictions(windows, proba, classes, threshold)
+                # Only now, after every probability has been computed, align
+                # optional observations to the independent prediction grid.
+                if annotations is not None:
+                    intervals = annotations.for_windows(predicted)
+                paired = attach_observations(predicted, intervals,
+                    intervals if annotations is not None else section.data, classes,
+                    paper=cfg.get("label_pooling") == "locomotion")
+                if activity:
+                    activity.append(paired, section)
+                    write_json(job / "activity.json", dict(revision=batches, windows=total,
+                                                           threshold=threshold, classes=classes))
+                exports.write_predictions(paired, bouts, section)
+                del intervals, paired, predicted
             del batch, core, windows
 
         if total == 0:
@@ -600,12 +635,27 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
                 for start in range(0, total, 50_000):
                     sl = slice(start, start+50_000)
                     sub = FeatureBatch(batch.X.iloc[sl], batch.y[sl], batch.meta.iloc[sl].reset_index(drop=True), {})
-                    exports.write_predictions(*_predictions(_windows(sub, True), proba[sl], classes, threshold),
-                                              more=start+50_000 < total)
+                    predicted, bouts = _predictions(_windows(sub, True), proba[sl], classes, threshold)
+                    if activity:
+                        activity.append(predicted)
+                    exports.write_predictions(predicted, bouts, more=start+50_000 < total)
             charts["importance"] = _save(out, model, cfg, params, parent)
         result = exports.finish()
         if training and not metrics:
             result["counts"] = pd.Series(batch.y).value_counts().to_dict()
+    if activity:
+        if training:
+            write_json(job / "activity.json", dict(revision=1, windows=total, threshold=0, classes=classes))
+        comparison = compare(job, classes, threshold=0 if training else threshold)
+        export_comparison(out, comparison)
+        result["activity"] = True
+        result["comparison"] = {k: comparison[k] for k in (
+            "windows", "matched", "scored", "gap", "mixed", "unknown", "abstained", "accuracy", "macro_f1")}
+        log(f"Reference check · {comparison['scored']:,} of {total:,} seconds scored · "
+            f"{comparison['gap']:,} gaps · {comparison['mixed']:,} transitions · "
+            f"{comparison['unknown']:,} unknown · {comparison['abstained']:,} below threshold")
+        if annotations and not comparison["matched"]:
+            warn("No complete seconds matched the attached labels. Check animal IDs, clock and class names.")
     pd.DataFrame(feature_spec(cfg)).to_csv(out / "feature_definitions.csv", index=False)
     files = sorted([p.name for p in out.iterdir() if p.is_file()] + ["analysis.json"])
     summary = dict(mode=mode, windows=total, classes=classes, device=params["device"],

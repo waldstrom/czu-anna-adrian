@@ -399,17 +399,21 @@ def _grid(frame, times, boundaries, force_10hz, notes):
     values = frame[channels].to_numpy(dtype=float)
     labels = frame["label"].to_numpy()
     parts = []
+    mixed_count = 0
     for i, (a, b) in enumerate(zip(boundaries, boundaries[1:])):
         source = times[a:b] - times[a]
         data, targets = values[a:b], labels[a:b]
+        mixed = None
         if convert[i]:
+            from .field_observations import resample_labels
+
             grid = np.arange(counts[i]) * TARGET_NS
             if rates[i] > 10.5:
                 lowpass = butter(4, 4.5, fs=rates[i], output="sos")
                 data = sosfiltfilt(lowpass, data, axis=0, padlen=min(len(data) - 1, 15))
             data = np.column_stack([np.interp(grid, source, col) for col in data.T])
-            nearest = np.searchsorted((source[1:] + source[:-1]) / 2, grid)
-            targets = targets[nearest]
+            # A nearest-sample lookup could silently skip a short label gap.
+            targets, mixed = resample_labels(source, targets, grid, TARGET_NS)
         else:
             grid = source
         part = pd.DataFrame(data, columns=channels)
@@ -417,6 +421,9 @@ def _grid(frame, times, boundaries, force_10hz, notes):
         part["session"] = f"{frame['session'].iat[a]}-{i + 1}"
         part["animal_id"] = frame["animal_id"].iat[a]
         part["label"] = targets
+        if mixed is not None and mixed.any():
+            part["label_mixed"] = mixed
+            mixed_count += int(mixed.sum())
         # Match the elapsed-time model's VeDBA trace. Training recalculates
         # inside each partition to keep filter support within that partition.
         xyz = data[:, :3]
@@ -429,7 +436,11 @@ def _grid(frame, times, boundaries, force_10hz, notes):
         part["vedba"] = np.linalg.norm(xyz - static, axis=1)
         parts.append(part)
     action = "native" if not convert.any() else "resampled" if convert.all() else "mixed"
-    return pd.concat(parts, ignore_index=True), action, int(convert.sum())
+    result = pd.concat(parts, ignore_index=True)
+    if mixed_count:
+        result["label_mixed"] = result["label_mixed"].eq(True)
+        notes.append(f"Excluded {mixed_count:,} resampled intervals with conflicting labels from scoring and training.")
+    return result, action, int(convert.sum())
 
 
 def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_codes=False,

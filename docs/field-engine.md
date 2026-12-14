@@ -9,9 +9,27 @@ The browser app runs locally. Start with [installation](install.md) and [recordi
 3. Choose **Run inference**. Check the time series, changes in behaviour and confidence before exporting. The model assigns a known class to every complete window. An unfamiliar behaviour can still receive a high probability.
 4. Optionally set a confidence threshold. If the largest class probability falls below it, the displayed label becomes **Uncertain**. The original prediction and every class probability remain available. This is a review aid. Check calibration on local annotations before using a threshold as evidence of reliability.
 
-With several recordings, select a session above the activity timeline. The time budget below it covers that session. The trace shows sampled values at the VeDBA peaks and troughs of short display intervals. Use the prepared CSV for the complete signal. The bout table and coloured strip show at most 300 bouts in the selected session. The budget includes all bouts for that session. The CSVs cover the full run.
+### Activity explorer
+
+The first available batch appears while later sections are processing. **Follow latest** switches to newly available recordings. Select a recording or zoom to stay with a particular interval. Predictions are provisional until completion. A bout can continue into the next batch. This is offline processing of recorded data.
+
+- Choose VeDBA or an acceleration axis. Drag over a time interval, use the zoom buttons or hold Ctrl while scrolling. Use the slider or arrows to move in time. Double-click or choose **Full** to reset. With keyboard focus on the plot use +, −, left, right and Home.
+- Signal values are sampled for display at several levels of detail. Zooming queries measured points near the selection. Every bout remains accessible regardless of the number drawn. Wide views summarise multiple seconds per bin. Grey blocks signal changes within the bin. Zoom in to resolve single seconds. Hatching marks missing coverage. Red ticks mark disagreements with the model’s highest-probability class where both behaviours are resolved.
+- **Behaviour bouts** lists bouts overlapping the current view and preserves their complete durations. Choose a behaviour and 100, 300, 1,000, 2,500 or 5,000 rows per page. Select any start time to zoom to that bout. The time budget covers the complete session. The startup example and older saved jobs use a sampled preview. Run inference again to create the full index.
+
+![Zoomed sensor data, observed label gaps and predicted bouts with scores for the visible interval](images/deer-explorer.png)
 
 **Bouts** join consecutive prediction windows with the same displayed label within one animal and recording range. Gaps, range boundaries and label changes start new bouts. Start times are inclusive and end times exclusive. Confidence is the arithmetic mean of the largest class probability in each second. These bouts describe the classifier output. They do not establish independent biological events.
+
+## Compare observations
+
+**Inference** uses any embedded behaviour column automatically. Use [Add label CSV](recordings.md#separate-observations) for a separate field log. Labels are aligned after prediction. The model sees the same sensor data and makes predictions during gaps. Missing labels never count as a behaviour or an error.
+
+A one-second prediction is comparable only when one recognised label covers the entire second. Each annotation on a sensor sample extends up to the next sample. A preceding sample on a jittered clock can cover part of the next second. A gap takes priority over a transition. The six-class study models combine Running and Trotting after screening for changes. Unknown labels are reported for correction. The demo DT1 file yields 4,749 prediction windows, including 2,376 comparable seconds, 2,371 gaps and two transitions.
+
+Choose **All animals**, the current animal, the current recording or **Visible time range**. The last option follows zoom and pan. A window overlapping either edge counts once in full. The **Minimum confidence** slider filters comparable seconds without changing saved predictions or bouts. Review the number of excluded seconds alongside accuracy. A higher threshold can increase apparent performance while leaving fewer usable predictions. The matrix can show counts or row percentages. **Scores JSON** records the selection, threshold, exclusions, matrix and per-class and per-animal results.
+
+**Training overlap** flags a shared source checksum or animal ID in the available training history. Identical files may contain different selected ranges. Reused IDs and renamed animals require manual checking. A missing warning cannot establish independence. Packaged study fits used all seven original animals. For their independent results, use [Paper Example](full-cv.md).
 
 ## Train on your own animals
 
@@ -34,20 +52,33 @@ Continuation keeps the original feature order, class mapping, imputation medians
 - For each continuous recording near the reference rate (9–11 Hz), Studio preserves measured times. For example, 10.4 Hz stays at 10.4 Hz on average. More distant rates are converted during [import](recordings.md). A reconstructed or resampled clock is an approximation.
 - Each segment starts its own one-second grid. The app uses observed elapsed intervals and the median within-segment interval for the last sample. A gap over 150 ms on the prepared clock starts another segment. An incomplete final second produces no prediction. Counts in `predictions.csv` can vary across seconds.
 - Filtering, signal context and features stay within each animal, session and selected range. The extractor applies a five-sample quadratic Savitzky–Golay filter, estimates static acceleration with a centred two-second mean and computes VeDBA as the length of the remaining three-axis acceleration vector. It recomputes this for each range even when DDMT includes VeDBA. Centred context up to 30 seconds requires future observations, so these are offline predictions.
-- Training with magnetometry uses motion features. Without magnetometry it also uses relative posture. Each fitted model stores its exact schema. Undefined derived features, such as skewness of a constant signal, use the training partition’s median. Entirely undefined columns in that partition are dropped. Raw axes must be finite. Inference ignores any supplied behaviour labels.
+- Training with magnetometry uses motion features. Without magnetometry it also uses relative posture. Each fitted model stores its exact schema. Undefined derived features, such as skewness of a constant signal, use the training partition’s median. Entirely undefined columns in that partition are dropped. Raw axes must be finite. Inference uses annotations only after generating the predictions.
 
 ## Explore the scores
 
-![Evaluation screen showing held-out predictions, uncertainty intervals, precision–recall and permutation importance](images/deer-evaluation.png)
+**Evaluation** lists local training runs and labelled inference with local models. Select a validated training run to inspect its out-of-fold predictions. A coloured band marks a held-out target. Both rows remain empty where no test window was eligible. Time coverage compares scored windows to complete recording seconds within sessions that have test predictions. Entirely skipped sections appear separately. The full PR curves, final-fit gain and fold table below the explorer retain the original validation population.
 
-Select a study comparison or a completed local validation in **Evaluation**. Use the sensor and class definitions to identify the task. The horizontal axis of a precision–recall curve shows how many observed positives were recovered. The vertical axis shows how often a predicted positive was right. Use average precision in the class table to compare full curves for the same class on the same data.
+![Local evaluation of three animals with the observed and held-out behaviour tracks](images/deer-evaluation.png)
+
+This illustration uses three recordings from DT1, DT3 and DT4, with eight boosting rounds. It demonstrates a small local fit. The published nested results for all seven animals are in **Paper Example → PR curves & importance**.
+
+Select **Test this model** to load a fresh selection of animals, attach their observations if needed and run inference. This also works with fine-tuned models and fits trained without validation. The result is a label comparison. It remains distinct from a held-out training fold.
+
+The horizontal axis of a precision–recall curve shows how many observed positives were recovered. The vertical axis shows how often a predicted positive was right. Use average precision in the class table to compare full curves for the same class on the same data.
 
 ## Read the exports
+
+**Visible seconds** exports the exact windows in the selected time range with observation status and raw predictions. **Scores JSON** saves that comparison when **Visible time range** is selected. **Export results** groups files for the complete run. Those files retain the run settings even after changing display filters.
+
+![Result downloads grouped by the scientific question they answer](images/deer-downloads.png)
 
 | File | Contents |
 | --- | --- |
 | `predictions.csv` | Inference or held-out predictions for complete seconds, input sample count, raw prediction, displayed label, confidence and numbered probability columns. |
-| `bouts.csv` | All predicted bouts, including those beyond the 300-bout result preview. |
+| `bouts.csv` | Every predicted bout across the complete run. |
+| `observed_predictions.csv` | Inference seconds with observed class, status (`matched`, `gap`, `mixed`, `unknown`), raw prediction, confidence and displayed label. Matched means the reference can be compared, even for an incorrect prediction. |
+| `comparison.json`, `confusion.csv`, `class_scores.csv` | Overall agreement, exclusions, confusion counts, support, precision, recall and F1 at the run threshold. |
+| `labels.csv` | Copy of the attached field log, if supplied. |
 | `time_budgets.csv` | Predicted seconds, bout counts and fraction of eligible predictions per animal and displayed label across sessions. |
 | `reference_time_budgets.csv` | Training reference seconds and fractions by animal and class. |
 | `skipped.csv` | Sections without a complete eligible window, when present. For training, check labels on those sections. |
@@ -59,15 +90,17 @@ Select a study comparison or a completed local validation in **Evaluation**. Use
 | `model.ubj`, `model.json` | Native XGBoost fit and companion preprocessing metadata. Keep them together. The app reuses completed local jobs and bundled fits. |
 | `provenance.json`, `console.log` | Browser job settings, input hashes, source ranges and execution messages. Review identifiers before sharing. |
 
-Overall accuracy is the fraction of correctly classified held-out seconds. Macro F1 averages class-specific F1 for classes present in the reference labels. Pooled metrics combine all held-out predictions. Long recordings have more influence on these estimates than short ones. Compare the animal rows separately. The confidence threshold affects the displayed labels and bouts only. Validation metrics always use the highest-probability class, including low-confidence seconds.
+Overall accuracy is the fraction of correctly classified held-out seconds. Macro F1 averages class-specific F1 for classes present in the reference labels. Pooled metrics combine all held-out predictions. Long recordings have more influence on these estimates than short ones. Compare the animal rows separately. Saved validation scores use the highest-probability class across all eligible held-out predictions. Inference agreement at a chosen confidence threshold uses comparable seconds meeting that threshold. Coverage reports how many predictions contributed.
 
 ## Resource use
 
-The desktop engine accepts up to 50 million prepared samples, 2,048 selected ranges and 20,000 segments in one analysis. Feature extraction works in batches of about 200,000 samples with 18 seconds of signal context on each available side of an internal cut. Predictions, features and bouts are written incrementally. A bout that continues across two internal batches is counted once. [Recording boundaries and resampling](recordings.md#oversized-recordings) affect the available context.
+The desktop engine accepts up to 50 million prepared samples, 2,048 selected ranges and 20,000 segments in one analysis. Desktop inference starts with about 5,000 samples and continues in batches of up to 40,000. Training uses batches of up to 200,000. The extractor retains 18 seconds of signal context on each available side of an internal cut. Predictions, features and bouts are written incrementally. A bout that continues across two internal batches is counted once. [Recording boundaries and resampling](recordings.md#oversized-recordings) affect the available context.
 
 A joint fit requires memory for all labelled windows. The limit is one million labelled seconds. The engine estimates memory before extraction and fitting, and stops if the estimate exceeds 75% of available RAM or disk headroom is insufficient. Leave room for the operating system and other jobs.
 
-**Whole-folder check.** Selecting the 15 original TXT files in one 565 MiB folder yielded 3,392,375 sensor samples. Six-class Motion on CPU took about 129 s after preparation, including exports. Its 24 batches produced 326,548 complete prediction seconds and 16,845 bouts across 15 sessions. A separate fixed-setting training check on a Tesla V100 used 80 rounds, depth 5 and both sensors. It took about 75 s to evaluate seven animal folds and fit the combined model on 103,135 labelled seconds. These desktop checks measure resource use. The [paper metrics](full-cv.md) come from nested model selection.
+The local activity index stores sensor summaries and prediction windows on disk. For a job with two million synthetic samples and 200,000 alternating bouts, the index occupied about 81 MB. Actual use depends on the signals and labels.
+
+**Earlier v2.1 whole-folder check.** Selecting the 15 original TXT files in one 565 MiB folder yielded 3,392,375 sensor samples. Six-class Motion on CPU took about 129 s after preparation, including exports. Its 24 batches produced 326,548 complete prediction seconds and 16,845 bouts across 15 sessions. A separate fixed-setting training check on a Tesla V100 used 80 rounds, depth 5 and both sensors. It took about 75 s to evaluate seven animal folds and fit the combined model on 103,135 labelled seconds. These desktop checks measure resource use. The [paper metrics](full-cv.md) come from nested model selection.
 
 An illustrative check on Linux used 64-bit Python 3.12, XGBoost 3.0.5, up to eight CPU threads on Intel Xeon Gold 6152 and a Tesla V100 32 GB. It loaded the bundled TXT, applied Motion with six classes at threshold zero and wrote the analysis exports. The 46,748 native samples averaged 9.843 Hz. Of 4,749 complete seconds, 4,004 contained ten samples and 745 contained nine. Both runs returned the same 4,749 top labels and 287 bouts. The largest difference in class probability was below 0.00000012.
 

@@ -1,5 +1,6 @@
 """Browser acceptance. Run with Playwright and local Chrome in the Studio environment."""
 import os
+import json
 from pathlib import Path
 import re
 import shutil
@@ -64,6 +65,30 @@ def test_flow(page, url):
         page.locator('#modal a[download]').filter(has_text="bouts.csv").click()
     assert len(pd.read_csv(download.value.path())) == 287
     page.keyboard.press("Escape")
+    page.locator("#score-body").wait_for()
+    assert page.locator(".reuse-warning").count() == 1
+    assert page.evaluate("state.explorer.scores.matched") == 2376
+    assert page.evaluate("state.explorer.scores.gap") == 2371
+    assert page.locator(".observed rect").count() > 1
+    click("zoom-16")
+    page.locator('[data-zoom="16"].chosen').wait_for()
+    page.locator("#compare-scope").select_option("view")
+    wait_for("state.explorer.scores.scope.stop != null")
+    with page.expect_download() as observations:
+        page.locator('a[href*="/visible.csv"]').click()
+    pairs = pd.read_csv(observations.value.path())
+    assert len(pairs) == page.evaluate("state.explorer.scores.windows") < 310
+    page.locator("#class-details summary").click()
+    page.locator("#matrix-mode").select_option("shares")
+    assert "%" in page.locator("#matrix").inner_text()
+    page.locator("#score-threshold").fill("1")
+    wait_for("state.explorer.scores.threshold===1")
+    with page.expect_download() as snapshot:
+        page.locator("#score-download").click()
+    score = json.loads(snapshot.value.path().read_text())
+    assert score["threshold"] == 1 and score["abstained"] > 0
+    assert score["scored"] == ((pairs.confidence == 1) & pairs.observation_status.eq("matched")).sum()
+    print("PASS observation gaps, visible CSV, confidence filter and scoped comparisons", flush=True)
     print("PASS example inference across reload, 287 exported bouts", flush=True)
 
     # A fresh tab has the sample only as an illustration, outside the user's training set.
@@ -87,6 +112,11 @@ def test_flow(page, url):
     page.locator('[data-action="local-eval"]').wait_for()
     click("local-eval")
     page.locator(".pr").wait_for()
+    page.locator("#compare-scope").select_option("animal")
+    wait_for("state.explorer.scores.scope.animal === 'A'")
+    page.locator("#session").select_option("1")
+    wait_for("state.explorer.scores.scope.animal === 'B'")
+    assert page.evaluate("state.explorer.scores.accuracy === state.localEval.result.metrics.folds[1].oa")
     assert page.locator("tbody").last.locator("tr").count() == 3
     print("PASS native and resampled multi-import, three animal holdouts, local PR curves", flush=True)
     navigate("training")
@@ -104,8 +134,33 @@ def test_flow(page, url):
     assert page.evaluate("state.view.result.bout_count") >= 3
     page.locator("#session").select_option("2")
     wait_for("state.view.segment?.trace.id === 'C'")
-    assert page.locator(".timeline").inner_text().startswith("Activity timeline")
+    assert page.locator(".timeline").inner_text().startswith("Activity explorer")
     print("PASS continuation and local model inference", flush=True)
+    navigate("evaluation")
+    page.locator(".reuse-warning").wait_for()
+    click("test-local")
+    page.locator("#upload").set_input_files([recording(3, "100ms", 800)])
+    click("import")
+    wait_for("state.page==='inference' && !state.importing && state.ranges.length===1")
+    click("attach-labels")
+    page.locator("#label-file").set_input_files({
+        "name": "observations.csv", "mimeType": "text/csv",
+        "buffer": (b"animal_id,start,end,label\n"
+                   b"collar-3,2025-01-01 00:00:00,2025-01-01 00:00:10,Walk\n"
+                   b"collar-3,2025-01-01 00:00:15,2025-01-01 00:00:18,Rest\n")})
+    page.locator("#attach").click()
+    wait_for("state.labels?.intervals===2")
+    click("run")
+    wait_for("state.active != null")
+    check_complete()
+    page.locator("#score-body").wait_for()
+    assert page.evaluate("state.explorer.scores.gap") == 67
+    assert not page.locator(".reuse-warning").count()
+    navigate("evaluation")
+    page.locator("#score-body").wait_for()
+    assert page.evaluate("state.explorer.scores.scored") == 13
+    assert page.locator("#evaluate option").count() == 4
+    print("PASS separate test selection, external labels and local Evaluation", flush=True)
 
     navigate("paper")
     page.locator(".paper-chart").wait_for()

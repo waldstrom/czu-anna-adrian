@@ -93,11 +93,14 @@ def _contiguous(left, right, previous, current, previous_session):
     return False, None
 
 
-def sections(frames, log):
+def sections(frames, log, *, live=False, training_labels=None):
     """Carry actual samples through internal cuts, retaining one grid per recording."""
     pending = previous = None
     sessions = annotation = 0
     previous_session = None
+    # Return an early inference result after ~8 minutes of sensor time. The
+    # right halo and global grid are identical to a regular processing cut.
+    size = min(5_000, BATCH_ROWS) if live else BATCH_ROWS
     for piece, info in _pieces(frames):
         name = info.get("name", "")
         source_session = piece.session.iat[0]
@@ -118,6 +121,8 @@ def sections(frames, log):
                 log(f"{name} · preserving the window grid and context across file parts")
                 resampled_seam |= bool(previous.get("resampled") or info.get("resampled"))
             if bridge is not None:
+                if training_labels is not None:
+                    training_labels.label_samples(bridge)
                 piece = pd.concat([bridge, piece], ignore_index=True)
             piece["session"] = pending.session.iat[0]
             before = pending
@@ -135,9 +140,9 @@ def sections(frames, log):
         previous, previous_session = info, source_session
         # Delay finalisation until the complete right-hand context is known.
         # The overlap on either side contributes signals, never extra targets.
-        while len(pending) > BATCH_ROWS:
+        while len(pending) > size:
             times = pending.timestamp.to_numpy(dtype="datetime64[ns]").view("int64")
-            next_row = times.searchsorted(start) + BATCH_ROWS
+            next_row = times.searchsorted(start) + size
             if next_row >= len(times):
                 break
             stop = anchor + ((times[next_row] - anchor) // SECOND) * SECOND
@@ -145,6 +150,7 @@ def sections(frames, log):
                 break
             end = times.searchsorted(stop + HALO, side="right")
             yield Section(pending.iloc[:end], name, anchor, start, stop, resampled_seam)
+            size = min(40_000, BATCH_ROWS) if live else BATCH_ROWS
             cut = times.searchsorted(stop - HALO)
             pending = pending.iloc[cut:].reset_index(drop=True)
             start = stop
@@ -160,7 +166,7 @@ class Exports(ExitStack):
         self.out, self.job = out, job
         self.summary = {"counts": Counter(), "bout_count": 0, "bouts": []}
         self.budgets, self.frequencies = Counter(), Counter()
-        self.features = self.predictions = self.bouts = self.previews = None
+        self.features = self.predictions = self.bouts = self.previews = self.pairs = None
         self.offsets, self.sessions = [], []
         self.pending = None
         self.current = None
@@ -178,12 +184,25 @@ class Exports(ExitStack):
         if first:
             self.predictions = self.enter_context((self.out / "predictions.csv").open("w", encoding="utf-8", newline=""))
             self.bouts = self.enter_context((self.out / "bouts.csv").open("w", encoding="utf-8", newline=""))
+        if section is not None and "observation_status" in predicted:
+            if first:
+                self.pairs = self.enter_context((self.out / "observed_predictions.csv").open(
+                    "w", encoding="utf-8", newline=""))
+            predicted[["animal_id", "session", "start", "end", "observed", "observation_status",
+                       "prediction", "confidence", "label"]].to_csv(self.pairs, header=first, index=False)
+            # Preserve the original label-independent predictions export.
+            predicted = predicted.drop(columns=["observed", "observation_status"])
         predicted.to_csv(self.predictions, header=first, index=False)
         if section and self.job:
             from .field_jobs import sample_trace
             if self.current is None:
                 self.current = {"counts": Counter(), "bout_count": 0, "bouts": []}
-            self.traces.append(sample_trace(section.core()))
+            columns = ["animal_id", "session", "timestamp", "acc_x", "acc_y", "acc_z", "vedba"]
+            self.traces.append(sample_trace(section.core())[columns])
+            # The live index already stores the complete signal. Bound the
+            # independent legacy preview even on multi-week recordings.
+            if len(self.traces) == 32:
+                self.traces = [sample_trace(pd.concat(self.traces, ignore_index=True))]
         if self.pending is not None:
             tail, head = self.pending, bouts.iloc[0]
             if (tail["animal_id"] == head.animal_id and tail["session"] == head.session

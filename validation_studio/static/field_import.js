@@ -45,10 +45,10 @@ function downloadLocal(filename, contents, type) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-function uploadPanel() {
+function uploadPanel(testModel = null) {
   dialog(
-    "Import recordings",
-    `<p>Choose individual files or a folder with subfolders. Your recordings stay on this computer.</p>
+    testModel ? "Test a local model" : "Import recordings",
+    `<p>${testModel ? `Choose recordings from independent animals for model ${esc(testModel.slice(0, 7))}. These files replace the current selection. Add a new label CSV afterwards if needed.` : "Choose individual files or a folder with subfolders. Your recordings stay on this computer."}</p>
   <div class="drop" id="drop">
     <b>Drop files here or select a folder</b>
     <span>DDMT CSV, TXT, TSV, COL or supported Wildbyte binary</span>
@@ -73,8 +73,9 @@ function uploadPanel() {
     <label class="check"><input type="checkbox" id="thumb"> I confirm Thumb hardware for SPA binary data</label>
     <p>Binary support is experimental. Use RS .raw, DDMT acceleration exports or Thumb SPA 32 GB.</p>
   </details>
-  <div class="actions">${button("import", "Import files", "up", "primary run")}${button("sample", "Use paper example")}</div>`,
+  <div class="actions">${button("import", "Import files", "up", "primary run")}${testModel ? "" : button("sample", "Use paper example")}</div>`,
   );
+  $("#drop").testModel = testModel;
   const accept = (files) => {
     if (!files.length) return;
     const allowed = files.filter(
@@ -132,13 +133,13 @@ async function importFiles() {
   if ($("#rate").value) params.set("rate", $("#rate").value);
   if ($("#to").value) params.set("stop", $("#to").value);
   params.set("folder_ids", $("#folder-ids").checked);
-  return prepareQueue(selection, params);
+  return prepareQueue(selection, params, null, $("#drop").testModel);
 }
 
-async function prepareQueue(selection, params, studyTarget = null) {
+async function prepareQueue(selection, params, studyTarget = null, testModel = null) {
   if (state.importing || state.active) throw Error("Wait for the active job to finish.");
   const previous = state.ranges;
-  if (studyTarget) state.ranges = [];
+  if (studyTarget || testModel) state.ranges = [];
   params.set("collection", crypto.randomUUID().replaceAll("-", ""));
   const batch = { stop: false };
   state.importing = batch;
@@ -270,6 +271,20 @@ async function prepareQueue(selection, params, studyTarget = null) {
     state.job = null;
     location.hash = studyTarget;
   }
+  if (testModel) {
+    if (!report.some((r) => r.parts)) {
+      state.ranges = previous;
+      render();
+      importReport();
+      return;
+    }
+    state.model = testModel;
+    state.threshold = 0;
+    state.view = null;
+    state.labels = null;
+    location.hash = "inference";
+  }
+  if (studyTarget) state.labels = null;
   await refreshInput();
   if (!report.some((r) => r.parts))
     error(

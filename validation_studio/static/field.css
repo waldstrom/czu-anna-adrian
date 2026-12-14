@@ -1432,3 +1432,469 @@ button:disabled {
     font-size: 11px;
   }
 }
+
+/* Local observations, time navigation and scientific exports */
+.reference-input {
+  padding: 12px 16px;
+  background: #edf4ed;
+  margin: 9px 0 15px;
+  border-radius: 10px;
+  color: #426355;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.reference-input > span,
+.score-tools,
+.explorer-help,
+.coverage,
+.export-card,
+.ruler {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.reference-input > span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.reference-input .actions {
+  gap: 16px;
+}
+.explorer .row,
+.explorer .actions,
+.comparison .row,
+.comparison .actions,
+.pager,
+.bout-table .row,
+.score-tools,
+.explorer-help {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.explorer .row > div,
+.comparison .row > div {
+  max-width: 100%;
+}
+.explorer select,
+.comparison select {
+  max-width: min(100%, 350px);
+  text-overflow: ellipsis;
+}
+.explorer .row:first-child h2 {
+  font-size: 20px;
+}
+.explorer .row:first-child small {
+  display: block;
+  margin-top: 3px;
+}
+.plot-controls {
+  margin: 16px 0 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.explorer .zoom button {
+  min-height: 27px;
+  padding: 4px 11px;
+}
+.explorer .zoom button:first-child,
+.explorer .zoom button:last-child {
+  font-size: 17px;
+  line-height: 1;
+}
+.explorer .zoom .chosen {
+  color: white;
+  background: var(--deep);
+}
+.explorer button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.span-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.explorer .plot {
+  margin: 6px 0 0 80px;
+  touch-action: pan-y;
+  user-select: none;
+}
+.explorer .scale {
+  width: 64px;
+  left: -74px;
+}
+.lane {
+  position: relative;
+  margin: 6px 0;
+}
+.lane > span {
+  line-height: 24px;
+  font-weight: 550;
+  position: absolute;
+  left: -80px;
+  width: 70px;
+  text-align: right;
+  font-size: 12px;
+  color: #3e584e;
+}
+.lane svg,
+.hatched {
+  background: repeating-linear-gradient(130deg, #e7ebe9 0 4px, #f6f8f7 4px 7px);
+  border-radius: 4px;
+  height: 24px;
+}
+.lane.disagree {
+  margin-top: -4px;
+}
+.lane.disagree svg {
+  height: 4px;
+  background: #f6f7f6;
+}
+.hatched,
+.mismatch {
+  width: 17px;
+  height: 11px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+.hatched {
+  border: 1px solid #c1d0c8;
+}
+.mismatch {
+  height: 4px;
+  background: #c44235;
+}
+#cursor,
+#brush {
+  position: absolute;
+  top: 0;
+  bottom: 20px;
+  pointer-events: none;
+}
+#brush {
+  border-inline: 1px solid var(--deep);
+  background: #21756628;
+}
+#cursor {
+  border-left: 1px solid #18352fc9;
+}
+.explorer #tip {
+  white-space: pre-line;
+  z-index: 1;
+  line-height: 1.65;
+  max-width: min(255px, 100%);
+}
+.explorer-help {
+  justify-content: space-between;
+  margin-top: 10px;
+}
+.explorer-help small {
+  font-size: 11px;
+}
+.explorer .legend {
+  margin-top: 10px;
+}
+.ruler {
+  margin: 8px 0 0 77px;
+}
+.ruler button,
+.pager button {
+  padding: 2px;
+  min-height: 25px;
+  min-width: 27px;
+  border-radius: 6px;
+  color: var(--deep);
+  font-size: 18px;
+  line-height: 1;
+}
+.ruler #pan {
+  padding: 0;
+  cursor: grab;
+  margin: 0;
+  height: 6px;
+}
+.ruler #pan:disabled {
+  opacity: 0.4;
+  cursor: auto;
+}
+.live-badge,
+#follow[aria-pressed="true"] {
+  font-size: 12px;
+  color: #12634f;
+  background: #e2f5e9;
+}
+.live-badge {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 16px;
+  letter-spacing: 0;
+}
+.live-badge:before {
+  content: "";
+  background: #169263;
+  height: 7px;
+  width: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px #c2e9d7;
+}
+.live-placeholder {
+  padding-block: 42px;
+  border-style: dashed;
+  text-align: center;
+}
+.live-placeholder h2 {
+  margin-bottom: 12px;
+}
+.pager {
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+  gap: 6px;
+}
+.pager select,
+.comparison select,
+.comparison .actions button {
+  font-size: 12px;
+  min-height: 32px;
+  padding-block: 5px;
+}
+.pager small {
+  font-size: 12px;
+}
+.bout-table h2,
+.breakdown h2 {
+  margin-bottom: 4px;
+}
+.bout-table #filter {
+  max-width: 50%;
+  text-overflow: ellipsis;
+}
+.bout-table .scroll {
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.bout-table .scroll th {
+  z-index: 1;
+}
+.comparison .smallcap,
+.empty-eval .smallcap {
+  margin-bottom: 5px;
+}
+.comparison .metrics {
+  padding: 18px 0;
+  box-shadow: none;
+  border: 0;
+  margin: 0;
+}
+.score-tools {
+  gap: 12px;
+  background: #f4f7f5;
+  border-radius: 10px;
+  padding: 11px 15px;
+  font-size: 13px;
+}
+.score-tools label {
+  display: flex;
+  align-items: center;
+}
+.score-tools b {
+  min-width: 38px;
+  color: var(--green);
+}
+.score-tools small {
+  font-size: 12px;
+  flex: 1;
+  min-width: 145px;
+}
+.score-tools input {
+  width: 160px;
+  margin: 0;
+  padding: 0;
+}
+.coverage {
+  height: 9px;
+  gap: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #e8edea;
+}
+.coverage i {
+  height: 100%;
+}
+.comparison .legend {
+  margin: 9px 0;
+}
+.compare-details {
+  border-top: 1px solid var(--border);
+  margin-top: 20px;
+  padding-top: 18px;
+}
+.compare-details h3 {
+  margin: 0;
+}
+.compare-details .scroll + h3,
+.compare-details #matrix + h3 {
+  margin-top: 25px;
+}
+.compare-details .scroll {
+  max-height: 405px;
+}
+.compare-details th {
+  z-index: 1;
+}
+.compare-details td,
+.compare-details th {
+  text-align: right;
+}
+.compare-details td:first-child,
+.compare-details th:first-child {
+  text-align: left;
+}
+#matrix td {
+  padding: 3px 2px;
+}
+#matrix td:first-child {
+  padding-right: 10px;
+}
+#matrix .cell {
+  min-width: 52px;
+}
+.empty-eval {
+  padding: 32px;
+}
+.empty-eval .two > div {
+  background: #f2f6f3;
+  border-radius: 12px;
+  padding: 18px;
+  margin-top: 16px;
+}
+.empty-eval h3 {
+  margin: 0 0 8px;
+}
+.export-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.exports h3 {
+  margin: 20px 0 6px;
+}
+.export-card {
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  background: #f8faf8;
+  border-radius: 11px;
+  border: 1px solid #dae5de;
+  padding: 15px;
+  transition: background 0.15s;
+}
+.export-card:hover {
+  text-decoration: none;
+  background: #eaf5ef;
+  border-color: #a2c6b9;
+}
+.export-card small,
+.filename {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.filename {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+}
+#modal:has(.exports) {
+  max-width: min(870px, 94vw);
+}
+@media (max-width: 620px) {
+  .explorer .zoom {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .explorer .zoom button {
+    padding: 6px 9px;
+    flex: auto;
+  }
+  .reference-input {
+    padding: 12px;
+  }
+  .explorer .plot {
+    margin-left: 55px;
+  }
+  .explorer .scale {
+    width: 46px;
+    left: -52px;
+  }
+  .lane > span {
+    width: 51px;
+    font-size: 10px;
+    left: -56px;
+  }
+  .ruler {
+    margin-left: 52px;
+  }
+  .comparison .actions,
+  .explorer .actions {
+    width: 100%;
+  }
+  .comparison .metrics > div:nth-child(3) {
+    padding-left: 0;
+  }
+  .comparison .metrics > div:not(:first-child) {
+    min-width: 0;
+  }
+  .score-tools input {
+    width: 100%;
+  }
+  .score-tools small {
+    font-size: 11px;
+  }
+  #evaluate {
+    max-width: 100%;
+    width: 100%;
+  }
+  .comparison .row > div,
+  .explorer .row > div,
+  .explorer select,
+  .comparison select {
+    max-width: 100%;
+  }
+  .explorer .span-label {
+    font-size: 11px;
+  }
+  .explorer .plot .ticks span:not(:first-child, :last-child) {
+    display: none;
+  }
+  .pager .actions {
+    gap: 5px;
+  }
+  .empty-eval {
+    padding: 18px;
+  }
+  .exports .row {
+    gap: 10px;
+  }
+}
+
+.reuse-warning {
+  display: block;
+  background: #fff6e6;
+  border-left: 3px solid #c28727;
+  padding: 9px 12px;
+  border-radius: 4px;
+  color: #704810;
+}
+#class-details summary {
+  margin-top: 17px;
+}
+#class-details .compare-details {
+  margin-top: 12px;
+}
+#compare-panel[inert] {
+  opacity: 0.7;
+}

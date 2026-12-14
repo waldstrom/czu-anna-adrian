@@ -290,5 +290,6 @@ def bridge_samples(left_df, right_df, left_info, right_info):
     for key in rec.ACC + rec.MAG + ["vedba"]:
         if key in left and key in right:
             result[key] = left[key] + weight * (right[key] - left[key])
-    result["label"] = np.where(weight <= .5, left.label, right.label)
+    # The row copies above retain the left-hand annotation (or gap) until
+    # the next sample. Never borrow a future label across a part boundary.
     return result
