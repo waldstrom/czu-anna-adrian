@@ -1,6 +1,6 @@
 # Red deer models
 
-[Full cross-validation results and methods](../docs/full-cv.md) · [All candidate scores](overall.csv) · [Individual deer](animals.csv) · [Class performance](classes.csv)
+[Full cross-validation results and methods](../docs/full-cv.md) · [All candidate scores](overall.csv) · [Individual deer](animals.csv) · [Class performance](classes.csv) · [All 300 recording summaries](paper_series.csv) · [Scored intervals](paper_series.json)
 
 | Directory | Sensors | Predictors | Behaviour set |
 |---|---|---:|---|

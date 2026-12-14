@@ -26,7 +26,15 @@ ACC = ["acc_x", "acc_y", "acc_z"]
 MAG = ["mag_x", "mag_y", "mag_z"]
 BINARY_HELP = ("Unrecognized Wildbyte binary. Export raw acceleration, optional magnetometer, "
                "date and millisecond time as text in DDMT, or use an unmerged RS .raw export.")
-SPLIT_HELP = "Choose a smaller row range or split the file first (see docs/recordings.md)."
+SPLIT_HELP = "Choose a smaller row range in Import recordings."
+
+
+class PartLimitError(ValueError):
+    """The local importer may retry a smaller portion of this recording."""
+
+    def __init__(self, message, max_rows=None):
+        super().__init__(message)
+        self.max_rows = max_rows
 
 
 def _key(name):
@@ -117,9 +125,9 @@ def _text_data(path, start, stop, paper_codes, notes):
         for line, row in enumerate(itertools.islice(reader, None if stop is None else stop - start),
                                    start + 1 + int(not col)):
             if len(rows) >= MAX_ROWS:
-                raise ValueError(f"Over {MAX_ROWS:,} source rows. " + SPLIT_HELP)
+                raise PartLimitError(f"Over {MAX_ROWS:,} source rows. " + SPLIT_HELP, MAX_ROWS)
             if len(rows) >= memory_rows:
-                raise ValueError("Limited free RAM while reading the recording. " + SPLIT_HELP)
+                raise PartLimitError("Limited free RAM while reading the recording. " + SPLIT_HELP, memory_rows)
             while len(row) > len(header) and not row[-1].strip():
                 row.pop()
             if len(row) != len(header):
@@ -203,7 +211,7 @@ def _take(count, start, stop, context=False):
     if not 0 <= start < stop <= count:
         raise ValueError(f"Choose a non-empty range within the {count:,} source rows.")
     if stop - start > MAX_ROWS:
-        raise ValueError(f"Over {MAX_ROWS:,} source rows. " + SPLIT_HELP)
+        raise PartLimitError(f"Over {MAX_ROWS:,} source rows. " + SPLIT_HELP, MAX_ROWS)
     return slice(max(0, start - 1000), min(count, stop + 1000)) if context else slice(start, stop)
 
 
@@ -379,9 +387,10 @@ def _grid(frame, times, boundaries, force_10hz, notes):
     convert = (sizes > 1) & ((rates < 9 - 1e-6) | (rates > 11 + 1e-6) | force_10hz)
     counts = np.where(convert, duration // TARGET_NS + 1, sizes)
     if counts.sum() > MAX_ROWS:
-        raise ValueError(f"Over {MAX_ROWS:,} rows after 10 Hz conversion. " + SPLIT_HELP)
+        suggested = int(len(frame) * MAX_ROWS / counts.sum())
+        raise PartLimitError(f"Over {MAX_ROWS:,} rows after 10 Hz conversion. " + SPLIT_HELP, suggested)
     if counts.sum() * 750 > psutil.virtual_memory().available * .6:
-        raise ValueError("Limited free RAM for the prepared samples. " + SPLIT_HELP)
+        raise PartLimitError("Limited free RAM for the prepared samples. " + SPLIT_HELP)
     if (convert & (rates < 9)).any():
         notes.append("Upsampling cannot restore fast movements. Validate accuracy at this source rate.")
     if (convert & (rates > 10.5)).any():
@@ -424,7 +433,7 @@ def _grid(frame, times, boundaries, force_10hz, notes):
 
 
 def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_codes=False,
-                   thumb=False, force_10hz=False):
+                   thumb=False, force_10hz=False, source_offset=0):
     """Load a half-open, zero-based range of original rows, returning frame and audit."""
     path = Path(path)
     if path.stat().st_size > MAX_FILE_BYTES:
@@ -460,7 +469,8 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
     if "mag_x" in frame and not frame[MAG].to_numpy().any():
         frame = frame.drop(columns=MAG)
         notes.append("All magnetometer values are zero. Treated as absent.")
-    times, boundaries, hz, median = _clock(frame, rate_hz, start_row, notes)
+    first = source_offset + start_row
+    times, boundaries, hz, median = _clock(frame, rate_hz, first, notes)
     result, action, converted = _grid(frame, times, boundaries, force_10hz, notes)
     return result, {
         "format": kind, "source_rows": len(frame), "rows": len(result),
@@ -471,7 +481,8 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
         "sampling": action, "resampled": bool(converted), "resampled_sessions": converted,
         "forced_grid": force_10hz, "has_mag": "mag_x" in frame,
         "supplied_vedba": "vedba" in frame, "labelled_rows": int((result.label != "").sum()),
-        "paper_codes": paper_codes, "start_row": start_row, "stop_row": start_row + len(frame),
+        "paper_codes": paper_codes, "start_row": first, "stop_row": first + len(frame),
+        "raw_start": pd.Timestamp(times[0]).isoformat(), "raw_end": pd.Timestamp(times[-1]).isoformat(),
         "warnings": notes,
     }
 

@@ -1,4 +1,4 @@
-# Default installation. Keep model serialization compatible with the CUDA build.
+# CPU profile and fallback. Keep model serialization compatible with the CUDA build.
 -r requirements-studio-common.txt
 xgboost-cpu==3.0.5; sys_platform == "linux" or sys_platform == "win32"
 xgboost==3.0.5; sys_platform == "darwin"

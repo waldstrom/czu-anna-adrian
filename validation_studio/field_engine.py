@@ -5,6 +5,7 @@ server. This layer only consumes canonical recordings and writes into a new job.
 """
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 import json
 import os
@@ -21,8 +22,9 @@ from joblib import cpu_count
 from sklearn.metrics import precision_recall_curve
 
 from .engine import _sha, _write_json, default_config
-from .features import effective_sensor_flags, extract_features, feature_spec
+from .features import FeatureBatch, effective_sensor_flags, extract_features, feature_spec
 from .metrics import basic_scores, evaluate
+from .runtime import write_json
 
 MAX_ROWS = 2_000_000
 _GB = 1_000_000_000
@@ -89,6 +91,7 @@ def hardware(probe=False):
     """Report the host inventory separately from evidence of actual CUDA fits."""
     total, available = _memory()
     notes, gpus = [], []
+    profile = os.environ.get("DEER_STUDIO_PROFILE")
     try:
         info = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.free",
                                "--format=csv,noheader"], capture_output=True, text=True,
@@ -101,10 +104,15 @@ def hardware(probe=False):
     result = dict(cpu_threads=cpu_count(), ram_available_gb=round(available / _GB, 2),
                   ram_total_gb=round(total / _GB, 2), gpus=gpus, cuda_ready=None,
                   benchmark_ms={"cpu": None, "cuda": None})
+    if profile in {"cpu", "cuda"}:
+        result.update(profile=profile, setup=os.environ.get("DEER_STUDIO_SETUP_DETAIL", ""))
     if probe:
         result["cuda_ready"] = False
         for device in ("cpu", "cuda"):
-            if device == "cuda" and not gpus:
+            if device == "cuda" and profile == "cpu":
+                notes.append("The CPU environment is active. Restart with --cuda to try GPU acceleration.")
+                break
+            if device == "cuda" and not gpus and profile != "cuda":
                 notes.append("No NVIDIA GPU detected. CPU selected.")
                 break
             try:
@@ -115,8 +123,12 @@ def hardware(probe=False):
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 notes.append(f"{device.upper()} probe failed. {exc}")
                 notes.append(_CUDA_HELP if device == "cuda" else "Check the Studio Python installation.")
+    elif profile == "cpu":
+        notes.append("The CPU environment is active.")
     elif gpus:
         notes.append("NVIDIA hardware detected. Run the benchmark to verify XGBoost CUDA support.")
+    elif profile == "cuda":
+        notes.append("The launcher selected CUDA. Run the benchmark to check the device.")
     else:
         notes.append("CPU selected.")
     result["detail"] = " ".join(notes)
@@ -386,14 +398,59 @@ def _preflight(frame, out, mode, rounds, depth):
     return need
 
 
-def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, device="auto",
-              rounds=80, depth=5, learning_rate=.1, loao=True, threshold=0., log=print):
-    """Fit or apply a model, returning a JSON-safe summary and named exports.
+def _windows(batch, training):
+    meta = batch.meta
+    windows = pd.DataFrame({"animal_id": meta["animal_id"], "session": meta["session_id"],
+                            "samples": meta["samples_per_window"]})
+    unit = "ns" if (meta["window_start_ns"] % 1_000_000).any() else "ms"
+    for name in ("start", "end"):
+        times = meta[f"window_{name}_ns"].to_numpy(dtype="datetime64[ns]")
+        windows[name] = np.datetime_as_string(times, unit=unit)
+    if training:
+        windows["observed"] = batch.y
+    return windows
 
-    The caller must allocate a new output directory. A str model_dir is always
-    a catalogue ID. A Path must point to an application-owned completed job.
+
+def _training_limit(windows, features, classes, params, out):
+    from .field_batches import MAX_TRAIN_WINDOWS
+
+    if windows > MAX_TRAIN_WINDOWS:
+        raise ValueError(f"Over {MAX_TRAIN_WINDOWS:,} labelled seconds. Select fewer training ranges. "
+                         "All animals must fit in one validation analysis.")
+    # All labelled windows participate in the shared fit. Allow space for
+    # concatenation, fold-local median transforms, the booster and OOF tables.
+    nodes = min(2**params["max_depth"], windows) * params["rounds"] * min(classes, 32)
+    need = 256 * 1024**2 + windows * (80 * features + 1800 + 16 * classes) + nodes * 128
+    if need > _memory()[1] * .75:
+        raise ValueError(f"The joint fit needs about {need/_GB:.2f} GB more RAM. Close other applications "
+                         "or select fewer labelled windows without splitting animals across folds.")
+    if shutil.disk_usage(out).free < 64 * 1024**2 + windows * (300 + 110 * classes) + nodes * 96:
+        raise ValueError("Insufficient disk for validation tables and the final model. Free space before retrying.")
+    return need
+
+
+def _training_batch(parts):
+    if len(parts) == 1:
+        return parts.pop()
+    batch = FeatureBatch(pd.concat([p.X for p in parts], ignore_index=True),
+                         np.concatenate([p.y for p in parts]),
+                         pd.concat([p.meta for p in parts], ignore_index=True), {})
+    parts.clear()
+    return batch
+
+
+def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, device="auto",
+              rounds=80, depth=5, learning_rate=.1, loao=True, threshold=0., log=print, job=None):
+    """Read a single frame or a bounded stream of recording sections.
+
+    Inference consumes one section at a time. Training retains only labelled
+    feature windows and fits each animal fold over the entire collection.
+    The caller must allocate a new output directory and select a trusted
+    model ID (str) or an application-owned completed training directory (Path).
     """
     from . import __version__
+    from .field_batches import Exports, Section
+    from .field_jobs import trace
     import xgboost as xgb
 
     started = perf_counter()
@@ -403,24 +460,42 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
     if (type(rounds) is not int or not 1 <= rounds <= 500 or type(depth) is not int
             or not 1 <= depth <= 10 or not .001 <= learning_rate <= 1 or not 0 <= threshold <= 1):
         raise ValueError("Use 1–500 rounds, depth 1–10, learning rate 0.001–1 and confidence 0–1.")
-    need = _preflight(frame, out, mode, rounds, depth)
-    log(f"{len(frame):,} samples · estimated working memory {need/_GB:.2f} GB")
     if (out / "model.ubj").exists() or (out / "analysis.json").exists():
         raise ValueError("Choose a fresh job directory to preserve previous results.")
-    base = None if mode == "training" else _load(model_dir)
-    cfg = _config(base, use_mag, frame["animal_id"].nunique())
-    rows = _rows(frame, cfg, mode == "inference")
-    warnings = []
+    training = mode != "inference"
+    warnings, skipped = [], []
 
     def warn(message):
         warnings.append(message)
         log(message)
 
-    segments = rows["_segment"].nunique()
-    if segments > 5000:
-        raise ValueError("Over 5,000 continuous segments. Check clock gaps and split recordings into smaller jobs.")
-    log(f"Computing VeDBA and features in 1 s elapsed windows · {segments:,} continuous segment(s)")
-    last_update = perf_counter()
+    stream = [Section(frame)] if isinstance(frame, pd.DataFrame) else frame
+    base = None if mode == "training" else _load(model_dir)
+    cfg = _config(base, use_mag, 1)
+    selected = "cpu"
+    if device != "cpu" and not (device == "auto" and os.environ.get("DEER_STUDIO_PROFILE") == "cpu"):
+        log("Checking the available device in a separate process")
+        inventory = hardware(probe=True)
+        if inventory["cuda_ready"]:
+            selected = "cuda"
+        elif inventory["gpus"] or device == "cuda" or inventory.get("profile") == "cuda":
+            warn(inventory["detail"])
+    params = dict(device=selected, nthread=cfg["tuning"]["threads"], seed=42, tree_method="hist",
+                  rounds=rounds, max_depth=depth, learning_rate=learning_rate)
+    log(f"Using {selected.upper()} · {params['nthread']} CPU threads")
+
+    def compute(batch, classes):
+        try:
+            return _compute(batch, mode, base, classes, loao, params, log)
+        except (xgb.core.XGBoostError, RuntimeError, OSError) as error:
+            if params["device"] != "cuda":
+                raise
+            warn(f"CUDA failed. {str(error)[:350]} {_CUDA_HELP} Retrying "
+                 + ("all fits on CPU." if training else "this and subsequent batches on CPU."))
+            params["device"] = "cpu"
+            return _compute(batch, mode, base, classes, loao, params, log)
+
+    last_update = started
 
     def feature_progress():
         nonlocal last_update
@@ -429,83 +504,121 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
             last_update = now
             log(f"Extracting features · {now - started:.0f} s elapsed · {_memory()[1]/_GB:.1f} GB RAM free")
 
-    batch = extract_features(rows, cfg, check_cancel=feature_progress)
-    if batch.X.empty:
-        raise ValueError("No complete one-second windows. Check continuity and, for training, "
-                         "supply consistent behaviour labels for complete seconds.")
-    omitted = set(rows["_animal"]) - set(batch.meta["animal_id"])
-    if omitted:
-        warn(f"{len(omitted)} animals had no eligible windows. Check labels and segment lengths.")
-    del rows
-    classes = base["classes"] if mode == "inference" else np.unique(batch.y).tolist()
-    if not 2 <= len(classes) <= 32:
-        raise ValueError(f"Found {len(classes)} classes after filtering. Training requires 2–32 "
-                         "behaviours with complete labelled seconds. Check labels and range assignments.")
-    if mode == "finetune":
-        warn("Continuing a previous fit. No independent validation is reported for fine-tuning.")
-    if mode != "inference":
-        log(f"Excluded {batch.diagnostics['transition_windows_dropped']:,} mixed-label "
-            f"and {batch.diagnostics['unlabelled_windows_dropped']:,} unlabelled windows")
-    log(f"{len(batch.y):,} eligible windows · {batch.X.shape[1]} candidate features")
-    selected = "cpu"
-    if device != "cpu":
-        log("Checking the available device in a separate process")
-        inventory = hardware(probe=True)
-        if inventory["cuda_ready"]:
-            selected = "cuda"
-        elif inventory["gpus"] or device == "cuda":
-            warn(inventory["detail"])
-    params = dict(device=selected, nthread=cfg["tuning"]["threads"], seed=42, tree_method="hist",
-                  rounds=rounds, max_depth=depth, learning_rate=learning_rate)
-    log(f"Using {selected.upper()} · {params['nthread']} CPU threads")
-    try:
-        model, proba, metrics = _compute(batch, mode, base, classes, loao, params, log)
-    except (xgb.core.XGBoostError, RuntimeError, OSError) as error:
-        if selected != "cuda":
-            raise
-        warn(f"CUDA failed. {str(error)[:350]} {_CUDA_HELP} Restarting this analysis on CPU.")
-        params["device"] = "cpu"
-        model, proba, metrics = _compute(batch, mode, base, classes, loao, params, log)
-
-    log("Writing features and analysis exports")
-    meta = batch.meta
-    windows = pd.DataFrame({"animal_id": meta["animal_id"], "session": meta["session_id"],
-                            "samples": meta["samples_per_window"]})
-    unit = "ns" if (meta["window_start_ns"] % 1_000_000).any() else "ms"
-    for name in ("start", "end"):
-        times = meta[f"window_{name}_ns"].to_numpy(dtype="datetime64[ns]")
-        windows[name] = np.datetime_as_string(times, unit=unit)
-    if mode != "inference":
-        windows["observed"] = batch.y
-    pd.concat([windows, batch.X], axis=1).to_csv(out / "features.csv.gz", index=False,
-        compression={"method": "gzip", "compresslevel": 1}, chunksize=2000)
-    pd.DataFrame(feature_spec(cfg)).to_csv(out / "feature_definitions.csv", index=False)
-    files = ["analysis.json", "features.csv.gz", "feature_definitions.csv"]
+    parts, animals, labelled = [], set(), set()
+    total = batches = rows_seen = peak = 0
+    histogram = Counter()
+    metrics = None
     charts = {"classes": [], "importance": []}
-    bouts = pd.DataFrame()
-    counts = pd.Series(batch.y).value_counts()
-    if proba is not None:
-        pred, bouts = _predictions(windows, proba, classes, threshold)
-        pred.to_csv(out / "predictions.csv", index=False)
-        bouts.to_csv(out / "bouts.csv", index=False)
-        files += ["predictions.csv", "bouts.csv"]
-        counts = pred["label"].value_counts()
-    if metrics:
-        if any(f["missing_train_classes"] for f in metrics["folds"]):
-            warn("Some classes were absent in a training fold. Their held-out probability is zero. See folds.csv.")
-        charts["classes"] = _export_scores(out, batch, proba, classes, metrics)
-        files += ["performance.json", "folds.csv", "precision_recall.csv"]
     parent = base["parent"] if base else None
-    if mode != "inference":
-        charts["importance"] = _save(out, model, cfg, params, parent)
-        files += ["model.json", "model.ubj", "gain.csv"]
-    summary = dict(mode=mode, windows=len(batch.y), classes=classes, device=params["device"],
+    diagnostics = {}
+    warned_seam = False
+    classes = [] if training else base["classes"]
+    with Exports(out, job) as exports:
+        for section in stream:
+            core = section.core()
+            if section.resampled_seam and not warned_seam:
+                warn("Parts of a long recording were resampled separately. Interpolation and filtering "
+                     "can change values near joins. Native clocks retain their original samples.")
+                warned_seam = True
+            rows_seen += len(core)
+            source = section.name or "Recording"
+            animals.update(core.animal_id.astype(str).unique())
+            if len(section.data) >= 5:
+                need = _preflight(section.data, out, mode, rounds, depth)
+                peak = max(peak, need)
+                log(f"{source} · {len(core):,} samples · estimated batch memory {need/_GB:.2f} GB")
+                try:
+                    rows = _rows(section.data, cfg, not training)
+                except ValueError as exc:
+                    raise ValueError(f"{source}. {exc}") from exc
+                if section.anchor is not None:
+                    # Keep the original grid and annotation identities, even
+                    # when context windows overlap across internal cuts.
+                    rows["_segment_start_ns"] = section.anchor
+                    if training and "_annotation_id" in section.data:
+                        rows["_bout"] = section.data["_annotation_id"].to_numpy()
+                batch = extract_features(rows, cfg, check_cancel=feature_progress)
+                del rows
+                section.trim(batch)
+            else:
+                batch = None
+            if batch is None or batch.X.empty:
+                skipped.append({"source": source, "session": str(core.session.iat[0]) if len(core) else "",
+                                "rows": len(core), "reason": "No complete eligible one-second windows"})
+                log(f"{source} · no eligible windows in this section")
+                if section.stop is None:
+                    exports.close_session()
+                continue
+            batches += 1
+            total += len(batch.y)
+            histogram.update(batch.meta.samples_per_window.value_counts().to_dict())
+            diagnostics = batch.diagnostics
+            log(f"Batch {batches} · {len(batch.y):,} eligible windows · {total:,} total")
+            windows = _windows(batch, training)
+            exports.write_features(windows, batch.X)
+            if training:
+                if job and batches == 1:
+                    write_json(out / "trace.json", trace(core))
+                labelled.update(np.unique(batch.y).tolist())
+                peak = max(peak, _training_limit(total, batch.X.shape[1], len(labelled), params, out))
+                batch.meta = batch.meta[["animal_id", "session_id", "samples_per_window",
+                                         "window_start_ns", "window_end_ns", "bout_ids"]].copy()
+                batch.diagnostics = {}
+                parts.append(batch)
+            else:
+                _, proba, _ = compute(batch, classes)
+                exports.write_predictions(*_predictions(windows, proba, classes, threshold), section)
+            del batch, core, windows
+
+        if total == 0:
+            raise ValueError("No complete one-second windows. Check continuity and, for training, "
+                             "supply consistent behaviour labels for complete seconds.")
+        if skipped:
+            warn(f"{len(skipped):,} sections had no eligible windows. See skipped.csv.")
+            pd.DataFrame(skipped).to_csv(out / "skipped.csv", index=False)
+        if training:
+            classes = sorted(labelled)
+            if not 2 <= len(classes) <= 32:
+                raise ValueError(f"Found {len(classes)} classes after filtering. Training requires 2–32 "
+                                 "behaviours with complete labelled seconds. Check labels and range assignments.")
+            batch = _training_batch(parts)
+            eligible = set(batch.meta.animal_id)
+            if animals - eligible:
+                warn(f"{len(animals - eligible)} animals had no eligible windows. Check labels and segment lengths.")
+            cfg["expected_animals"] = cfg["validation"]["n_splits"] = len(eligible)
+            observed = batch.meta[["animal_id"]].assign(label=batch.y).groupby(
+                ["animal_id", "label"]).size().reset_index(name="seconds")
+            observed["fraction"] = observed.seconds / observed.groupby("animal_id").seconds.transform("sum")
+            observed.to_csv(out / "reference_time_budgets.csv", index=False)
+            if mode == "finetune":
+                warn("Continuing a previous fit. No independent validation is reported for fine-tuning.")
+            model, proba, metrics = compute(batch, classes)
+            if metrics:
+                if any(f["missing_train_classes"] for f in metrics["folds"]):
+                    warn("Some classes were absent in a training fold. Their held-out probability is zero. See folds.csv.")
+                charts["classes"] = _export_scores(out, batch, proba, classes, metrics)
+                for start in range(0, total, 50_000):
+                    sl = slice(start, start+50_000)
+                    sub = FeatureBatch(batch.X.iloc[sl], batch.y[sl], batch.meta.iloc[sl].reset_index(drop=True), {})
+                    exports.write_predictions(*_predictions(_windows(sub, True), proba[sl], classes, threshold),
+                                              more=start+50_000 < total)
+            charts["importance"] = _save(out, model, cfg, params, parent)
+        result = exports.finish()
+        if training and not metrics:
+            result["counts"] = pd.Series(batch.y).value_counts().to_dict()
+    pd.DataFrame(feature_spec(cfg)).to_csv(out / "feature_definitions.csv", index=False)
+    files = sorted([p.name for p in out.iterdir() if p.is_file()] + ["analysis.json"])
+    summary = dict(mode=mode, windows=total, classes=classes, device=params["device"],
                    elapsed_s=round(perf_counter()-started, 3), warnings=warnings, metrics=metrics,
-                   counts=counts.to_dict(), bouts=bouts.head(300).to_dict("records"),
-                   bout_count=len(bouts), files=files, threshold=threshold, charts=charts)
+                   files=files, threshold=threshold, charts=charts, rows=rows_seen, batches=batches,
+                   skipped=skipped, **result)
+    if batches > 1:
+        diagnostics = {"scope": "All emitted targets, excluding repeated context",
+                       "raw_rows": rows_seen, "windows": total, "sample_count_histogram": dict(histogram),
+                       "timestamp_policy": cfg["timestamp_policy"], "supplied_vedba_used": False}
     _write_json(out / "analysis.json", dict(summary, parent=parent, studio_version=__version__,
-                xgboost_version=xgb.__version__, estimated_memory_bytes=need,
-                device_requested=device, features=cfg["features"], diagnostics=batch.diagnostics,
+                xgboost_version=xgb.__version__, estimated_memory_bytes=peak,
+                device_requested=device, features=cfg["features"], diagnostics=diagnostics,
                 probability_columns={f"probability_{i}": label for i, label in enumerate(classes)}))
     log(f"Completed in {summary['elapsed_s']:.2f} s")
     return summary

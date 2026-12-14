@@ -1,4 +1,4 @@
-# Deer Studio · v2.0.0
+# Deer Studio · v2.1.0
 
 Apply red deer behaviour models to collar recordings, train a classifier for your own animals and inspect the evidence behind each prediction. The app runs in a local browser on Windows, Linux and macOS. Recordings and model fits stay on your computer.
 
@@ -11,9 +11,9 @@ Apply red deer behaviour models to collar recordings, train a classifier for you
 1. Install **64-bit Python 3.12**. Download the project using **Code → Download ZIP** and extract it.
 2. On **Windows**, double-click `launch_validation_studio.bat`. On **Linux or macOS**, open a terminal in the extracted folder and run `bash launch_validation_studio.sh`. Leave the terminal open. The first launch installs the dependencies.
 3. Select **Run inference** on the included [TXT recording](example_data/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Select **Export results** for the predictions, probabilities, bouts and feature tables.
-4. Open **Paper Example** to see the difference when this deer is left out of training. Open **Evaluation** to compare models across all seven deer.
+4. Open **Paper Example** to see the complete trial. Select a class definition, compare animal scores, then choose a model and a recording to inspect held-out bouts. Open **Evaluation** for PR curves, class scores and predictor importance.
 
-A CPU is sufficient. The [installation guide](docs/install.md) covers optional NVIDIA acceleration with `--cuda`, hardware checks, the local benchmark and CPU fallback. The **Console** shows progress and diagnostics. Return to **Run history** to reopen results.
+On Windows x64 and Linux x86-64 the [launcher](docs/install.md) automatically checks for NVIDIA hardware, installs a separate GPU-enabled XGBoost environment when detected and verifies a CUDA fit and prediction. CPU fallback is automatic. macOS uses CPU. The **Console** shows progress and diagnostics. Return to **Run history** to reopen results.
 
 ## Which model should I use?
 
@@ -38,16 +38,26 @@ The highest accuracy and highest macro F1 favour different models. Accuracy give
 
 | Workspace | What you can do |
 |---|---|
-| **Inference** | Import multiple DDMT CSV, TSV, TXT, COL or [supported Wildbyte binary recordings](docs/recordings.md#wildbyte-and-ddmt-binary-files). Inspect VeDBA, choose a model, review bouts per session and export time budgets per animal. |
+| **Inference** | Read a whole folder or individual DDMT CSV, TSV, TXT, COL or [supported Wildbyte binary recordings](docs/recordings.md#wildbyte-and-ddmt-binary-files). Inspect VeDBA, choose a model, review bouts per session and export time budgets per animal. |
 | **Training** | Assign files or original row ranges to biological IDs. Fit XGBoost with optional leave-one-animal-out validation. Continue a saved fit with additional labelled data. |
 | **Evaluation** | Explore held-out predictions, class performance, precision–recall curves, variable importance, uncertainty and differences among animals. Compare fixed-setting local training with its own animal holdouts. |
-| **Paper Example** | Inspect the single DT1 example and its [2,376 held-out test predictions](models/paper_example.csv). The deployment model shown in Inference includes this animal in training. |
+| **Paper Example** | Compare all [300 model and recording combinations](models/paper_series.csv). Inspect observed and predicted bouts for each file, export a timeline and replay the [raw DT1 example](example_data/). |
 
 **Timing matters.** The importer keeps the measured clock when a continuous recording averages **9–11 Hz**, including normal Wildbyte jitter. Only more distant rates are resampled to 10 Hz. The original 15 recordings averaged 10.388 Hz across observed intervals. Using native times reproduced every held-out class decision from all four model variants. A forced 10 Hz grid changed about 2.3–2.5% of decisions. [Sampling check](models/sampling.csv)
 
 Original acceleration axes are required. Magnetometry and supplied VeDBA are optional. The app derives VeDBA and the ordered model features within recording boundaries. Binary support is experimental and limited to tested layouts. Compare a short interval with a calibrated DDMT export first.
 
-Start with one deployment. The app checks file size, row count, free RAM and disk space. A desktop analysis accepts up to two million prepared samples. [Split larger recordings](docs/recordings.md) and retain the same biological ID for all deployments of an animal.
+### Process a folder
+
+Choose **Files or folder → Choose folder** in Inference or Training. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report**, review IDs and start a single analysis. **Run history → Saved imports** reopens the group.
+
+A desktop import accepts up to 1,024 recordings, 2 GiB per file and 8 GiB total. A job can analyse up to 50 million prepared samples, subject to RAM and disk availability. [Import guide and limits](docs/recordings.md#oversized-recordings)
+
+### Explore the full study
+
+![Study comparison across seven animal holdouts in Deer Studio](docs/images/deer-paper.png)
+
+The **Paper Example** view covers all 15 recordings and all 20 candidates offline. [Recording summaries](models/paper_series.csv) include per-class time budgets and bout counts. [Paired timelines](models/paper_series.json) preserve every scored interval and the gaps in between. One original TXT is included for testing the inference workflow.
 
 ## Reproduce the study
 

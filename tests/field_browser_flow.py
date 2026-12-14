@@ -110,10 +110,62 @@ def test_flow(page, url):
     navigate("paper")
     page.locator(".paper-chart").wait_for()
     wait_for('document.querySelector(".paper-chart").naturalWidth > 0')
+    page.locator("#paper-session").wait_for()
+    assert page.locator(".scorecell").count() == 70
+    assert page.locator(".record-list tbody tr").count() == 15
+    assert page.locator("#paper-model option").count() == 20
+    page.locator("#paper-task").select_option("7")
+    page.locator("#paper-metric").select_option("accuracy")
+    click("paper-model-motion-random_forest")
+    click("paper-view-14")
+    assert page.locator("#paper-session").input_value() == "14"
+    assert page.locator(".trial-time svg path").count() == 14
+    with page.expect_download() as export:
+        click("series-export")
+    timeline = pd.read_csv(export.value.path())
+    assert timeline.duration_seconds.sum() == page.evaluate("state.series.sessions[14].windows")
+    assert set(timeline.animal) == {"DT7"} and set(timeline.model) == {"motion-random_forest"}
+    page.locator("#paper-model").select_option("motion-6")
+    page.locator("#paper-session").select_option("2")
+    assert "42.93%" in page.locator("#record-focus").inner_text()
     click("eval-motion-6")
     for option in page.locator("#evaluate optgroup").first.locator("option").all():
         page.locator("#evaluate").select_option(option.get_attribute("value"))
         assert page.locator(".pr polyline").count() in (6, 7)
+    page.goto(url, wait_until="networkidle")
+    assert page.evaluate("state.device") == "auto"
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        for i in (1, 2):
+            parent = root / f"Deer-{i}"
+            parent.mkdir()
+            (parent / "record.csv").write_bytes(recording(i, "96ms", 800)["buffer"])
+        (root / "notes.md").write_text("Ignore")
+        (root / "invalid.txt").write_text("Unrelated")
+        (root / "repeat.csv").write_bytes((root / "Deer-1/record.csv").read_bytes())
+        click("upload")
+        page.locator("#folder").set_input_files(root)
+        page.locator("#folder-ids").check()
+        with page.expect_response(lambda r: "invalid.txt" in r.url) as rejected:
+            click("import")
+        page.locator(".import-note").wait_for()
+        assert rejected.value.status == 422
+        # Chromium also logs the expected HTTP failure for the unrelated TXT.
+        errors[:] = [e for e in errors if "the server responded with a status of 422" not in e]
+        check_complete()
+        assert "3 skipped" in page.locator(".import-note").inner_text()
+        assert page.evaluate("state.ranges.map(r=>r.animal)") == ["Deer-1", "Deer-2"]
+        click("report")
+        with page.expect_download() as report:
+            click("download-report")
+        assert "Identical sensor data" in report.value.path().read_text()
+        page.keyboard.press("Escape")
+        page.reload(wait_until="networkidle")
+        page.evaluate("location.hash='history'")
+        page.locator('[data-action^="collection-"]').first.click()
+        wait_for("state.ranges.length===2 && state.page==='inference'")
+        assert page.evaluate("state.ranges.map(r=>r.animal)") == ["Deer-1", "Deer-2"]
+        print("PASS folder import, duplicate handling, report and saved selection", flush=True)
     page.set_viewport_size({"width": 390, "height": 844})
     for key in ["paper", "inference", "training", "evaluation", "history", "setup"]:
         page.evaluate("k=>location.hash=k", key)

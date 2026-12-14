@@ -1,14 +1,22 @@
 # Importing collar recordings
 
-Try **Inference → Import files → Use paper example** to inspect [a DDMT text export](../example_data/032_DT1_3.txt). Review the trace, sample count, inferred rate and recording dates before running a model. The supplied file covers one deer and is suitable for trying prediction. Leave-one-animal-out validation requires multiple independent individuals.
+Try **Inference → Files or folder → Use paper example** to inspect [a DDMT text export](../example_data/032_DT1_3.txt). Review the trace, sample count, inferred rate and recording dates before running a model. The supplied file covers one deer and is suitable for trying prediction. Leave-one-animal-out validation requires multiple independent individuals.
 
 ## Prepare your own files
 
 1. Export the original acceleration axes in **g**. Keep the collar orientation and axis signs consistent across deployments. Inspect a stationary interval to check whether acceleration magnitude is close to 1 g. An already smoothed export can change model behaviour.
 2. Include the three magnetic axes if recorded. Verify the same axis order, units and calibration as the training data. For acceleration alone, choose **Relative posture** or train an acceleration-only model. Remove unused magnetic columns entirely. Do not fill them with zeros.
 3. Include the most precise timestamps available, ideally milliseconds. Leave **Source Hz** blank to use the measurements. If no timestamps exist, enter the known **source** rate. This generates a relative clock starting on 1 January 1970, with no evidence of actual dates, gaps or clock drift.
-4. Select one or more files with the same import settings. Open **Recordings & animal IDs** to review the audit and download the prepared CSV. Each recording keeps a separate session. Assign the same animal ID across all files from one individual, even if the animal wore different collars.
-5. If the same logger recorded different animals in succession, choose **Split**, enter the original row ranges and assign each animal. In the browser, both endpoints count, the first measurement is row 1, and the header is excluded. After importing a subset, row 1 refers to its first selected measurement. Overlapping ranges of the same source cannot be assigned twice. The analysis prepares each range independently before filtering.
+4. In **Inference** or **Training**, open **Files or folder**. Use **Choose files** for individual recordings or **Choose folder** to include its subfolders. Relative paths remain visible in the app. Hidden and unsupported files are skipped.
+5. For a folder such as `Study/DT1/May.txt`, enable **Use the immediate subfolder as the animal ID** if `DT1` is the biological individual. This fills missing IDs only. A folder organised by date, site or logger number is unsuitable for this option. Use the same ID for one animal across files and collars.
+6. Open **Source rate, row interval & binary settings** when needed. These settings apply to every file selected together. Choose **Import files**. The progress indicator reports the current file and received bytes or prepared rows. **Stop after file** keeps successful imports.
+7. Check **Last import → Import report** for the prepared files, part counts, rates, warnings and skipped files. **Download report** saves the JSON record. Duplicate file contents with overlapping selected rows are excluded even if the filenames differ. The report and audit contain study paths and identifiers, so check them before sharing.
+8. In **Review data & ranges**, review the animal IDs and download the audit or prepared CSV for each part. If an animal ID is missing, enter it and choose **Use ID for all parts** when the whole recording belongs to one animal.
+9. If the same logger recorded different animals in succession, choose **Split**, enter the original row ranges and assign each animal. Row numbers in the browser always refer to the original file, even after importing a subset. Both endpoints count and the first measurement is row 1, excluding the header. For example, use 1–3200 for one deer and 3201–6400 for the next. Each manual range is processed separately to keep its filtering and model context within that range.
+
+**Run history → Saved imports → Select all** reopens a folder or group of recordings in import order, including all its available parts. Use the saved analysis above it to recover any later changes to ranges and animal IDs.
+
+![Selecting the complete 15-file study folder in the local import dialog](images/deer-folder-import.png)
 
 ### Columns
 
@@ -71,12 +79,17 @@ All 3,392,375 records from the original 15 files were within the accepted range 
 
 ## Oversized recordings
 
-The browser accepts up to 64 files and 512 MiB per batch, subject to a **128 MiB limit per file**. A selection may contain up to one million source rows and one million prepared rows. Use shorter intervals when upsampling. A run accepts up to two million prepared rows, subject to available memory.
+**Studio divides large recordings automatically.** Choose the original file or folder in the browser. Studio saves the source in temporary local storage and prepares manageable parts. The original file is unchanged. A failed recording contributes no partially prepared parts. Successful files in the same import remain available.
 
-For a large recording, first try exporting separate deployments or days from DDMT. To split a plain delimited file locally, run the following command from the repository root in the Studio Python environment. Replace the input name and use a new output directory.
+| Scope | Limit |
+|---|---|
+| Import | Up to 1,024 supported files, 2 GiB each and 8 GiB total |
+| Internal part | Up to 128 MiB, one million selected source rows and one million prepared rows |
+| Analysis | Up to 2,048 ranges, 50 million prepared samples and 20,000 continuous segments |
+| Training | Up to one million labelled windows, subject to memory availability |
 
-```bash
-python -m validation_studio.recordings large.txt parts --rows 250000
-```
+Keep at least 1 GiB free **in addition to** storage for the temporary upload, local source copies, prepared tables, compressed CSVs and results. Large selections can require several times the original file size. If you reach a job limit, use **Review data & ranges** to select fewer recordings or use **First data row** and **Last data row** on import. For a single file above 2 GiB, export a shorter recording from DDMT first.
 
-Each part preserves the header and original lines. The filename records its first data row. Keep the same individual ID across parts. Splits create boundaries, so centred feature windows near each edge may lose context. For files without timestamps, every separate part starts its own relative clock. For binary recordings, split in DDMT.
+The audit records the original file SHA-256, part index and count, source row bounds and a checksum of the local part. JSON uses zero-based, half-open bounds. For a full single recording, a null `source_stop` means the end of the file. For example, the browser range 1–3200 corresponds to JSON `source_start` 0 and `source_stop` 3200.
+
+**Keep consecutive parts together and in order.** The analysis can carry the elapsed-time window grid and surrounding model context across adjacent full parts of the same continuous recording and animal. A removed part, new ID, clock break or manual range creates a boundary. For low-rate inputs a normal interval spanning two consecutive parts can be interpolated at analysis time. Separate per-part CSVs and previews omit this interval. Rate detection, anti-alias filtering and resampling run within each part, so border values can differ from a single pass through the entire file. No model context is shared between distinct recordings.

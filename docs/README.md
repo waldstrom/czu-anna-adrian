@@ -34,9 +34,11 @@ Set `STUDIO_CHROME` to use an installed Chromium browser. The older offline revi
 
 ### Verification on 14 December 2026
 
-On Linux, a fresh Git archive without the original training directory passed **578 tests** in five batches, plus 10 subtests. The Chromium workflow above also passed, including reapplying the locally fine-tuned model and viewing all 20 study candidates.
+On Linux, a fresh Git archive without the original training directory passed **617 tests** in five batches, plus 10 subtests. The Chromium workflow above also passed, including a nested folder with missing IDs, repeated content and an invalid TXT, reopening a saved import, applying the locally fine-tuned model and exporting a held-out study timeline.
 
-We requested CUDA twice for the six-class Motion example. The optional CUDA installation used a Tesla V100. The CPU-only installation reported why CUDA was unavailable and completed the job on CPU. Both returned the same 4,749 window times and labels, with 287 bouts. The largest absolute difference in class probability was 0.00000012.
+In a separate end-to-end check, we imported a 144 MB synthetic recording with 1,000,050 samples at a declared 10.4 Hz. The browser automatically prepared two parts. With no launcher flags, the NVIDIA installation ran inference on the GPU, preserving one continuous recording and producing all 96,158 complete seconds. The [15-file study folder](field-engine.md#resource-use) completed both inference and grouped training.
+
+We requested CUDA twice for the six-class Motion example. The GPU installation used a Tesla V100. The CPU-only installation reported why CUDA was unavailable and completed the job on CPU. Both returned the same 4,749 window times and labels, with 287 bouts. The largest absolute difference in class probability was 0.00000012.
 
 Windows and macOS setup logic was tested with simulated platform settings. Native launches on those systems and checks of [binary layouts](recordings.md#wildbyte-and-ddmt-binary-files) against field recordings remain outstanding. For the separate scientific validation on unseen animals, see the [FULL results](full-cv.md).
 
