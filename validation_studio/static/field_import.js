@@ -132,6 +132,13 @@ async function importFiles() {
   if ($("#rate").value) params.set("rate", $("#rate").value);
   if ($("#to").value) params.set("stop", $("#to").value);
   params.set("folder_ids", $("#folder-ids").checked);
+  return prepareQueue(selection, params);
+}
+
+async function prepareQueue(selection, params, studyTarget = null) {
+  if (state.importing || state.active) throw Error("Wait for the active job to finish.");
+  const previous = state.ranges;
+  if (studyTarget) state.ranges = [];
   params.set("collection", crypto.randomUUID().replaceAll("-", ""));
   const batch = { stop: false };
   state.importing = batch;
@@ -185,6 +192,7 @@ async function importFiles() {
   }, 1500);
   try {
     progress("Importing recordings…");
+    $("#progress").scrollIntoView({ block: "nearest" });
     for (; current < queue.length; current++) {
       const file = queue[current],
         path = filePath(file);
@@ -193,11 +201,12 @@ async function importFiles() {
         continue;
       }
       update();
-      params.set("name", path);
+      if (studyTarget) params.set("study_id", file.studyId);
+      else params.set("name", path);
       try {
         if (!file.size || file.size > 2 * 1024 ** 3)
           throw Error(!file.size ? "Empty recording." : "Recording exceeds the 2 GiB safety limit.");
-        const received = await api("field/sources?" + params, "POST", file, true);
+        const received = await api("field/sources?" + params, "POST", studyTarget ? undefined : file, true);
         const parts = received.parts || [received];
         if (
           parts.some((s) =>
@@ -238,8 +247,30 @@ async function importFiles() {
     state.importing = null;
     state.lastImport = report;
     progress();
-    await refreshInput();
   }
+  if (studyTarget) {
+    if (report.length !== queue.length || report.some((r) => !r.parts)) {
+      state.ranges = previous;
+      render();
+      importReport();
+      error(
+        Error(
+          "Study selection incomplete. Your previous selection was kept. Check the files below before retrying.",
+        ),
+      );
+      return;
+    }
+    state.model = "motion-6";
+    state.threshold = 0;
+    if (studyTarget === "training") {
+      state.train.mode = "training";
+      state.train.use_mag = true;
+      state.train.loao = new Set(queue.map((f) => f.studyId.split("_")[1])).size > 1;
+    }
+    state.job = null;
+    location.hash = studyTarget;
+  }
+  await refreshInput();
   if (!report.some((r) => r.parts))
     error(
       Error(

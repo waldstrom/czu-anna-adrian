@@ -3,7 +3,7 @@
 **Run the launcher once.** It selects a suitable installation for your computer. All four study models, training and evaluation work on CPU. On Windows and Linux, Studio checks for an NVIDIA graphics card automatically.
 
 1. Install **64-bit Python 3.12** with pip and venv. Get the [Windows installer](https://www.python.org/downloads/windows/) or the [macOS installer](https://www.python.org/downloads/macos/). On Ubuntu or Debian, use your distribution’s Python 3 and install the corresponding `python3-venv` package if needed.
-2. On [GitHub](https://github.com/waldstrom/czu-anna-adrian), choose **Code → Download ZIP**. Extract the entire folder somewhere you can write files, such as Documents. Keep a few GB of free disk space.
+2. On [GitHub](https://github.com/waldstrom/czu-anna-adrian), choose **Code → Download ZIP**. Extract the entire folder somewhere you can write files, such as Documents. Allow about 736 MiB for the extracted project, including all paper recordings and the historical examples. Keep several more GB free for installation, prepared data and exports.
 3. Start the launcher for your system. The first start downloads packages over the internet. Later starts reuse the local [Python environment](https://docs.python.org/3/library/venv.html) unless the requirements change.
 
 | System | Start here |

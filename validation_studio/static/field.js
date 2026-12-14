@@ -751,7 +751,7 @@ function render() {
   }
   if (state.active || state.importing)
     $$(
-      '#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train],#step-content [data-action^="add-"],#step-content [data-action^="collection-"],#step-content [data-action^="open-"],#step-content [data-action^="delete-"],#step-content [data-action="clear-ranges"],#step-content [data-action="sample"]',
+      '#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train],#step-content [data-action^="add-"],#step-content [data-action^="collection-"],#step-content [data-action^="open-"],#step-content [data-action^="delete-"],#step-content [data-action="clear-ranges"],#step-content [data-action="study-files"],#step-content [data-action="sample"]',
     ).forEach((el) => (el.disabled = true));
   if (state.chart) connectTimeline(state.chart.trace, state.chart.result);
 }
@@ -762,6 +762,7 @@ async function click(action) {
     return;
   }
   if (action === "upload") return uploadPanel();
+  if (action === "study-files") return studySources();
   if (action === "series-export") return exportSeries();
   if (action === "report") return importReport();
   if (action === "download-report") return downloadReport();

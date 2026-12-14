@@ -134,7 +134,7 @@ function paperExplorer(m) {
       ["Pooled macro F1", pct(m.macro_f1), "All seven deer"],
     ])}
     ${paperTimeline(s, m)}
-    <div class="downloads">${button("series-export", "Export this timeline", "down")}${button("eval-" + m.id, "PR curves & importance", "chart")}</div>
+    <div class="downloads">${studyLink(s.id + ".txt", "Original TXT")}${button("series-export", "Export this timeline", "down")}${button("eval-" + m.id, "PR curves & importance", "chart")}</div>
   </section>`;
 }
 function exportSeries() {
@@ -152,7 +152,7 @@ function paper() {
     m = currentStudy(state.paperId),
     p = state.preview;
   if (!state.series && !state.loadingPaper && !state.paperError) loadPaperSeries();
-  return `<div class="row intro"><h2>Red deer behaviour · Full cross-validation</h2><span class="tag">Completed · ${time(Math.round(study.elapsed_seconds))}</span></div>
+  return `<div class="row intro"><h2>Red deer behaviour · Full cross-validation</h2><div class="actions"><span class="tag">Completed · ${time(Math.round(study.elapsed_seconds))}</span>${button("study-files", "Study files", "folder", "primary")}</div></div>
    ${metrics([
      ["Recordings", fmt(study.sessions), fmt(study.rows) + " sensor samples"],
      ["Individual deer", study.animals, "Each held out once"],
@@ -176,10 +176,63 @@ function paper() {
      <div class="downloads">${studyLink("timings.csv", "Run times")}${studyLink("provenance.json", "Provenance")}${studyLink("classes.csv", "Class scores")}</div>
    </section>
    <section class="panel paper">
-    <div class="row"><div><span class="smallcap">Try one raw file · DT1</span><h2>${esc(p.audit.name)}</h2></div>
+    <div class="row"><div><span class="smallcap">Worked example · DT1</span><h2>${esc(p.audit.name)}</h2></div>
       <div class="actions">${studyLink(p.audit.name, "Download TXT")}${button("sample", "Try in Inference", "arrow", "primary")}</div></div>
     <p>On this recording, six-class Motion reached 42.93% accuracy and 62.84% macro F1 over 2,376 held-out seconds. It confused Vigilance with Resting for 1,008 seconds. The deployment fit in Inference includes DT1 in training and can give different predictions.</p>
     <img class="paper-chart" src="/api/field/study/paper_example.png" alt="Recorded acceleration, annotations and held-out six-class Motion predictions for the DT1 example">
     ${studyLink("paper_example.csv", "Example predictions & probabilities")}
    </section>`;
+}
+
+async function studySources() {
+  if (state.importing || state.active) throw Error("Finish the active job before opening a new selection.");
+  const inventory = await api("field/study/recordings.json");
+  if (inventory.run_id !== state.study.run_id || inventory.sessions !== state.study.sessions)
+    throw Error("The included TXT inventory does not match the published study. Check the project files.");
+  const groups = Object.entries(inventory.animals);
+  dialog(
+    "Original study recordings",
+    `
+    <p>Download any original TXT or select whole animals to prepare them locally. Studio checks the file hashes and applies the study event codes.</p>
+    <div class="row archive-toggle"><label class="check"><input type="checkbox" checked id="all-study">All deer</label><small id="study-count" role="status"></small></div>
+    <div class="archive-list">${groups
+      .map(
+        ([animal, group]) => `<div>
+      <label class="check"><input type="checkbox" data-study-animal value="${esc(animal)}" checked>${esc(animal)}</label>
+      <div>${group.recordings.map((r) => studyLink(r.id + ".txt", r.id + ".txt")).join("")}</div>
+      <small>${fmt(group.rows)} rows</small>
+    </div>`,
+      )
+      .join("")}</div>
+    <div class="downloads">${studyLink("recordings.json", "File inventory")}${studyLink("archive.json", "SHA-256")}${studyLink("explanation_revision_data.xlsx", "Event codes")}</div>
+    <p class="note">Preparation replaces the current selection. Saved runs stay available. Training uses local settings. To repeat the nested study, use <a href="/overnight.html">Validation Studio</a> and the protocol in <code>docs/full-cv.md</code>.</p>
+    <div class="actions"><button id="study-inference">${icon("wave")}Open in Inference</button>
+    <button class="primary" id="study-training">${icon("layers")}Prepare for Training</button></div>`,
+  );
+  const checks = $$("[data-study-animal]"),
+    all = $("#all-study");
+  const entries = () =>
+    checks.filter((el) => el.checked).flatMap((el) => inventory.animals[el.value].recordings);
+  function selection() {
+    const selected = entries();
+    const n = checks.filter((el) => el.checked).length;
+    $("#study-count").textContent =
+      `${n} deer · ${selected.length} ${selected.length === 1 ? "file" : "files"} · ${sizeText(selected.reduce((total, r) => total + r.bytes, 0))}`;
+    all.indeterminate = n > 0 && n < groups.length;
+    all.checked = n === groups.length;
+    $("#study-training").disabled = $("#study-inference").disabled = !n;
+  }
+  all.onchange = () => {
+    for (const el of checks) el.checked = all.checked;
+    selection();
+  };
+  for (const el of checks) el.onchange = selection;
+  selection();
+  for (const target of ["inference", "training"]) {
+    $("#study-" + target).onclick = () => {
+      const queue = entries().map((r) => ({ name: r.id + ".txt", size: r.bytes, studyId: r.id }));
+      if (queue.length)
+        prepareQueue({ files: queue, allowed: queue }, new URLSearchParams(), target).catch(error);
+    };
+  }
 }

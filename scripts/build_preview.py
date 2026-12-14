@@ -17,6 +17,6 @@ if __name__ == "__main__":
     keep = ("windows", "classes", "counts", "bouts", "bout_count", "threshold")
     data = {"model": "motion-6", "audit": {**audit, "sha256": digest(SAMPLE), "name": SAMPLE.name},
             "trace": trace(frame), "result": {key: result[key] for key in keep}}
-    SAMPLE.with_name("preview.json").write_text(
+    (SAMPLE.parent.parent / "preview.json").write_text(
         json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(audit, result["counts"], result["bout_count"], data["trace"]["seconds"], result["bouts"][:1])

@@ -1,6 +1,6 @@
 # Paper comparisons in Deer Validation Studio
 
-From Deer Studio open **Validation Studio**. For the original 15 recordings, [restore the study sources](../example_data/README.md) before starting the queue. Read the [completed FULL results](full-cv.md) without rerunning any fits.
+From Deer Studio open **Validation Studio**. The workbench discovers the [15 original recordings and workbook](../example_data/README.md) in the project automatically. Read the [completed FULL results](full-cv.md) without rerunning any fits.
 
 Choose **Run paper comparisons** for the current continuous recordings. The main action creates a frozen analysis plan. It attempts every quick screen before starting expensive tuning. The launcher runs the queue locally while the tab is closed. Keep the host awake.
 

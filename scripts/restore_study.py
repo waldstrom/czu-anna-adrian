@@ -35,7 +35,7 @@ def restore(name: str, checksum: str):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--legacy", action="store_true", help="Also recover the older identified ZIP")
+    parser.add_argument("--legacy", action="store_true", help="Also check or recover both historical ZIP files")
     args = parser.parse_args()
     manifest = json.loads((ROOT / "example_data/archive.json").read_text())
     try:
