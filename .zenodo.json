@@ -1,7 +1,7 @@
 {
-  "title": "Red Deer Behavior Classification with XGBoost and Validation Studio",
+  "title": "Deer Studio",
   "upload_type": "software",
-  "description": "Local software for multisensor red-deer behavior classification, animal-aware validation, nested XGBoost and Random Forest tuning, and reproducible evaluation reports. This metadata file is preparation for an author-reviewed software archive; it does not establish that a release or DOI exists. Study-specific performance must be generated and verified separately from identified animal data.",
+  "description": "Local analysis software for red deer multisensor recordings. Includes four XGBoost models, leave-one-animal-out evaluation, training, fine-tuning and research exports. Software metadata prepared for author review.",
   "creators": [
     {
       "name": "Meyer, Adrian F.",
@@ -9,12 +9,20 @@
     }
   ],
   "license": "MIT",
-  "keywords": ["red deer", "biologging", "accelerometer", "magnetometer", "XGBoost", "grouped validation"],
+  "keywords": [
+    "red deer",
+    "biologging",
+    "accelerometer",
+    "magnetometer",
+    "XGBoost",
+    "grouped validation"
+  ],
   "related_identifiers": [
     {
       "identifier": "https://github.com/waldstrom/czu-anna-adrian",
       "relation": "isSupplementTo",
       "scheme": "url"
     }
-  ]
+  ],
+  "version": "2.0.0"
 }

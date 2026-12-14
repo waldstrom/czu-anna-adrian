@@ -9,6 +9,8 @@ The browser app runs locally. Start with [installation](install.md) and [recordi
 3. Choose **Run inference**. Check the time series, changes in behaviour and confidence before exporting. The model assigns a known class to every complete window. An unfamiliar behaviour can still receive a high probability.
 4. Optionally set a confidence threshold. If the largest class probability falls below it, the displayed label becomes **Uncertain**. The original prediction and every class probability remain available. This is a review aid. Check calibration on local annotations before using a threshold as evidence of reliability.
 
+With several recordings, select a session above the activity timeline. The time budget below it covers that session. The trace shows sampled values at the VeDBA peaks and troughs of short display intervals. Use the prepared CSV for the complete signal. The bout table and coloured strip show at most 300 bouts in the selected session. The budget includes all bouts for that session. The CSVs cover the full run.
+
 **Bouts** join consecutive prediction windows with the same displayed label within one animal and recording range. Gaps, range boundaries and label changes start new bouts. Start times are inclusive and end times exclusive. Confidence is the arithmetic mean of the largest class probability in each second. These bouts describe the classifier output. They do not establish independent biological events.
 
 ## Train on your own animals
@@ -34,12 +36,19 @@ Continuation keeps the original feature order, class mapping, imputation medians
 - Filtering, signal context and features stay within each animal, session and selected range. The extractor applies a five-sample quadratic Savitzky–Golay filter, estimates static acceleration with a centred two-second mean and computes VeDBA as the length of the remaining three-axis acceleration vector. It recomputes this for each range even when DDMT includes VeDBA. Centred context up to 30 seconds requires future observations, so these are offline predictions.
 - Training with magnetometry uses motion features. Without magnetometry it also uses relative posture. Each fitted model stores its exact schema. Undefined derived features, such as skewness of a constant signal, use the training partition’s median. Entirely undefined columns in that partition are dropped. Raw axes must be finite. Inference ignores any supplied behaviour labels.
 
+## Explore the scores
+
+![Evaluation screen showing held-out predictions, uncertainty intervals, precision–recall and permutation importance](images/deer-evaluation.png)
+
+Select a study comparison or a completed local validation in **Evaluation**. Use the sensor and class definitions to identify the task. The horizontal axis of a precision–recall curve shows how many observed positives were recovered. The vertical axis shows how often a predicted positive was right. Use average precision in the class table to compare full curves for the same class on the same data.
+
 ## Read the exports
 
 | File | Contents |
 | --- | --- |
 | `predictions.csv` | Inference or held-out predictions for complete seconds, input sample count, raw prediction, displayed label, confidence and numbered probability columns. |
 | `bouts.csv` | All predicted bouts, including those beyond the 300-bout result preview. |
+| `time_budgets.csv` | Predicted seconds, bout counts and fraction of eligible predictions per animal and displayed label across sessions. |
 | `analysis.json` | Probability column map, software versions, device, warnings, timing and extraction diagnostics. |
 | `features.csv.gz`, `feature_definitions.csv` | Compressed features before imputation and the definitions for this run. Empty numeric cells indicate undefined features. |
 | `performance.json`, `folds.csv` | Held-out summary, class support, confusion matrix and per-animal results when validation ran. |

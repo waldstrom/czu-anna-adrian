@@ -4,12 +4,9 @@ processed_data/
 
 # Experiment outputs
 experiments/
-helpers/__pycache__/utils.cpython-313.pyc
 processed_data_old/
 processed_data_*/
-*.pyc
 /experiments_cv
-
 
 # Local validation workspace and launcher environment
 .validation_studio/

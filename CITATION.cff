@@ -3,7 +3,8 @@ message: >-
   Please cite the software using these metadata. The associated manuscript is
   in preparation; update its citation when publication details are verified.
 type: software
-title: Red Deer Behavior Classification with XGBoost and Validation Studio
+title: Deer Studio
+version: 2.0.0
 authors:
   - family-names: Meyer
     given-names: Adrian F.
@@ -13,7 +14,7 @@ license: MIT
 abstract: >-
   Local software for multisensor red-deer behavior classification, grouped
   validation, nested model tuning and reproducible evaluation reports.
-  Study-specific performance requires verified data and completed analysis.
+  Includes four XGBoost fits and held-out results from seven animals.
 preferred-citation:
   type: unpublished
   title: "Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach"

@@ -1,0 +1,44 @@
+# Deer Studio history
+
+Versions identify software in the source tree. A version entry alone does not establish a tagged GitHub release or a deposited dataset.
+
+## v2.0.0 · 14 December 2026
+
+- **Inference** opens by default. The browser displays the example data and trained red deer models without requiring a previous experiment. New recordings retain their measured clock near 10 Hz. Users can compare bouts across sessions and export time budgets, features and probabilities.
+- **Training** accepts several labelled recordings or ranges, groups validation by individual, saves reusable models and can append trees to an existing fit. CPU and optional CUDA environments are separate.
+- **Evaluation** includes the completed [FULL study](docs/full-cv.md) and local held-out results. **Paper Example** compares observations and predictions for DT1 with the animal excluded from training.
+- The compact checkout replaces the old demonstration notebook, fitted random-split example and bulk archives with [one original TXT](example_data/README.md) and [four native models](models/README.md). The [previous tree](https://github.com/waldstrom/czu-anna-adrian/tree/d8fb5a154e99b8c4d0dd286dca266c811913f02c) retains the original files.
+
+### Migrating from Validation Studio
+
+Stop the earlier launcher after saving or pausing the current analysis. Back up `.validation_studio/`. Use the same data folder for existing reports. Open **Validation Studio** for the original workbench and saved runs. Desktop jobs have their own `field/` subdirectory. For unfinished analyses, resume with the original compatible version if fingerprint verification requires it.
+
+## Validation Studio milestones
+
+The component used a separate internal version sequence during manuscript review. These versions come from `validation_studio/__init__.py` at the indicated revisions.
+
+| Studio version | December 2026 | Changes |
+|---|---|---|
+| 0.7.0 | 13 | [Sensor and temporal contrasts, animal cache and inference bundles](https://github.com/waldstrom/czu-anna-adrian/commit/6b780ff). Subsequent work added paired tests, recovery of numerical exports and preparation history. |
+| 0.6.0 | 12 | [Experiment workbench](https://github.com/waldstrom/czu-anna-adrian/commit/72ad2e2) with quick screening and grouped background validation |
+| 0.5.0 | 11 | [Resumable overnight revision queue](https://github.com/waldstrom/czu-anna-adrian/commit/cc1bd78) with checkpointed folds |
+| 0.4.0–0.4.2 | 10 | [Manuscript review](https://github.com/waldstrom/czu-anna-adrian/commit/dfc8825), [Windows browser recovery](https://github.com/waldstrom/czu-anna-adrian/commit/70fc2e6) and [independent startup diagnostics](https://github.com/waldstrom/czu-anna-adrian/commit/cfca487) |
+| 0.3.0 | 10 | [Temporal blocks and sensor ablation](https://github.com/waldstrom/czu-anna-adrian/commit/aa878d7) |
+| 0.2.0 | 10 | [Reviewer figure and table packages](https://github.com/waldstrom/czu-anna-adrian/commit/26b2532) |
+| 0.1.0 | 10 | [Initial animal-aware validation and manuscript workflow](https://github.com/waldstrom/czu-anna-adrian/commit/ca1098b) |
+
+## Historical version notes
+
+These notes retain the dates and versions previously recorded in this repository. They are not a verified release chronology.
+
+| Recorded version | Recorded date | Main changes |
+|---|---|---|
+| v1.4.0 | January 8, 2026 | CV reporting, Random Forest comparison and diagnostic tools |
+| v1.3.0 | November 23, 2025 | Inference export toggles and large-file handling |
+| v1.2.0 | September 11, 2025 | Full prediction exports and confidence analysis |
+| v1.1.0 | August 14, 2025 | Chunked inference, plausibility checks and `Other` handling |
+| v1.0.0 | September 2025 | Integrated DDMT inference and model reporting |
+| v0.3.0 | August 14, 2025 | Chunked inference and class exclusion option |
+| v0.2.0 | August 6, 2025 | Ethogram sorting and duration aggregation |
+| v0.1.0 | July 16, 2025 | Parallel feature extraction and configurable feature windows |
+
