@@ -2116,22 +2116,33 @@ button.primary:disabled, button.primary:disabled:hover {
   display: none;
 }
 @container (max-width: 690px) {
-  .sensor-shap .sensor-plot {
+  .sensor-shap:not(.matrix) .sensor-plot {
     display: none;
   }
-  .sensor-compact {
+  .sensor-shap:not(.matrix) .sensor-compact {
     display: block;
-    font-size: 12px;
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
-  .sensor-compact .row {
-    margin: 14px 0 4px;
-    gap: 4px 9px;
+  .sensor-shap .actions {
+    flex-wrap: wrap;
   }
-  .sensor-compact strong {
-    margin-right: auto;
+  .sensor-compact .stack {
+    margin: 12px 0;
+  }
+  .sensor-compact ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  .sensor-compact li {
+    display: flex;
+    justify-content: space-between;
+    gap: 5px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border);
   }
   .sensor-compact .dot {
-    margin-right: 4px;
+    margin-right: 6px;
   }
 }

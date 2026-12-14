@@ -10,6 +10,8 @@ def check_paper_controls(page):
     rows = grid.locator("tbody tr")
     timeline = page.locator("#paper-model")
     algorithm = page.locator("#paper-algorithm")
+    panel = page.locator(".sensor-shap")
+    grouping = panel.locator("#importance-group")
 
     def sort(key):
         grid.locator(f'[data-action="paper-sort-{key}"]').click()
@@ -30,23 +32,50 @@ def check_paper_controls(page):
         assert "75.07%" in rows.first.inner_text() and "74.63%" in rows.first.inner_text()
         assert grid.locator('[data-study-id="motion-6"]').get_attribute("href") == "#method"
 
+    def check_shares(model, group, n_groups, feature_counts=None):
+        assert panel.get_attribute("data-fit") == model
+        grouping.select_option(group)
+        with page.expect_download() as export:
+            panel.locator('[data-action="sensor-csv"]').click()
+        assert export.value.suggested_filename == f"{model}-{group}-shap.csv"
+        with export.value.path().open(encoding="utf-8-sig") as csv_file:
+            shares = list(csv.DictReader(csv_file))
+        classes = {"Foraging", "Resting", "Sleeping", "Vigilance", "Walking"}
+        classes.update({"Fast locomotion"} if model.endswith("-6") else {"Running", "Trotting"})
+        by_class = defaultdict(dict)
+        totals = defaultdict(float)
+        for row in shares:
+            assert row["model"] == model and row["fit"] == "all_deer"
+            name, label = row[group], row["behaviour"]
+            assert name and name not in by_class[label]
+            by_class[label][name] = int(row["features"])
+            percent = float(row["percent"])
+            assert 0 <= percent <= 100
+            totals[label] += percent
+        assert set(by_class) == classes
+        counts = by_class["Foraging"]
+        assert len(counts) == n_groups and all(groups == counts for groups in by_class.values())
+        assert sum(counts.values()) == (107 if "no-mag" in model else 140)
+        if feature_counts:
+            assert sorted(counts.values()) == sorted(feature_counts)
+        assert all(abs(total - 100) < 1e-6 for total in totals.values())
+
     check_default()
-    panel = page.locator(".sensor-shap")
     panel.wait_for()
-    assert panel.get_attribute("data-fit") == "motion-6" and panel.locator("tbody tr").count() == 6
-    grid.get_by_role("button", name="Sensor importance").click()
+    grid.locator('[data-action="sensor-focus"]').click()
+    assert grouping.input_value() == "family"
+    check_shares("motion-6", "family", 12, [21, 21, 7, 18, 18, 9, 10, 12, 6, 6, 8, 4])
+    panel.locator("#importance-style").select_option("matrix")
+    assert panel.locator(".sensor-plot g title").count() == 72
     with page.expect_download() as export:
-        panel.locator('[data-action="sensor-csv"]').click()
-    assert export.value.suggested_filename == "motion-6-sensor-shap.csv"
+        panel.locator('[data-action="predictor-csv"]').click()
     with export.value.path().open(encoding="utf-8-sig") as csv_file:
-        shares = list(csv.DictReader(csv_file))
-    assert len(shares) == 18
-    totals = defaultdict(float)
-    for row in shares:
-        assert row["model"] == "motion-6" and row["fit"] == "all_deer"
-        totals[row["behaviour"]] += float(row["percent"])
-    assert len(totals) == 6 and "Fast locomotion" in totals
-    assert all(abs(total - 100) < 1e-6 for total in totals.values())
+        predictors = list(csv.DictReader(csv_file))
+    assert len(predictors) == 140 * 6
+    assert all(row["family"] == "Cross-scale contrasts" for row in predictors if "_minus_" in row["predictor"])
+    check_shares("motion-6", "scale", 9, [49, 15, 15, 15, 5, 5, 12, 12, 12])
+    check_shares("motion-6", "block", 3, [49, 55, 36])
+    check_shares("motion-6", "sensor", 3, [79, 41, 20])
     sort("mean")
     assert scores(10) == sorted(scores(10))
     sort("name")
@@ -62,7 +91,7 @@ def check_paper_controls(page):
     assert scores(11) == sorted(scores(11), reverse=True)
     assert "77.72%" in rows.first.inner_text()
     algorithm.select_option("random_forest")
-    assert panel.count() == 0
+    assert panel.count() == 0 and grid.locator('[data-action="sensor-focus"]').count() == 0
     assert rows.count() == 1 and timeline.input_value() == "motion-6-random_forest"
     assert timeline.locator("option").count() == 2
     page.locator("#paper-task").select_option("7")
@@ -71,9 +100,13 @@ def check_paper_controls(page):
     assert rows.count() == 9 and column(2) == ["XGB"] * 9
     assert timeline.locator("option").count() == 18
     timeline.select_option("motion")
-    assert panel.get_attribute("data-fit") == "motion" and panel.locator("tbody tr").count() == 7
-    assert "Trotting" in panel.text_content() and "Running" in panel.text_content()
+    check_shares("motion", "family", 12)
+    timeline.select_option("posture-no-mag")
+    check_shares("posture-no-mag", "family", 11)
+    check_shares("posture-no-mag", "scale", 11)
+    check_shares("posture-no-mag", "block", 4, [28, 35, 36, 8])
     timeline.select_option("gait-6")
+    assert panel.count() == 0
     assert page.locator("#paper-task").input_value() == "6"
     assert grid.locator('[data-action="paper-model-gait-6"]').get_attribute("aria-pressed") == "true"
     assert grid.locator('[data-action="paper-model-motion-6"]').get_attribute("aria-pressed") == "false"
@@ -83,6 +116,7 @@ def check_paper_controls(page):
     page.locator("#paper-task").select_option("7")
     grid.get_by_role("button", name="Back to final pick").click()
     check_default()
-    assert panel.get_attribute("data-fit") == "motion-6"
+    assert panel.get_attribute("data-fit") == "motion-6" and grouping.input_value() == "family"
+    assert panel.locator("#importance-style").input_value() == "bars"
     assert page.locator("#paper-session").input_value() == "0"
-    print("PASS algorithm filters, column sorting, recording synchronisation and final pick reset", flush=True)
+    print("PASS importance groupings, algorithm filters, sorting, recording synchronisation and final pick reset", flush=True)
