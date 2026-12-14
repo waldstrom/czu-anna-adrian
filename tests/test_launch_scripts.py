@@ -1,11 +1,36 @@
 """Check installation profiles without changing the test runner's own environment."""
 from pathlib import Path
+import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from scripts import studio_setup as setup
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX shell")
+@pytest.mark.parametrize("candidate", [True, False])
+def test_shell_ignores_nonfunctional_python(tmp_path, candidate):
+    launcher = tmp_path / "launch_validation_studio.sh"
+    launcher.write_bytes((setup.ROOT / launcher.name).read_bytes())
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/studio_setup.py").write_bytes(Path(setup.__file__).read_bytes())
+    env = {**os.environ, "PATH": str(tmp_path), "STUDIO_PYTHON": ""}
+    for name in ("dirname", "python3.12", "python3"):
+        tool = tmp_path / name
+        tool.write_text("#!/bin/sh\n" + ("echo ." if name == "dirname" else "exit 0"))
+        tool.chmod(0o755)
+    if candidate:
+        (tmp_path / "python3.11").symlink_to(sys.executable)
+    result = subprocess.run(["/bin/bash", str(launcher), "--cpu", "--cuda"], cwd=tmp_path,
+                            capture_output=True, text=True, env=env, timeout=20)
+    assert result.returncode == 1
+    if candidate:
+        assert "Using CPython" in result.stdout and "Choose either" in result.stderr
+    else:
+        assert "Install 64-bit Python" in result.stderr
 
 
 def test_cuda_installer_pins_full_xgboost_in_separate_requirements():
@@ -30,12 +55,15 @@ def test_stamp_requires_success_and_covers_shared_dependencies(project, monkeypa
     calls = []
 
     def command(args, **kwargs):
+        if "--probe-venv" in args:
+            return subprocess.CompletedProcess(args, 73, setup.runtime_tag(), "")
         calls.append(args)
         if args[1:3] == ["-m", "venv"]:
             folder = Path(args[3])
             python = folder / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
             python.parent.mkdir(parents=True)
             python.touch()
+            (folder / "pyvenv.cfg").write_text("home = runtime\n")
         if len(calls) == 3:
             raise subprocess.CalledProcessError(1, args)
 
@@ -88,6 +116,8 @@ def launch(monkeypatch, system="win32", arch="AMD64", options=(), *, inventory="
         return subprocess.CompletedProcess(args, 0, result, "")
 
     monkeypatch.setattr(setup.sys, "platform", system)
+    if system == "win32":
+        monkeypatch.setattr(setup.sysconfig, "get_platform", lambda: "win-amd64")
     monkeypatch.setattr(setup.platform, "machine", lambda: arch)
     monkeypatch.setattr(setup, "environment", environment)
     monkeypatch.setattr(setup.subprocess, "run", run)
@@ -182,3 +212,134 @@ def test_legacy_linux_avoids_cpu_only_manylinux_wheel(project, monkeypatch):
     monkeypatch.setattr(setup.platform, "libc_ver", lambda: ("glibc", "2.17"))
     calls, _, detail = launch(monkeypatch, "linux", "x86_64")
     assert calls == [False] and "glibc" in detail
+
+
+@pytest.mark.parametrize("version,exact,compatible", [
+    ((3, 9), 1, 1), ((3, 10), 1, 73), ((3, 11), 1, 73), ((3, 12), 73, 73),
+    ((3, 13), 1, 73), ((3, 14), 1, 73), ((3, 15), 1, 1),
+])
+def test_windows_probe_handshake_has_no_setup_side_effects(project, monkeypatch, version, exact, compatible):
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32", version_info=version, stderr=sys.stderr,
+                        maxsize=2**63-1, implementation=SimpleNamespace(name="cpython")))
+    monkeypatch.setattr(setup.sysconfig, "get_platform", lambda: "win-amd64")
+    monkeypatch.setattr(setup.sysconfig, "get_config_var", lambda _: 0)
+    before = list(project.iterdir())
+    assert setup.main(["--probe-312"]) == exact
+    assert setup.main(["--probe-compatible"]) == compatible
+    assert list(project.iterdir()) == before
+
+
+@pytest.mark.parametrize("problem", ["32bit", "arm", "pypy", "free-threaded", "ensurepip", "venv"])
+def test_unusable_python_fails_both_probes_and_regular_setup(project, monkeypatch, problem):
+    simulated = SimpleNamespace(platform="win32", version_info=(3, 12), stderr=sys.stderr, executable="bad.exe",
+                                maxsize=2**31-1 if problem == "32bit" else 2**63-1,
+                                implementation=SimpleNamespace(name="pypy" if problem == "pypy" else "cpython"))
+    monkeypatch.setattr(setup, "sys", simulated)
+    monkeypatch.setattr(setup.sysconfig, "get_platform", lambda: "win-arm64" if problem == "arm" else "win-amd64")
+    monkeypatch.setattr(setup.sysconfig, "get_config_var", lambda _: int(problem == "free-threaded"))
+    if problem in {"venv", "ensurepip"}:
+        monkeypatch.setitem(sys.modules, problem, None)
+    for switch in ("--probe-312", "--probe-compatible"):
+        assert setup.main([switch]) == 1
+    assert not (project / ".validation_studio").exists()
+    with pytest.raises(SystemExit, match="Python 3.12"):
+        setup.main(["--cpu"])
+    assert "bad.exe" in (project / ".validation_studio/setup.log").read_text()
+    assert not (project / ".validation-venv").exists()
+
+
+def _old_environment(project, cuda):
+    folder = project / (".studio-cuda" if cuda else ".validation-venv")
+    python = folder / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.touch()
+    (folder / "pyvenv.cfg").write_text("home = old-python\n")
+    (folder / "requirements.sha256").write_text("a" * 64)
+    (folder / "keep.csv").write_bytes(b"personal data")
+    return folder, python
+
+
+@pytest.mark.parametrize("cuda", [False, True])
+@pytest.mark.parametrize("issue", ["version", "architecture", "broken", "missing", "timeout", "stub"])
+def test_preserves_and_rebuilds_stale_profiles(project, monkeypatch, cuda, issue):
+    folder, python = _old_environment(project, cuda)
+    workspace = project / ".validation_studio"
+    workspace.mkdir()
+    (workspace / "analysis").write_bytes(b"original")
+    if issue == "version":
+        (folder / "pyvenv.cfg").write_text("home = old-python\nversion = 3.9.1\n")
+    if issue == "missing":
+        python.unlink()
+    installs = []
+
+    def run(args, **kwargs):
+        if "--probe-venv" in args:
+            assert args[0] == str(python) and args[1] == "-I" and kwargs["timeout"] <= 20
+            if issue == "timeout":
+                raise subprocess.TimeoutExpired(args, 20)
+            if issue == "broken":
+                raise OSError("missing runtime")
+            if issue == "stub":
+                return subprocess.CompletedProcess(args, 0, setup.runtime_tag(), "")
+            assert issue == "architecture"
+            return subprocess.CompletedProcess(args, 73, "CPython 3.12 wrong-architecture", "")
+        installs.append(args)
+        if args[1:3] == ["-m", "venv"]:
+            assert not folder.exists()
+            python.parent.mkdir(parents=True)
+            python.touch()
+            (folder / "pyvenv.cfg").write_text("home = new-python\n")
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    assert setup.environment(cuda) == str(python)
+    assert installs[0] == [sys.executable, "-m", "venv", str(folder)]
+    assert installs[1][:4] == [str(python), "-m", "pip", "install"]
+    assert (folder / "requirements.sha256").read_text() != "a" * 64
+    backup, = project.glob(folder.name + ".backup-*")
+    assert (backup / "keep.csv").read_bytes() == b"personal data"
+    assert (backup / "requirements.sha256").read_text() == "a" * 64
+    assert (workspace / "analysis").read_bytes() == b"original"
+    assert str(backup) in (workspace / "setup.log").read_text(encoding="utf-8")
+
+
+def test_failed_repair_keeps_original_and_never_marks_new_install_ready(project, monkeypatch):
+    folder, python = _old_environment(project, False)
+    python.unlink()
+
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(setup.subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        setup.environment(False)
+    backup, = project.glob(folder.name + ".backup-*")
+    assert (backup / "keep.csv").read_bytes() == b"personal data"
+    assert not (folder / "requirements.sha256").exists()
+
+
+def test_repair_never_moves_unrelated_or_active_directory(project, monkeypatch):
+    folder, python = _old_environment(project, False)
+    python.unlink()
+    monkeypatch.setenv("VIRTUAL_ENV", str(folder))
+    with pytest.raises(RuntimeError, match="deactivate"):
+        setup.environment(False)
+    monkeypatch.delenv("VIRTUAL_ENV")
+    (folder / "pyvenv.cfg").unlink()
+    (folder / "requirements.sha256").unlink()
+    with pytest.raises(RuntimeError, match="other files"):
+        setup.environment(False)
+    assert (folder / "keep.csv").read_bytes() == b"personal data"
+    assert not list(project.glob(folder.name + ".backup-*"))
+
+
+def test_linked_directory_is_not_repaired_or_written_through(project):
+    external = project / "external"
+    external.mkdir()
+    link = project / ".studio-cuda"
+    try:
+        link.symlink_to(external, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Directory symlinks unavailable ({exc})")
+    with pytest.raises(RuntimeError, match="linked"):
+        setup.environment(True)
+    assert link.is_symlink() and not list(external.iterdir())

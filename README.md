@@ -1,4 +1,4 @@
-# Deer Studio · v2.2.0
+# Deer Studio · v2.2.1
 
 Apply red deer behaviour models to collar recordings, train a classifier for your own animals and inspect the evidence behind each prediction. The app runs in a local browser on Windows, Linux and macOS. Recordings and model fits stay on your computer.
 
@@ -8,8 +8,8 @@ Apply red deer behaviour models to collar recordings, train a classifier for you
 
 ## Try the example
 
-1. Install **64-bit Python 3.12**. Download the project using **Code → Download ZIP** and extract it.
-2. On **Windows**, double-click `launch_validation_studio.bat`. On **Linux or macOS**, open a terminal in the extracted folder and run `bash launch_validation_studio.sh`. Leave the terminal open. The first launch installs the dependencies.
+1. Download the project using **Code → Download ZIP**. Extract the entire ZIP into a writable folder. Connect to the internet for the first launch.
+2. On **Windows**, double-click `launch_validation_studio.bat`. The launcher checks for Python 3.12 x64 and tries to install it for your account if needed. On **Linux or macOS**, install 64-bit Python 3.12 with pip and venv, then run `bash launch_validation_studio.sh` in the extracted folder. Leave the terminal open. See [setup and troubleshooting](docs/install.md) if a step fails.
 3. Select **Run inference** on the preselected [TXT recording](example_data/revision-dataset/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Select **Export results** for the predictions, probabilities, bouts and feature tables.
 4. Drag across the **Activity explorer** to zoom. Choose **Visible time range** under **Observed vs predicted**. The [example](docs/field-engine.md#compare-observations) has 2,376 comparable seconds, 2,371 seconds with label gaps and two transitions. DT1 contributed to the packaged model’s training. For an independent test on DT1, open **Paper Example**.
 5. Use **Training** with your own labelled animals. **Evaluation** opens your local holdouts and tests of saved models. Published curves, class scores and importance are in **Paper Example → PR curves & importance**.

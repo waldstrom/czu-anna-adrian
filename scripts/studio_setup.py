@@ -5,11 +5,60 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
+import stat
 import subprocess
 import sys
+import sysconfig
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PROBE_OK = 73
+
+
+def runtime_problem(*, exact=False, tools=False):
+    version = sys.version_info[:2]
+    if sys.implementation.name != "cpython" or sys.maxsize <= 2**32:
+        return "Studio needs 64-bit CPython."
+    if exact and version != (3, 12):
+        return "This interpreter is not Python 3.12."
+    if version < (3, 10) or (sys.platform == "win32" and version > (3, 14)):
+        return "Use Python 3.10 to 3.14 on Windows or 3.10 or later on Linux and macOS."
+    if sys.platform == "win32" and sysconfig.get_platform() != "win-amd64":
+        return "Use the Windows x64 installer."
+    if sysconfig.get_config_var("Py_GIL_DISABLED") in (1, "1"):
+        return "Install the standard build of Python. Free-threaded builds are unsupported."
+    if tools:
+        try:
+            import ensurepip
+            import venv
+            ensurepip.version()
+            venv.EnvBuilder(with_pip=True)
+        except (ImportError, AttributeError, OSError, ValueError) as exc:
+            return f"Python needs working venv and ensurepip modules ({exc})."
+    return None
+
+
+def runtime_tag():
+    # Patch upgrades keep the same wheel ABI. A change of minor version,
+    # architecture or platform needs a separate package installation.
+    return f"CPython {sys.version_info[0]}.{sys.version_info[1]} {sysconfig.get_platform()}"
+
+
+def probe(args):
+    """Read-only launcher handshake. A stub returning zero must never pass."""
+    cached = args[0] == "--probe-venv"
+    problem = runtime_problem(exact=args[0] == "--probe-312", tools=not cached)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
+    if cached:
+        if len(args) != 2 or sys.prefix == sys.base_prefix or not os.path.samefile(sys.prefix, args[1]):
+            print("The cached interpreter points outside its environment.", file=sys.stderr)
+            return 1
+        import pip  # A changed system Python can leave a venv without its packages.
+    print(runtime_tag())
+    return PROBE_OK
 
 
 def log(message):
@@ -24,6 +73,74 @@ def log(message):
         pass
 
 
+def _linked(path):
+    """Include Windows junctions on Python versions before Path.is_junction."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0)
+                                               & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _cached_problem(python):
+    if not python.is_file():
+        return "The cached Python executable is missing."
+    try:
+        result = subprocess.run([str(python), "-I", str(Path(__file__).resolve()),
+                                 "--probe-venv", str(python.parent.parent)],
+                                capture_output=True, text=True, errors="replace", timeout=20)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"Could not start the cached Python ({exc})."
+    if result.returncode != PROBE_OK:
+        detail = " ".join(result.stderr.split())[-400:]
+        return f"Cached Python check failed with code {result.returncode}. {detail}"
+    if result.stdout.strip() != runtime_tag():
+        return f"Found {result.stdout.strip()[:100]}, expected {runtime_tag()}."
+    return None
+
+
+def _prepare_cache(folder, python, stamp, label):
+    # bin/python itself is usually a symlink in a normal Unix venv.
+    config = folder / "pyvenv.cfg"
+    if any(_linked(path) for path in (folder, python.parent, config, stamp, folder / "lib")):
+        raise RuntimeError(f"{folder} contains a linked environment path. Choose a local project folder.")
+    if not folder.exists():
+        return True
+    if not folder.is_dir() or os.path.ismount(folder):
+        raise RuntimeError(f"Choose an ordinary local directory for {folder}.")
+    if not any(folder.iterdir()):
+        return True
+    # A Studio stamp identifies an older completed installation. A standard
+    # venv configuration also covers interrupted and manual installations.
+    settings = config.read_text(encoding="utf-8", errors="replace") if config.is_file() else ""
+    stamped = stamp.is_file() and re.fullmatch(rb"[a-f0-9]{64}", stamp.read_bytes().strip())
+    if not (re.search(r"(?m)^home\s*=\s*\S+", settings) or (stamped and python.parent.is_dir())):
+        raise RuntimeError(f"{folder} contains other files. Rename it before launching Studio.")
+    # A Unix venv may contain a generic symlink to python3. After a system
+    # upgrade that link can resolve successfully to the wrong minor version.
+    version = re.search(r"(?m)^version\s*=\s*(\d+\.\d+)\b", settings)
+    if version and version[1] != f"{sys.version_info[0]}.{sys.version_info[1]}":
+        reason = f"Environment created with Python {version[1]}, expected {runtime_tag()}."
+    else:
+        reason = _cached_problem(python)
+    if reason is None:
+        return False
+    for active in (sys.prefix, os.environ.get("VIRTUAL_ENV")):
+        if active and Path(active).resolve().is_relative_to(folder.resolve()):
+            raise RuntimeError(f"{reason} Close or deactivate {folder} and start from system Python.")
+    backup = folder.with_name(folder.name + datetime.now().strftime(".backup-%Y%m%d-%H%M%S-%f"))
+    log(f"{label} environment needs repair. {reason}")
+    if os.path.lexists(backup):
+        raise RuntimeError(f"Backup already exists at {backup}. Retry setup.")
+    try:
+        folder.rename(backup)
+    except OSError as exc:
+        raise RuntimeError(f"Could not preserve {folder} ({exc}). Close Studio and retry.") from exc
+    log(f"Preserved the previous {label} environment in {backup}.")
+    return True
+
+
 def environment(cuda):
     label = "CUDA" if cuda else "CPU"
     folder = ROOT / (".studio-cuda" if cuda else ".validation-venv")
@@ -32,11 +149,11 @@ def environment(cuda):
     requirements = ROOT / ("requirements-studio-cuda.txt" if cuda else "requirements-studio.txt")
     signature = hashlib.sha256(common.read_bytes() + requirements.read_bytes()).hexdigest()
     stamp = folder / "requirements.sha256"
-    create = not python.is_file()
+    create = _prepare_cache(folder, python, stamp, label)
     if create:
         log(f"Creating a local {label} environment in {folder}")
         subprocess.run([sys.executable, "-m", "venv", str(folder)], check=True)
-    if create or not stamp.exists() or stamp.read_text(encoding="ascii").strip() != signature:
+    if create or not stamp.exists() or stamp.read_bytes().strip() != signature.encode("ascii"):
         log(f"Installing {label} packages. This can take a few minutes.")
         subprocess.run([str(python), "-m", "pip", "install", "--only-binary=:all:",
                         "-r", str(requirements)], check=True)
@@ -108,9 +225,14 @@ def cuda_environment():
 
 
 def main(args):
-    if sys.version_info < (3, 10) or sys.maxsize <= 2**32:
-        raise SystemExit("Use 64-bit Python 3.10 or newer. Python 3.12 is recommended. See docs/install.md.")
+    if args and args[0] in ("--probe-312", "--probe-compatible", "--probe-venv"):
+        return probe(args)
+    problem = runtime_problem(tools=sys.platform == "win32")
+    if problem:
+        log(f"Cannot use {sys.executable} ({platform.python_version()}). {problem}")
+        raise SystemExit("Install 64-bit Python 3.12 with pip and venv. See docs/install.md.")
     os.chdir(ROOT)
+    log(f"Using CPython {platform.python_version()} ({sysconfig.get_platform()}) at {sys.executable}")
     if "--help" in args or "-h" in args:
         print("Launchers try NVIDIA CUDA automatically on Windows x64 and Linux x86-64. "
               "Use --cpu to skip CUDA or --cuda to try it without hardware detection.", flush=True)
@@ -131,7 +253,7 @@ def main(args):
     if not cuda:
         try:
             python = environment(False)
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
             log(f"CPU setup failed ({exc}).")
             raise SystemExit("Check the error above and docs/install.md. Install Python 3.12 with pip "
                              "and venv. On macOS also check libomp.") from exc

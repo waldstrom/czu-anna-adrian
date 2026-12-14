@@ -11,6 +11,7 @@ processed_data_*/
 # Local validation workspace and launcher environment
 .validation_studio/
 .validation-venv/
+.validation-venv.backup-*/
 .pytest_cache/
 __pycache__/
 *.pyc
@@ -19,3 +20,4 @@ __pycache__/
 .apollo-venv/
 .apollo-work/
 .studio-cuda/
+.studio-cuda.backup-*/

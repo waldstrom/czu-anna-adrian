@@ -2,19 +2,34 @@
 
 **Run the launcher once.** It selects a suitable installation for your computer. All four study models, training and evaluation work on CPU. On Windows and Linux, Studio checks for an NVIDIA graphics card automatically.
 
-1. Install **64-bit Python 3.12** with pip and venv. Get the [Windows installer](https://www.python.org/downloads/windows/) or the [macOS installer](https://www.python.org/downloads/macos/). On Ubuntu or Debian, use your distribution’s Python 3 and install the corresponding `python3-venv` package if needed.
-2. On [GitHub](https://github.com/waldstrom/czu-anna-adrian), choose **Code → Download ZIP**. Extract the entire folder somewhere you can write files, such as Documents. Allow about 736 MiB for the extracted project, including all paper recordings and the historical examples. Keep several more GB free for installation, prepared data and exports.
-3. Start the launcher for your system. The first start downloads packages over the internet. Later starts reuse the local [Python environment](https://docs.python.org/3/library/venv.html) unless the requirements change.
+1. On [GitHub](https://github.com/waldstrom/czu-anna-adrian), choose **Code → Download ZIP**. Extract the entire folder somewhere you can write files, such as Documents. Allow about 736 MiB for the extracted project, including all paper recordings and the historical examples. Keep several more GB free for installation, prepared data and exports.
+2. On **Windows**, go straight to the launcher. On **Linux or macOS**, first install 64-bit Python 3.12 with pip and venv. Use the [macOS installer](https://www.python.org/downloads/macos/) or your Linux distribution’s Python. On Ubuntu or Debian, install the corresponding `python3-venv` package if needed.
+3. Connect to the internet and start the launcher for your system. Leave the window open while Studio downloads the required packages. Later starts reuse the local [Python environment](https://docs.python.org/3/library/venv.html) while it remains compatible.
 
 | System | Start here |
 | --- | --- |
-| Windows | Double-click **launch_validation_studio.bat** in the extracted folder. Keep the console window open. |
+| Windows | Double-click **launch_validation_studio.bat** in the extracted folder. Allow a few minutes for [automatic Python setup](#python-on-windows). |
 | Linux | Open a terminal in the extracted folder and run `bash launch_validation_studio.sh`. |
 | macOS | Open Terminal. Type `cd ` followed by a space, drag the extracted folder into Terminal and press Return. Run `bash launch_validation_studio.sh`. If XGBoost reports missing OpenMP, install [libomp](https://formulae.brew.sh/formula/libomp) with `brew install libomp` using [Homebrew](https://brew.sh/) and try again. |
 
-The browser opens when the local server is ready. If needed, copy the URL printed after **Studio is ready** into your browser. In **Inference**, keep the example, the six-class Motion model and the default confidence threshold. Choose **Run inference**. Check the timeline and **Download files**. This example uses a deer included in the deployment fit. Use **Paper Example** for held-out predictions and **Evaluation** for independent animal folds.
+On Linux and macOS the launcher checks the installed Python versions, starting with 3.12. It skips versions that cannot run the setup checks. If none work, it asks you to install Python with pip and venv.
+
+The browser opens when the local server is ready. If needed, copy the URL printed after **Studio is ready** into your browser. In **Inference**, keep the example, the six-class Motion model and the default confidence threshold. Choose **Run inference**. Check the timeline and **Export results**. This example uses a deer included in the deployment fit. Use **Paper Example** for held-out predictions and **Evaluation** for independent animal folds.
 
 Press **Ctrl+C** in the launcher to stop the server. Recordings and analyses remain in `.validation_studio` by default. Keep this directory private and back it up before replacing the project folder. CPU and CUDA launchers use the same data directory. Run one instance per workspace.
+
+## Python on Windows
+
+The launcher checks that Python 3.12 x64 can actually run the setup script and create environments with pip. If the check fails, it tries the [Python install manager](https://docs.python.org/3/using/windows.html#installing-runtimes) and then [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) for your Windows account. It checks again after each attempt. If installation is unavailable, it looks for a working standard x64 CPython 3.10–3.14. The console shows which Python it used before checking for NVIDIA hardware.
+
+**Managed or offline computer** — To skip automatic Python installation, set `STUDIO_PYTHON` to the full path of an existing supported interpreter. For example, in PowerShell opened in the extracted folder, replace the example path with your own and run both lines. The first installation of Studio packages still requires access to those packages.
+
+```powershell
+$env:STUDIO_PYTHON = "C:\Tools\Python312\python.exe"
+.\launch_validation_studio.bat
+```
+
+Close that PowerShell window or run `Remove-Item Env:STUDIO_PYTHON` to return to automatic selection. If a previous CPU or CUDA environment has a missing interpreter or an incompatible Python version, Studio saves it with a dated `.backup-` suffix before rebuilding it. The original recordings and runs stay in `.validation_studio`.
 
 ## How Studio chooses the device
 
@@ -41,14 +56,15 @@ The benchmark reports milliseconds for eight shallow boosting rounds and a predi
 
 | Symptom | Next step |
 | --- | --- |
-| No Python, or no matching package | Check `py -3.12 -V` on Windows or `python3.12 -V` on Linux/macOS. Use 64-bit Python 3.12. To choose a specific interpreter set `STUDIO_PYTHON` to the executable path before starting the launcher. |
+| Windows reports “No runtime installed that matches 3.12” | Use the updated launcher and check your connection. If automatic installation is blocked, try `py install 3.12` in PowerShell with the Python install manager or use the [Windows Python installer](https://www.python.org/downloads/windows/). Choose 3.12 x64 and double-click the launcher again. |
+| No Python or no matching package | Check the interpreter printed in the console. Choose standard 64-bit Python 3.12 with pip and venv. Check `STUDIO_PYTHON` if you configured a specific interpreter. |
 | Missing DLL on Windows | Install the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) for your architecture and reopen the launcher. |
 | Missing `venv` or `ensurepip` on Linux | Install your distribution’s venv package for the Python version in use. On Ubuntu with its default Python, run `sudo apt install python3-venv` if you administer the computer. |
 | Port already in use | Stop the previous Studio. Alternatively choose a separate workspace with `--port 8766 --data-dir "second-study"` after the launcher name. |
 | GPU detected but probe says “built without CUDA” | This describes the installed XGBoost package. Close the previous launcher with **Ctrl+C**, start the updated launcher normally and look for **CUDA verified**. Studio tries one repair if it finds a CPU-only library in `.studio-cuda`. If detection failed, try the CUDA command above. |
 | Setup falls back to CPU | Read the reason in `.validation_studio/setup.log` in the project folder. The launcher window also shows full package download errors. Check internet access, free disk space and the driver. Restart to retry, or use the CPU command above to skip the download. |
 | GPU memory, driver or initialization error | Run `nvidia-smi`, close other GPU jobs you own, and check the [NVIDIA driver](https://www.nvidia.com/en-us/drivers/) and [XGBoost GPU requirements](https://xgboost.readthedocs.io/en/release_3.0.0/gpu/index.html). On managed machines, ask the administrator which GPU your process can use. Respect `CUDA_VISIBLE_DEVICES` assignments. Reduce tree depth or split recordings by deployment. |
-| Python changed or the project moved | Close Studio, rename the affected package folder (`.validation-venv` or `.studio-cuda`) and relaunch. Preserve `.validation_studio`, which contains your work. |
+| Python changed or the project moved | Close Studio and any terminal using the old environment, then relaunch. Check `.validation_studio/setup.log` for the interpreter and any repair details. If repair fails, rename only the affected package folder (`.validation-venv` or `.studio-cuda`) and retry. Preserve `.validation_studio`, which contains your work. |
 
 For support, record the OS, Studio version, selected model, device, sampling audit and last console error. Remove private file paths, animal identifiers and other sensitive details before sharing.
 
