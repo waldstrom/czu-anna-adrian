@@ -12,7 +12,7 @@ from validation_studio.recordings import load_recording, split_text
 
 
 def test_sample_matches_study_and_forced_grid_is_opt_in():
-    path = Path(__file__).resolve().parents[1] / "example_data" / "032_DT1_3.txt"
+    path = Path(__file__).resolve().parents[1] / "example_data" / "revision-dataset" / "032_DT1_3.txt"
     data, audit = load_recording(path, paper_codes=True)
     assert audit["animals"] == ["DT1"] and not audit["needs_id"]
     assert audit["has_mag"] and audit["supplied_vedba"]

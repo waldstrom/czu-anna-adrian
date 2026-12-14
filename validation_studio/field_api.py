@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,9 @@ from .runtime import digest, now, read_json, write_json
 from .study_models import MODEL_IDS, ROOT as MODELS
 
 PROJECT = MODELS.parent
-SAMPLE = PROJECT / "example_data" / "032_DT1_3.txt"
+EXAMPLES = PROJECT / "example_data"
+SAMPLE = EXAMPLES / "revision-dataset" / "032_DT1_3.txt"
+EXAMPLE_FILES = {"preview.json", "archive.json", "recordings.json", "explanation_revision_data.xlsx"}
 LIMIT = 2 * 1024**3
 STUDY_FILES = {"overall.csv", "classes.csv", "animals.csv", "importance.csv", "pr.csv", "evaluation.json",
                "timings.csv", "comparisons.csv", "sampling.csv", "provenance.json", "paper_example.csv",
@@ -78,9 +81,27 @@ def _find(root, key):
 
 
 def _send(root, name, allowed):
-    if name not in allowed or not (root / name).is_file():
+    if name not in allowed or not (root / name).is_file() or (root / name).is_symlink():
         raise HTTPException(404, "Unknown file or incomplete analysis.")
     return FileResponse(root / name, filename=name)
+
+
+def _study_recording(stem):
+    """Resolve a repository recording only if the study manifest lists its exact name."""
+    if not re.fullmatch(r"[0-9]{3}_DT[1-7](?:_[2-4])?", stem):
+        raise HTTPException(404, "Unknown paper recording.")
+    archive = read_json(EXAMPLES / "archive.json")
+    if not isinstance(archive, dict):
+        raise HTTPException(409, "Study checksums are unavailable. Restore the original archive.json.")
+    key = f"revision-dataset/{stem}.txt"
+    path = EXAMPLES / key
+    if key not in archive:
+        raise HTTPException(404, "Unknown paper recording.")
+    if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+        raise HTTPException(404, f"Missing original recording {path.name}. Restore the complete study folder.")
+    if digest(path) != archive[key]:
+        raise HTTPException(409, f"Checksum mismatch for {path.name}. Restore the original study recording.")
+    return path, archive[key]
 
 
 class Desktop:
@@ -182,8 +203,11 @@ def router(desktop):
     def study(name: str):
         if name == "paper_example.png":
             return FileResponse(MODELS / name, media_type="image/png")
-        if name in {SAMPLE.name, "preview.json"}:
-            return _send(SAMPLE.parent, name, {SAMPLE.name, "preview.json"})
+        if name.endswith(".txt"):
+            path, _ = _study_recording(name[:-4])
+            return FileResponse(path, filename=path.name)
+        if name in EXAMPLE_FILES:
+            return _send(EXAMPLES, name, EXAMPLE_FILES)
         return _send(MODELS, name, STUDY_FILES)
 
     @api.get("/hardware")
@@ -202,11 +226,18 @@ def router(desktop):
     @api.post("/sources")
     async def upload(request: Request, name: str = "", sample: bool = False, rate: float | None = None,
                      paper: bool = False, thumb: bool = False, start: int = 0, stop: int | None = None,
-                     collection: str = "", folder_ids: bool = False):
+                     collection: str = "", folder_ids: bool = False, study_id: str | None = None):
         from .recording_parts import prepare_parts
         if collection and not ID.fullmatch(collection):
             raise HTTPException(422, "Invalid import identifier.")
-        if sample:
+        if study_id is not None:
+            if sample or name or start or stop is not None or rate is not None or thumb or folder_ids:
+                raise HTTPException(422, "Select one complete paper recording by study_id without upload settings.")
+            async for block in request.stream():
+                if block:
+                    raise HTTPException(422, "Leave the upload body empty when importing a paper recording.")
+            name, paper = study_id + ".txt", True
+        elif sample:
             name, paper, rate = SAMPLE.name, True, None
         # A directory picker submits relative names for display and provenance only.
         # All local file paths use generated identifiers and a fixed extension list.
@@ -232,9 +263,12 @@ def router(desktop):
 
             check_size(int(request.headers.get("content-length", 0)))
             with tempfile.TemporaryDirectory(prefix="incoming-", dir=sources.parent) as temp:
-                path = SAMPLE if sample else Path(temp) / ("upload" + suffix)
-                checksum = hashlib.sha256()
-                if not sample:
+                if sample or study_id is not None:
+                    path, source_sha256 = await run_in_threadpool(
+                        _study_recording, SAMPLE.stem if sample else study_id)
+                else:
+                    path = Path(temp) / ("upload" + suffix)
+                    checksum = hashlib.sha256()
                     with path.open("wb") as stream:
                         async for block in request.stream():
                             size += len(block)
@@ -244,9 +278,14 @@ def router(desktop):
                             desktop.import_status = {"bytes": size}
                     if not size:
                         raise HTTPException(422, "Empty file. Select a recording with sensor observations.")
+                    source_sha256 = checksum.hexdigest()
 
-                def report(*args, **kwargs):
-                    info = prepare(*args, **kwargs)
+                def report(source_path, *args, **kwargs):
+                    info = prepare(source_path, *args, **kwargs)
+                    if source_path == path and info["sha256"] != source_sha256:
+                        raise HTTPException(409, "Recording changed during import. Restore the source and retry.")
+                    if study_id is not None:
+                        info.update(study_id=study_id, example=False)
                     if collection:
                         info["collection"] = collection
                     if folder_ids and name.count("/") > 1 and info["needs_id"]:
@@ -259,7 +298,7 @@ def router(desktop):
                 desktop.import_status = {"rows": 0}
                 items = await run_in_threadpool(
                     prepare_parts, path, name, sources, rate, paper, start, stop, thumb, report,
-                    source_sha256=None if sample else checksum.hexdigest())
+                    source_sha256=source_sha256)
                 return items[0] if len(items) == 1 else {"parts": items}
         except (ValueError, OSError, KeyError, OverflowError, MemoryError) as exc:
             raise HTTPException(422, f"{name}: {exc or type(exc).__name__}") from exc
