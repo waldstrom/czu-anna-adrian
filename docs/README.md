@@ -3,7 +3,7 @@
 | Task | Start here |
 |---|---|
 | Set up a laptop or workstation | [Install and troubleshoot](install.md) · [Compute and memory examples](field-engine.md#resource-use) |
-| Read collar data | [Supported formats, timing and splitting](recordings.md) · [Example and archived sources](../example_data/) |
+| Read collar data | [Supported formats, timing and splitting](recordings.md) · [Original data by animal and legacy archives](../example_data/) |
 | Apply or train a model | [Desktop workflow and exports](field-engine.md) · [Four study fits](../models/) |
 | Interpret the results | [FULL cross-validation](full-cv.md) · [Performance data](../models/evaluation.json) · [Example predictions](../models/paper_example.csv) |
 | Repeat the study | [Source and run checks](full-cv.md#reproduce-the-evidence) · [Experiment workbench](quick-workbench.md) · [Historical DT5 screen](paper-screen-dt5.md) |
@@ -34,7 +34,9 @@ Set `STUDIO_CHROME` to use an installed Chromium browser. The older offline revi
 
 ### Verification on 14 December 2026
 
-On Linux, a fresh Git archive without the original training directory passed **617 tests** in five batches, plus 10 subtests. The Chromium workflow above also passed, including a nested folder with missing IDs, repeated content and an invalid TXT, reopening a saved import, applying the locally fine-tuned model and exporting a held-out study timeline.
+On Linux, a fresh Git archive containing all 19 original study and historical files passed **627 tests** in five batches, plus 10 subtests. The Chromium workflow above also passed, including loading DT3 directly from the bundled recordings, a nested folder with missing IDs, repeated content and an invalid TXT, reopening a saved import, applying the locally fine-tuned model and exporting a held-out study timeline.
+
+We verified all 19 files against the original Git blobs. Reassembling the 15 TXT recordings with the event workbook reproduced the [FULL input checksum](full-cv.md#reproduce-the-evidence). Rebuilding the result tables, individual timelines, four model packages and companion metadata from the saved run reproduced all 20 generated files byte for byte. This verification used the saved fits. It did not repeat the nested search.
 
 In a separate end-to-end check, we imported a 144 MB synthetic recording with 1,000,050 samples at a declared 10.4 Hz. The browser automatically prepared two parts. With no launcher flags, the NVIDIA installation ran inference on the GPU, preserving one continuous recording and producing all 96,158 complete seconds. The [15-file study folder](field-engine.md#resource-use) completed both inference and grouped training.
 

@@ -2,7 +2,7 @@
 
 Apply red deer behaviour models to collar recordings, train a classifier for your own animals and inspect the evidence behind each prediction. The app runs in a local browser on Windows, Linux and macOS. Recordings and model fits stay on your computer.
 
-[Install](docs/install.md) · [Prepare recordings](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Full CV results](docs/full-cv.md) · [Models](models/) · [Version history](CHANGELOG.md)
+[Study data by deer](example_data/README.md) · [Install](docs/install.md) · [Prepare recordings](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Full CV results](docs/full-cv.md) · [Models](models/) · [Version history](CHANGELOG.md)
 
 ![Deer Studio with the example recording, measured clock, activity timeline, predicted bouts and time budget](docs/images/deer-studio.png)
 
@@ -10,7 +10,7 @@ Apply red deer behaviour models to collar recordings, train a classifier for you
 
 1. Install **64-bit Python 3.12**. Download the project using **Code → Download ZIP** and extract it.
 2. On **Windows**, double-click `launch_validation_studio.bat`. On **Linux or macOS**, open a terminal in the extracted folder and run `bash launch_validation_studio.sh`. Leave the terminal open. The first launch installs the dependencies.
-3. Select **Run inference** on the included [TXT recording](example_data/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Select **Export results** for the predictions, probabilities, bouts and feature tables.
+3. Select **Run inference** on the preselected [TXT recording](example_data/revision-dataset/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Select **Export results** for the predictions, probabilities, bouts and feature tables.
 4. Open **Paper Example** to see the complete trial. Select a class definition, compare animal scores, then choose a model and a recording to inspect held-out bouts. Open **Evaluation** for PR curves, class scores and predictor importance.
 
 On Windows x64 and Linux x86-64 the [launcher](docs/install.md) automatically checks for NVIDIA hardware, installs a separate GPU-enabled XGBoost environment when detected and verifies a CUDA fit and prediction. CPU fallback is automatic. macOS uses CPU. The **Console** shows progress and diagnostics. Return to **Run history** to reopen results.
@@ -57,11 +57,11 @@ A desktop import accepts up to 1,024 recordings, 2 GiB per file and 8 GiB total.
 
 ![Study comparison across seven animal holdouts in Deer Studio](docs/images/deer-paper.png)
 
-The **Paper Example** view covers all 15 recordings and all 20 candidates offline. [Recording summaries](models/paper_series.csv) include per-class time budgets and bout counts. [Paired timelines](models/paper_series.json) preserve every scored interval and the gaps in between. One original TXT is included for testing the inference workflow.
+The **Paper Example** view covers all 15 recordings and all 20 candidates offline. [Recording summaries](models/paper_series.csv) include per-class time budgets and bout counts. [Paired timelines](models/paper_series.json) preserve every scored interval and the gaps in between. Open **Study files** to download any original TXT or prepare selected animals for local inference and training.
 
 ## Reproduce the study
 
-The [study archive instructions](example_data/README.md) explain how to recover the full input from Git history and verify the checksums. The compact checkout includes one example TXT, the original event codebook, four native model packages and evaluation tables. The [FULL report](docs/full-cv.md#reproduce-the-evidence) identifies the original Apollo software, the analysis settings and the reconstruction commands.
+[All 15 original TXT recordings](example_data/README.md#find-a-deer) are included in `example_data/revision-dataset/` along with the [event codebook](example_data/explanation_revision_data.xlsx) in the parent directory. The project includes the [two earlier archives](example_data/README.md#earlier-datasets-kept-for-historical-analyses) separately. Use the [verification instructions](example_data/README.md#verify-the-source-data) to check the inputs without fitting a model. The [FULL report](docs/full-cv.md#reproduce-the-evidence) identifies the original Apollo software, the analysis settings and the reconstruction commands.
 
 **Validation Studio** opens the [experiment workbench](docs/quick-workbench.md) at `/overnight.html`. It supports nested tuning and recovery of earlier studies. The [advanced workspace](docs/validation-studio.md) remains at `/index.html`. The original [overnight queue](docs/overnight-revision.md) and [reviewer outputs](docs/reviewer-output-catalog.md) remain available. See the [documentation index](docs/README.md) for methods, historical pipelines and reproducibility checks.
 

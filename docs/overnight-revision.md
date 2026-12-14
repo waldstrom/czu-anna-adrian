@@ -1,6 +1,6 @@
 # Original overnight manuscript revision
 
-From Deer Studio open **Validation Studio**. [Restore the original study sources](../example_data/README.md) to repeat a repository analysis. The earlier identified ZIP can be restored with `--legacy`.
+From Deer Studio open **Validation Studio**. The [original TXT recordings, event codebook and historical ZIPs](../example_data/README.md) ship with the project. Use the TXT set for the paper comparison.
 
 The [experiment workbench](quick-workbench.md) is the recommended route for
 the six- and seven-class paper comparisons. This page describes the separate

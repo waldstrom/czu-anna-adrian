@@ -6,7 +6,7 @@ This guide covers the advanced workflow available in Deer Studio under **Validat
 
 The Studio runs locally and helps prepare the red-deer manuscript's revision analyses. It separates animal identity and recording metadata from predictors, constructs explicit validation groups, tunes both classifiers within outer training data, and writes a reproducible record of each run.
 
-Use [archive recovery with `--legacy`](../example_data/README.md) to restore the identified seven-animal source in `example_data/merge_train_data_ID.zip`. The author has explicitly chosen evenly distributed offsets within each displayed second, retention of repeated records and disclosure of their original CSV lines. The Studio records that `uniform_within_second` assumption and its limitations in the [source audit](training-data-ID.md). The [full results](full-cv.md) use the later continuous TXT recordings with measured timestamps. Missing observer information, acquisition provenance or independent deployments cannot be recovered by changing evaluation code.
+The [earlier identified seven-animal archive](../example_data/merge_train_data_ID.zip) is included in `example_data/` for historical analyses. The author has explicitly chosen evenly distributed offsets within each displayed second, retention of repeated records and disclosure of their original CSV lines. The Studio records that `uniform_within_second` assumption and its limitations in the [source audit](training-data-ID.md). The [full results](full-cv.md) use the later continuous TXT recordings with measured timestamps. Missing observer information, acquisition provenance or independent deployments cannot be recovered by changing evaluation code.
 
 ## Start and keep a run
 

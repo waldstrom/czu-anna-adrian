@@ -43,7 +43,7 @@ The [class table](../models/classes.csv) includes reference bout counts. Adjacen
 
 ![Animal-level results for six-class models in Paper Example](images/deer-paper.png)
 
-Open **Paper Example** in Deer Studio. Switch between six and seven classes, then between macro F1 and overall accuracy. Each of the ten model rows contains seven scores, one per deer. Select a row and then a recording to inspect the observed and predicted timelines. This works from the compact checkout without the raw study folder.
+Open **Paper Example** in Deer Studio. Switch between six and seven classes, then between macro F1 and overall accuracy. Each of the ten model rows contains seven scores, one per deer. Select a row and then a recording to inspect the observed and predicted timelines. Open **Study files** for [all 15 original recordings by deer](../example_data/README.md#find-a-deer), the codebook and source checksums.
 
 - The [recording table](../models/paper_series.csv) has one row for each combination of model and recording. Source row counts repeat across models. Choose one model before summing them.
 - The [timeline data](../models/paper_series.json) stores runs as `[start, duration, observed, predicted]`. Start is an offset in seconds from the first sample and duration is in seconds. Both labels index the model’s class list from zero. **Export this timeline** writes the selected comparison with readable labels.
@@ -53,7 +53,7 @@ Open **Paper Example** in Deer Studio. Switch between six and seven classes, the
 
 ![Annotated and predicted bouts for DT1. The classifier frequently calls vigilance resting.](../models/paper_example.png)
 
-In [032_DT1_3.txt](../example_data/032_DT1_3.txt), the six-class Motion model trained without DT1 classified **1,020 of 2,376 windows correctly (42.93%)**. Macro F1 was 62.84% over the four observed classes. Just one scored window was Fast locomotion. The model identified 492 of 581 Walking windows. Of 1,521 Vigilance windows, it found 331 and called 1,008 Resting. The class mix and the errors on this individual make the overall study figure a poor estimate for this particular recording.
+In [032_DT1_3.txt](../example_data/revision-dataset/032_DT1_3.txt), the six-class Motion model trained without DT1 classified **1,020 of 2,376 windows correctly (42.93%)**. Macro F1 was 62.84% over the four observed classes. Just one scored window was Fast locomotion. The model identified 492 of 581 Walking windows. Of 1,521 Vigilance windows, it found 331 and called 1,008 Resting. The class mix and the errors on this individual make the overall study figure a poor estimate for this particular recording.
 
 The [example predictions](../models/paper_example.csv) are the original fold results. Times use the recorded wall clock, with no confirmed time zone. The probability columns 0–5 follow the table above. Gaps include unlabelled intervals and mixed targets. Running the same recording through **Inference** uses the all-animal fit and also predicts during unlabelled time, so its output serves a different purpose.
 
@@ -92,20 +92,53 @@ None of the ten planned paired animal-level comparisons reached the Holm-adjuste
 
 The run took 8 h 37 min 39 s on a host with four 32 GB V100 GPUs, 88 logical CPUs and eight threads per job. The [timing records](../models/timings.csv) are single measurements. Parallel jobs overlap and preprocessing can be shared. They do not predict desktop runtime.
 
-[Recorded source and package hashes](../models/provenance.json) identify the original analysis. The [Apollo checkout](https://github.com/waldstrom/czu-anna-adrian/tree/bd4511e51277a9f43a8b2b7d5ff07ad031129974) contains the original 15 files, workbook and scheduler. Use its [installation instructions](https://github.com/waldstrom/czu-anna-adrian/blob/bd4511e51277a9f43a8b2b7d5ff07ad031129974/docs/apollo.md) on a suitable compute host. The original job settings were
+### Check the data without training a model
+
+The project includes [all 15 original TXT recordings, grouped here by animal](../example_data/README.md#find-a-deer), the event-code workbook and the [original SHA-256 hashes](../models/provenance.json). The two historical ZIPs and the earlier metadata CSV have separate checksums. Keep them outside the FULL input.
+
+1. Open **Paper Example → Study files** to inspect the sources. Download the inventory, check the raw files or prepare entire animals locally. **Training** performs a fixed-setting fit. The [experiment workbench](quick-workbench.md) supports nested comparisons. Its default quick screening can select fewer models than the FULL run.
+2. From the root of the extracted project, run `python scripts/build_recording_inventory.py --check`. This uses only the Python standard library. It checks the 19 originals and matches recording clocks, biological IDs, sample counts and held-out windows to the published results.
+3. To verify the assembled input, start Deer Studio once to install its dependencies. Use the corresponding Python executable below from the project root. This step assembles a temporary table from the 15 TXT files and the workbook. It leaves the recordings and saved analyses unchanged.
+
+| System | Command for a CPU installation |
+|---|---|
+| Windows PowerShell | `.\.validation-venv\Scripts\python.exe -m scripts.build_recording_inventory --check --assemble` |
+| Linux or macOS | `.validation-venv/bin/python -m scripts.build_recording_inventory --check --assemble` |
+
+If the launcher selected CUDA, replace `.validation-venv` with `.studio-cuda`. The expected assembled CSV SHA-256 is `e9e1a8f8e892338e3827b7988316f4bd0e2f09df02386e715e8bda130de0d498`. It covers all 3,392,375 samples. The 103,135 scored seconds form a subset of the recording time.
+
+### Repeat the original nested search
+
+The published FULL run used the [Apollo scheduler at the recorded revision](https://github.com/waldstrom/czu-anna-adrian/tree/bd4511e51277a9f43a8b2b7d5ff07ad031129974). Its 23 recorded code hashes match [the study provenance](../models/provenance.json). Use a separate copy of that software for the historical run. The commands below read the inputs from **this** Studio checkout and put new outputs under the separate Apollo checkout. Start in a Git clone of this project on Linux x86-64. For a ZIP download you can instead extract the [pinned scheduler ZIP](https://github.com/waldstrom/czu-anna-adrian/archive/bd4511e51277a9f43a8b2b7d5ff07ad031129974.zip) as a sibling folder named `deer-full` and skip the two Git commands.
 
 ```bash
-./apollo.sh start --preset full --gpus 0,1,2,3 --cpu-budget 88 --threads-per-job 8 --trials 12 --inner-splits 3
+STUDIO="$PWD"
+git fetch origin bd4511e51277a9f43a8b2b7d5ff07ad031129974
+git worktree add --detach ../deer-full bd4511e51277a9f43a8b2b7d5ff07ad031129974
+cd ../deer-full
+APOLLO_SETUP_PYTHON=python3.12 ./apollo.sh setup
+./apollo.sh doctor --probe
+./apollo.sh start --preset full --data "$STUDIO/example_data/revision-dataset" \
+  --gpus 0,1,2,3 --cpu-budget 88 --threads-per-job 8 --trials 12 --inner-splits 3
+./apollo.sh status
 ```
 
-Use the current Studio checkout for the following commands. Use the recorded Python environment and a trusted local run directory with original completion records and model assets. Joblib can execute Python. Keep it out of the browser import path. Rebuilding writes the study assets into `models/`.
+The start command returns a run ID while training continues. Keep the host running. Adjust the GPU list, CPU budget and threads to your allocation. For CPU-only work, run `./apollo.sh doctor` without the probe and replace `--gpus 0,1,2,3` with `--cpu-only`. Different hardware and package builds may change numerical results. Keep the model set, trials and grouped splits fixed. See the [scheduler guide](https://github.com/waldstrom/czu-anna-adrian/blob/bd4511e51277a9f43a8b2b7d5ff07ad031129974/docs/apollo.md) for resource settings and monitoring.
+
+### Rebuild the tables and model packages
+
+Wait for all 140 folds to complete. Retain the full local run directory, including `plan.json`, `submission.json`, `scheduler.json` and `outputs/`. The separate report export omits scheduler records needed for verification. Only read trusted locally generated runs because joblib can execute code during loading.
+
+Back in the current Studio checkout, replace `YOUR_RUN_ID` with the returned ID. Use a fresh output directory to keep the published files intact.
 
 ```bash
-python scripts/restore_study.py
-python -m scripts.build_study "$RUN_DIR"
-python -m scripts.build_paper_series "$RUN_DIR"
-python -m scripts.check_sampling "$RUN_DIR" example_data/revision-dataset
-python -m scripts.build_study_figures
+cd "$STUDIO"
+PY=../deer-full/.apollo-venv/bin/python
+RUN_DIR=../deer-full/.apollo-work/runs/YOUR_RUN_ID
+OUT=../review-models
+"$PY" -m scripts.build_study "$RUN_DIR" --output "$OUT"
+"$PY" -m scripts.build_paper_series "$RUN_DIR" --output "$OUT"
+"$PY" -m scripts.check_sampling "$RUN_DIR" example_data/revision-dataset --output "$OUT/sampling.csv"
 ```
 
-The publisher verifies file hashes, split checks, trial counts, confusion matrices and AP against the saved out-of-fold probabilities. It compares native XGBoost probabilities with the trusted refits after format conversion. The figure command alone works from the compact published results. Use `python -m pytest tests/test_study_models.py tests/test_paper_series.py` for a local integrity check.
+Compare `overall.csv`, `animals.csv`, `classes.csv` and `paper_series.csv` with the [published files](../models/). Verify 20 model configurations, seven outer animal folds per model, 103,135 test seconds per model and 300 recording summaries. The publisher checks file hashes, split separation, trial counts, confusion matrices and average precision against the saved predictions. It also checks native XGBoost probabilities against the trusted refits. Timestamps and run identifiers vary across repetitions.

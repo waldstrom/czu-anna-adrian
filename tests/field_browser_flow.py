@@ -112,6 +112,7 @@ def test_flow(page, url):
     wait_for('document.querySelector(".paper-chart").naturalWidth > 0')
     page.locator("#paper-session").wait_for()
     click("study-files")
+    page.locator("#study-training").wait_for()
     assert page.locator("[data-study-animal]").count() == 7
     assert page.locator(".archive-list a").count() == 15
     page.locator("#all-study").uncheck()

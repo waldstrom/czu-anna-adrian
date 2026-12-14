@@ -1,6 +1,6 @@
 # Importing collar recordings
 
-Try **Inference → Files or folder → Use paper example** to inspect [a DDMT text export](../example_data/032_DT1_3.txt). Review the trace, sample count, inferred rate and recording dates before running a model. The supplied file covers one deer and is suitable for trying prediction. Leave-one-animal-out validation requires multiple independent individuals.
+Try **Inference → Files or folder → Use paper example** to inspect [a DDMT text export](../example_data/revision-dataset/032_DT1_3.txt). Review the trace, sample count, inferred rate and recording dates before running a model. The supplied file covers one deer and is suitable for trying prediction. Leave-one-animal-out validation requires multiple independent individuals.
 
 ## Prepare your own files
 

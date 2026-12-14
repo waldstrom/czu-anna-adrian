@@ -2,6 +2,11 @@
 
 Versions identify software in the source tree. A version entry alone does not establish a tagged GitHub release or a deposited dataset.
 
+## Reviewer data update · 14 December 2026
+
+- All 15 continuous recordings, the event workbook, two historical ZIPs and their earlier CSV metadata are available directly in [example_data](example_data/README.md). The DT1 startup example points to its original path.
+- **Paper Example → Study files** provides downloads and verified imports by biological individual. A [source verification workflow](docs/full-cv.md#reproduce-the-evidence) checks the recorded inputs and reconstructs the model-ready study table.
+
 ## v2.1.0 · 14 December 2026
 
 - **Paper Example** covers 15 recordings and 20 model variants. Compare [seven animal holdouts](docs/full-cv.md#explore-all-15-recordings), review observed and predicted bouts, and download individual timelines or all 300 summaries.
