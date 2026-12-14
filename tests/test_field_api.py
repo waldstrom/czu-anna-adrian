@@ -208,3 +208,49 @@ def test_changed_inputs_are_rejected_before_fitting(client, tmp_path, member, fi
     path.write_bytes(b"modified")
     with pytest.raises(ValueError, match="changed"):
         list(field_jobs.frames(tmp_path / "field/sources", ranges, lambda line: None))
+
+
+def test_directory_upload_has_ordered_reusable_parts(client, monkeypatch):
+    from validation_studio import recordings
+    monkeypatch.setattr(recordings, "MAX_ROWS", 125)
+    data = recording()
+    collection = "9" * 32
+    response = client.post(f"{API}/sources", content=data, params={
+        "name": "field/007/collar.csv", "collection": collection, "folder_ids": True})
+    assert response.status_code == 200, response.text
+    parts = response.json()["parts"]
+    assert len(parts) == 2
+    assert sum(p["source_rows"] for p in parts) == 240
+    assert parts[0]["source_stop"] == parts[1]["source_start"]
+    assert [p["part_index"] for p in parts] == [1, 2]
+    assert {p["sha256"] for p in parts} == {hashlib.sha256(data).hexdigest()}
+    for p in parts:
+        assert p["suggested_animal"] == "007" and p["collection"] == collection
+        assert p["name"] == "field/007/collar.csv"
+    assert client.get(f"{API}/history").json()["sources"][::-1] == parts
+    assert client.get(f"{API}/import-status").json() == {}
+    job = client.post(f"{API}/jobs", json={"ranges": [{"source": p["id"], "animal": "007"} for p in parts],
+                                           "model": "posture-no-mag-6", "device": "cpu"})
+    result = wait_for_job(client, f"{API}/jobs/" + job.json()["id"])
+    assert result["status"] == "completed", result
+    assert result["result"]["windows"] == 12
+    assert not result["result"].get("sessions")
+
+
+def test_folder_paths_and_hardware_profile(client, monkeypatch):
+    for name in ("../a.csv", "/ddmt/b.csv", "C:/records/c.csv", "a/../b.csv", "d\\test.csv"):
+        assert client.post(f"{API}/sources", params={"name": name}, content=recording()).status_code == 422
+    assert client.post(f"{API}/sources?name=x.csv&collection=invalid", content=recording()).status_code == 422
+    monkeypatch.setenv("DEER_STUDIO_SETUP_DETAIL", "Verified on startup")
+    for profile in ("cpu", "cuda"):
+        monkeypatch.setenv("DEER_STUDIO_PROFILE", profile)
+        report = client.get(f"{API}/hardware").json()
+        assert report["profile"] == profile and report["setup"] == "Verified on startup"
+        assert report["cuda_ready"] == (profile == "cuda")
+
+
+def test_paper_api_includes_all_recordings_and_models(client):
+    root = f"{API}/study/"
+    series = client.get(root + "paper_series.json").json()
+    assert len(series["sessions"]) == 15 and len(series["classes"]) == 20
+    assert len(pd.read_csv(BytesIO(client.get(root + "paper_series.csv").content))) == 300

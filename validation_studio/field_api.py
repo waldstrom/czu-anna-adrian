@@ -1,12 +1,14 @@
 """Local desktop API. Uploads are recordings only, never executable model archives."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from typing import Literal
 import uuid
@@ -23,9 +25,10 @@ from .study_models import MODEL_IDS, ROOT as MODELS
 
 PROJECT = MODELS.parent
 SAMPLE = PROJECT / "example_data" / "032_DT1_3.txt"
-LIMIT = 128 * 1024**2
+LIMIT = 2 * 1024**3
 STUDY_FILES = {"overall.csv", "classes.csv", "animals.csv", "importance.csv", "pr.csv", "evaluation.json",
-               "timings.csv", "comparisons.csv", "sampling.csv", "provenance.json", "paper_example.csv"}
+               "timings.csv", "comparisons.csv", "sampling.csv", "provenance.json", "paper_example.csv",
+               "paper_series.json", "paper_series.csv"}
 
 
 class Range(BaseModel):
@@ -48,12 +51,15 @@ class Analysis(BaseModel):
     loao: bool = True
 
 
-def prepare(path, name, directory, rate, paper, start, stop, thumb):
+def prepare(path, name, directory, rate, paper, start, stop, thumb, *, source_offset=0):
     from .recordings import load_recording
-    frame, audit = load_recording(path, rate_hz=rate, paper_codes=paper, start_row=start, stop_row=stop, thumb=thumb)
+    frame, audit = load_recording(path, rate_hz=rate, paper_codes=paper, start_row=start,
+                                  stop_row=stop, thumb=thumb, source_offset=source_offset)
     if audit["needs_id"]:
-        frame["animal_id"] = Path(name).stem
-        audit["animals"] = [Path(name).stem]
+        # Keep identically named files in separate folders distinct during inference.
+        provisional = name.rsplit(".", 1)[0]
+        frame["animal_id"] = provisional
+        audit["animals"] = [provisional]
     table = directory / "samples.parquet"
     frame.to_parquet(table, index=False)
     frame.to_csv(directory / "samples.csv.gz", index=False)
@@ -87,6 +93,7 @@ class Desktop:
         self.current = None
         self.lock = threading.RLock()
         self.importing = threading.Lock()
+        self.import_status = {}
 
     def check(self):
         with self.lock:
@@ -182,46 +189,82 @@ def router(desktop):
     @api.get("/hardware")
     def hardware(probe: bool = False):
         from .field_engine import hardware
-        return hardware(probe=probe)
+        report = hardware(probe=probe)
+        if not probe and "profile" in report:
+            report["cuda_ready"] = report["profile"] == "cuda"
+            report["detail"] = "Run the benchmark to retest the active installation."
+        return report
+
+    @api.get("/import-status")
+    def import_status():
+        return desktop.import_status
 
     @api.post("/sources")
     async def upload(request: Request, name: str = "", sample: bool = False, rate: float | None = None,
-                     paper: bool = False, thumb: bool = False, start: int = 0, stop: int | None = None):
+                     paper: bool = False, thumb: bool = False, start: int = 0, stop: int | None = None,
+                     collection: str = "", folder_ids: bool = False):
+        from .recording_parts import prepare_parts
+        if collection and not ID.fullmatch(collection):
+            raise HTTPException(422, "Invalid import identifier.")
         if sample:
             name, paper, rate = SAMPLE.name, True, None
+        # A directory picker submits relative names for display and provenance only.
+        # All local file paths use generated identifiers and a fixed extension list.
         suffix = Path(name).suffix.lower()
-        if suffix not in {".csv", ".txt", ".tsv", ".bin", ".col", ".raw"} or len(name) > 250:
+        if (len(name) > 1024 or any(c in name for c in "\\:\r\n\x00") or
+                any(part in ("", ".", "..") for part in name.split("/"))):
+            raise HTTPException(422, "Choose a recording with a valid relative file name.")
+        if suffix not in {".csv", ".txt", ".tsv", ".bin", ".col", ".raw"}:
             raise HTTPException(422, "Select a DDMT CSV, TXT, TSV or supported Wildbyte recording.")
         if not (0 <= start and (stop is None or start < stop)):
             raise HTTPException(422, "Choose a valid source row interval.")
         if not desktop.importing.acquire(blocking=False):
             raise HTTPException(409, "Another import is running. Wait for it to finish.")
-        directory = sources / uuid.uuid4().hex
         try:
-            if shutil.disk_usage(sources).free < 1024**3:
-                raise HTTPException(507, "Free at least 1 GiB before importing.")
-            directory.mkdir()
-            path = SAMPLE if sample else directory / ("upload" + suffix)
-            if not sample:
-                size = 0
-                if int(request.headers.get("content-length", 0)) > LIMIT:
-                    raise HTTPException(413, "Split the file into parts under 128 MiB before importing.")
-                with path.open("wb") as stream:
-                    async for block in request.stream():
-                        size += len(block)
-                        if size > LIMIT:
-                            raise HTTPException(413, "The 128 MiB limit was exceeded. Split this recording first.")
-                        stream.write(block)
-                if not size:
-                    raise HTTPException(422, "Empty file. Select a recording with sensor observations.")
-            else:
-                shutil.copyfile(path, directory / "upload.txt")
-            return await run_in_threadpool(prepare, path, name, directory, rate, paper, start, stop, thumb)
+            size = 0
+            free = shutil.disk_usage(sources).free - 1024**3
+
+            def check_size(count):
+                if count > LIMIT:
+                    raise HTTPException(413, "The desktop limit is 2 GiB per recording. Choose a shorter export.")
+                if count > free:
+                    raise HTTPException(507, "Insufficient disk space. Keep at least 1 GiB free during import.")
+
+            check_size(int(request.headers.get("content-length", 0)))
+            with tempfile.TemporaryDirectory(prefix="incoming-", dir=sources.parent) as temp:
+                path = SAMPLE if sample else Path(temp) / ("upload" + suffix)
+                checksum = hashlib.sha256()
+                if not sample:
+                    with path.open("wb") as stream:
+                        async for block in request.stream():
+                            size += len(block)
+                            check_size(size)
+                            checksum.update(block)
+                            stream.write(block)
+                            desktop.import_status = {"bytes": size}
+                    if not size:
+                        raise HTTPException(422, "Empty file. Select a recording with sensor observations.")
+
+                def report(*args, **kwargs):
+                    info = prepare(*args, **kwargs)
+                    if collection:
+                        info["collection"] = collection
+                    if folder_ids and name.count("/") > 1 and info["needs_id"]:
+                        animal = name.split("/")[-2].strip()
+                        if 0 < len(animal) <= 100:
+                            info["suggested_animal"] = animal
+                    desktop.import_status = {"rows": desktop.import_status["rows"] + info["source_rows"]}
+                    return info
+
+                desktop.import_status = {"rows": 0}
+                items = await run_in_threadpool(
+                    prepare_parts, path, name, sources, rate, paper, start, stop, thumb, report,
+                    source_sha256=None if sample else checksum.hexdigest())
+                return items[0] if len(items) == 1 else {"parts": items}
         except (ValueError, OSError, KeyError, OverflowError, MemoryError) as exc:
             raise HTTPException(422, f"{name}: {exc or type(exc).__name__}") from exc
         finally:
-            if not (directory / "source.json").exists():
-                shutil.rmtree(directory, ignore_errors=True)
+            desktop.import_status = {}
             desktop.importing.release()
 
     @api.get("/sources/{key}/{name}")

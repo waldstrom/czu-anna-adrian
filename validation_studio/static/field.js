@@ -31,6 +31,7 @@ const icons = {
   play: "M6 4l13 8-13 8Z",
   down: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   up: "M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5",
+  folder: "M3 6h7l2 2h9v12H3zM3 6V4h7l2 2h9v2",
   file: "M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h5",
   arrow: "M4 12h16m-7-7 7 7-7 7",
   more: "M5 9l7 7 7-7",
@@ -69,7 +70,7 @@ const pages = {
   inference: ["Inference", "Predict behaviour from collar recordings."],
   training: ["Training", "Fit a new classifier or continue training a saved model."],
   evaluation: ["Evaluation", "Compare behaviour models on animals excluded from training."],
-  paper: ["Paper Example", "Follow one red deer from raw measurements to held-out predictions."],
+  paper: ["Paper Example", "Explore the full study, from individual recordings to validation across deer."],
   history: ["Run history", "Reopen local analyses, fitted models and scientific exports."],
   setup: ["Setup & hardware", "Install Deer Studio and check which devices can run XGBoost."],
 };
@@ -77,7 +78,7 @@ const state = {
   history: { sources: [], jobs: [] },
   ranges: [],
   model: "motion-6",
-  device: "cpu",
+  device: "auto",
   threshold: 0,
   train: {
     mode: "training",
@@ -89,6 +90,8 @@ const state = {
     device: "auto",
   },
   evalId: "motion-6",
+  paperId: "motion-6",
+  paperSession: 0,
   messages: [],
   sourceTrace: null,
   job: null,
@@ -142,10 +145,11 @@ function dialog(title, body) {
   $(".close").setAttribute("aria-label", "Close");
 }
 const sample = () => !state.ranges.length;
-const sources = () =>
-  sample()
-    ? [state.preview.audit]
-    : state.ranges.map((r) => state.history.sources.find((s) => s.id === r.source));
+function sources() {
+  if (sample()) return [state.preview.audit];
+  const lookup = new Map(state.history.sources.map((s) => [s.id, s]));
+  return state.ranges.map((r) => lookup.get(r.source));
+}
 const currentStudy = (id) => state.study.models.find((m) => m.id === id);
 const labelFor = (m) =>
   `${m.id.startsWith("posture-no-mag") ? "Relative posture" : m.name} · ${m.classes.length} classes · ${m.mag ? "Acc + Mag" : "Acc only"}`;
@@ -176,6 +180,7 @@ const rates = (s) =>
 function sourcePanel() {
   const list = sources(),
     first = list[0];
+  if (list.length > 1) return selectedSummary(list);
   return `<div class="source"><div class="file-icon">${icon("file")}</div><div class="source-info">
   <div><strong title="${esc(first.name)}">${esc(first.name)}</strong>${sample() || first.example ? '<span class="tag">Example</span>' : list.length > 1 ? `<span class="tag">+${list.length - 1}</span>` : ""}</div>
   <small>${esc(first.animals.slice(0, 2).join(", "))} &nbsp;·&nbsp; ${fmt(first.source_rows)} rows &nbsp;·&nbsp; ${rates(first)}</small>
@@ -198,75 +203,9 @@ function settingsPanel() {
     ${button("apply-settings", "Apply settings", null, "primary")}`,
   );
 }
-function uploadPanel() {
-  dialog(
-    "Import recordings",
-    `<p>Files stay on this computer. Choose multiple files together. The first import replaces the example.</p>
-  <div class="drop" id="drop">${icon("up")}<b>Drop recordings here</b>
-  <span>DDMT CSV, TXT, TSV, COL or supported Wildbyte binary</span>
-  <input id="upload" multiple type="file" accept=".csv,.txt,.tsv,.col,.raw,.bin"><span id="chosen"></span></div>
-  <p>Up to 128 MiB and 1 million samples per file. Select a smaller row interval or <a href="#setup" data-action="dismiss">split large files</a> first.</p>
-  <div class="fields">
-    <label>Source Hz<input id="rate" placeholder="Auto" type="number" min="1" max="1000" step="any"></label>
-    <label>First data row<input type="number" id="from" min="1" value="1"></label>
-    <label>Last data row<input id="to" type="number" placeholder="End" min="1"></label>
-  </div>
-  <p>Use source Hz for data without timestamps. Near 10 Hz, measured times are preserved. VeDBA and model features are derived from raw axes.</p>
-  <label class="check"><input type="checkbox" id="paperCodes"> Interpret Marked event using the paper’s deer codes (0–8)</label>
-  <label class="check"><input type="checkbox" id="thumb"> I confirm Thumb hardware for SPA binary data</label>
-  <p>Binary support is experimental. Use RS .raw or Thumb SPA 32 GB. For other loggers, export calibrated axes as DDMT text.</p>
-  <div class="actions">${button("import", "Import files", "up", "primary run")}${button("sample", "Use paper example")}</div>`,
-  );
-  $("#drop").ondragover = (e) => e.preventDefault();
-  $("#drop").ondrop = (e) => {
-    e.preventDefault();
-    $("#upload").files = e.dataTransfer.files;
-  };
-}
-async function importFiles() {
-  const files = Array.from($("#upload").files);
-  if (!files.length) throw Error("Choose at least one recording.");
-  if (
-    files.length > 64 ||
-    files.reduce((n, f) => n + f.size, 0) > 512 * 1024 ** 2 ||
-    files.some((f) => f.size > 128 * 1024 ** 2)
-  )
-    throw Error(
-      "Split the batch first. Choose up to 64 files, 128 MiB each and 512 MiB total. Setup & hardware explains how.",
-    );
-  const params = new URLSearchParams({
-    paper: $("#paperCodes").checked,
-    thumb: $("#thumb").checked,
-    start: Number($("#from").value || 1) - 1,
-  });
-  if ($("#rate").value) params.set("rate", $("#rate").value);
-  if ($("#to").value) params.set("stop", $("#to").value);
-  $("#modal").close();
-  const failures = [];
-  for (const [i, file] of files.entries()) {
-    progress(`Preparing ${i + 1} of ${files.length} · ${file.name}`);
-    params.set("name", file.name);
-    try {
-      const src = await api("field/sources?" + params, "POST", file, true);
-      state.history.sources.unshift(src);
-      addRange(src);
-      log(`${src.name} · ${rates(src)} · ${src.rows} prepared rows. ${src.warnings.join(" ")}`);
-    } catch (e) {
-      failures.push(e.message);
-      log(e.message);
-    }
-  }
-  try {
-    if (!sample()) await refreshInput();
-  } finally {
-    progress();
-  }
-  if (failures.length) error(failures.join(" / "));
-}
-function addRange(src) {
-  if (!src.example)
-    state.ranges = state.ranges.filter((r) => !state.history.sources.find((s) => s.id === r.source)?.example);
-  state.ranges.push({ source: src.id, animal: "", first: 1, last: src.source_rows });
+function addRange(src, animal = src.suggested_animal || "") {
+  if (!src.example && state.ranges.length === 1 && sources()[0].example) state.ranges = [];
+  state.ranges.push({ source: src.id, animal, first: 1, last: src.source_rows });
 }
 async function refreshInput() {
   state.view = null;
@@ -281,15 +220,16 @@ async function refreshInput() {
 }
 function rangeRows() {
   const srcs = sources();
-  return `<p>Use one ID for each biological individual across all files. Ranges refer to original data rows in each import, starting at 1 and including both endpoints. Split before filtering. Leave ID blank to keep source IDs.</p>
+  return `<p>Use one ID for each individual across files. Row numbers refer to the original file and include both endpoints. Keep the ID blank to use the recorded IDs.</p>
+    <div class="row"><small>${fmt(state.ranges.length)} selected ranges</small>${button("clear-ranges", "Clear selection", "x", "text")}</div>
     <div class="assignments">${state.ranges
       .map((r, i) => {
         const src = srcs[i],
           link = "/api/field/sources/" + src.id + "/";
-        return `<div class="assignment"><div class="row"><strong>${esc(src.name)}</strong>
-      <div class="actions">${button("split-" + i, "Split", "split")}${button("remove-" + i, "Remove")}</div></div>
+        return `<div class="assignment"><div class="row"><strong>${esc(partName(src))}</strong>
+      <div class="actions">${src.part_count > 1 && src.needs_id ? button("copy-id-" + i, "Use ID for all parts") : ""}${button("split-" + i, "Split", "split")}${button("remove-" + i, "Remove")}</div></div>
       <small>${rates(src)} · ${fmt(src.source_rows)} raw → ${fmt(src.rows)} prepared · ${fmt(src.labelled_rows)} labelled · ${src.has_mag ? "Acc + Mag" : "Acc only"}</small>
-      <div class="fields">${["animal", "first", "last"].map((key, k) => `<label>${["Animal ID", "First", "Last"][k]}<input data-range="${i}" data-key="${key}" value="${esc(r[key])}" ${k ? 'type="number" min="1" max="' + src.source_rows + '"' : 'placeholder="' + esc(src.needs_id ? "Set animal ID" : src.animals.slice(0, 3).join(", ")) + '"'}></label>`).join("")}</div>
+      <div class="fields">${["animal", "first", "last"].map((key, k) => `<label>${["Animal ID", "First", "Last"][k]}<input data-range="${i}" data-key="${key}" value="${esc(k ? r[key] + src.source_start : r[key])}" ${k ? 'type="number" min="' + (1 + src.source_start) + '" max="' + (src.source_rows + src.source_start) + '"' : 'placeholder="' + esc(src.needs_id ? "Set animal ID" : src.animals.slice(0, 3).join(", ")) + '"'}></label>`).join("")}</div>
       <details><summary>Import audit &amp; prepared samples</summary>
       <p>${esc(src.start)} – ${esc(src.end)} · ${src.sessions} sessions</p><p>${esc(src.warnings.join(" "))}</p>
       <a href="${link}source.json" download>Audit JSON</a> · <a href="${link}samples.csv.gz" download>Prepared CSV with VeDBA</a></details></div>`;
@@ -439,25 +379,26 @@ function inference() {
   const trace = state.view?.segment?.trace || state.view?.trace || state.sourceTrace || state.preview.trace;
   state.chart = { trace, result };
   return `<div class="row intro"><h2>Recording &amp; model</h2><div class="actions">
-    ${state.view ? button("export", "Export results", "down") : ""}${button("upload", "Import files", "up")}</div></div>
-    ${configPanel()}
+    ${state.view ? button("export", "Export results", "down") : ""}${button("upload", "Files or folder", "folder")}</div></div>
+    ${importNote()}${configPanel()}
     ${
       state.view
         ? `<div class="row note"><span>Completed · ${fmt(state.view.result.windows)} windows · ${state.view.result.elapsed_s}s on ${esc(state.view.result.device.toUpperCase())} · ${esc(state.view.id.slice(0, 7))}</span>
       ${button("export", "Download files", "down", "text")}</div>`
         : demo
-          ? `<div class="note">Example predictions from the all-animal fit. <a href="#paper">See this deer held out of training →</a></div>`
+          ? `<div class="note">Example predictions from the all-animal fit. <a href="#paper">Explore all study recordings →</a></div>`
           : `<div class="note">Source preview · Run inference to see predictions for the selected ranges.</div>`
     }
     ${state.view?.result.sessions?.length ? `<label class="session">Recording shown below<select id="session">${state.view.result.sessions.map((s, i) => option(i, s.animal + " · " + s.session + " · " + time(s.windows), state.view.position)).join("")}</select></label>` : ""}
+    ${state.view ? skippedSections(state.view.result) : ""}
     ${(state.view?.result.warnings || []).map((w) => `<p class="note">${esc(w)}</p>`).join("")}
     ${timeline(trace, result)}
     ${result ? breakdown(result) : ""}`;
 }
 function training() {
   const t = state.train;
-  return `<div class="row intro"><h2>Labelled recordings</h2><div class="actions">${button("upload", "Import files", "up")}</div></div>
-  <section class="panel">${sample() ? sourcePanel() + `<p>The example contains one animal. Import more labelled individuals for leave-one-animal-out cross-validation (LOAO), or fit without validation.</p>` : rangeRows()}</section>
+  return `<div class="row intro"><h2>Labelled recordings</h2><div class="actions">${button("upload", "Files or folder", "folder")}</div></div>
+  ${importNote()}<section class="panel">${sample() ? sourcePanel() + `<p>The example contains one animal. Import more labelled individuals for leave-one-animal-out cross-validation (LOAO), or fit without validation.</p>` : rangeRows()}</section>
   <section class="panel"><div class="row"><h2>Fit XGBoost</h2><select id="mode" aria-label="Training mode">${option("training", "Train from scratch", t.mode)}${option("finetune", "Fine-tune a model", t.mode)}</select></div>
   ${
     t.mode === "finetune"
@@ -483,12 +424,20 @@ function training() {
   <div class="row"><a href="/overnight.html">Nested tuning in Validation Studio ↗</a>${button("run", t.mode === "training" ? "Start training" : "Fine-tune model", "play", "primary run")}</div></section>
   ${state.job?.result && state.job.mode !== "inference" ? trainingResult(state.job) : ""}`;
 }
+function skippedSections(result) {
+  if (!result.skipped?.length) return "";
+  return `<details class="import-note attention"><summary>${fmt(result.skipped.length)} sections excluded · review before interpreting results</summary>
+    ${table(
+      ["Recording", "Session", "Rows", "Reason"],
+      result.skipped.map((r) => [esc(r.source), esc(r.session), fmt(r.rows), esc(r.reason)]),
+    )}</details>`;
+}
 function trainingResult(job) {
   const r = job.result;
   return `<section class="panel"><div class="row"><h2>Local model · ${job.id.slice(0, 7)}</h2>
     <div class="actions">${r.metrics ? button("local-eval", "Evaluation", "chart") : ""}${button("use-model", "Use in Inference", "arrow", "primary")}</div></div>
     <p>${fmt(r.windows)} windows · ${esc(r.device)} · ${fmt(r.elapsed_s)} s · ${r.metrics ? "LOAO macro F1 " + pct(r.metrics.macro_f1) : "Fit only, no independent score"}</p>
-    <p>${esc(r.warnings.join(" "))}</p>${fileLinks(job)}</section>`;
+    ${skippedSections(r)}<p>${esc(r.warnings.join(" "))}</p>${fileLinks(job)}</section>`;
 }
 function chartSvg(classes) {
   const axes = [0, 0.25, 0.5, 0.75, 1];
@@ -588,42 +537,6 @@ function evaluation() {
    <section class="panel"><h2>Study exports</h2><div class="downloads">${["overall.csv", "animals.csv", "classes.csv", "pr.csv", "importance.csv", "comparisons.csv", "sampling.csv", "timings.csv", "evaluation.json", "provenance.json"].map((x) => studyLink(x)).join("")}</div></section>`;
 }
 
-function paper() {
-  const p = state.preview,
-    study = state.study;
-  return `<section class="panel paper">
-    <div class="row"><div><span class="smallcap">Red deer · DT1</span><h2>${p.audit.name}</h2></div>
-      <div class="actions">${studyLink(p.audit.name, "Download TXT")}${button("sample", "Try in Inference", "arrow", "primary")}</div></div>
-    <p>14 March 2019 · ${time(p.trace.seconds)} of acceleration and magnetic data at an average of ${fmt(p.audit.rate_hz)} Hz. This file contributed to the study. The scores below use only eligible annotated seconds and a model trained without DT1.</p>
-    ${metrics([
-      ["Sensor rows", fmt(p.audit.source_rows), "Measured timestamps"],
-      ["Test windows", "2,376", "Motion · six classes"],
-      ["Overall accuracy", "42.93%", "This recording only"],
-      ["Macro F1", "62.84%", "Four observed classes"],
-    ])}
-    <img class="paper-chart" src="/api/field/study/paper_example.png" alt="Recorded acceleration, annotated behaviours and held-out predictions for the example recording">
-    <p>Vigilance accounts for 1,521 test seconds. Only 331 were identified correctly and 1,008 were classified as Resting. Only one second represents fast locomotion. A score on this excerpt can differ substantially from the pooled result.</p>
-    ${studyLink("paper_example.csv", "Held-out predictions & probabilities")}
-    </section>
-    <section class="panel"><h2>From the recording to the full study</h2>
-    <p>Each of seven deer served once as an unseen animal. The 20 comparisons covered ${fmt(study.windows)} one-second targets per model, with acceleration alone or in combination with magnetometry. Motion had the highest observed macro F1 for both class definitions. Pooling Running and Trotting changes the task.</p>
-    <p>The full campaign completed ${study.folds} outer folds in ${time(study.elapsed_seconds)} on four Tesla V100 GPUs and a shared CPU budget. The ranges below describe these animals and this instrumentation.</p>
-    ${table(
-      ["Held-out model", "OA", "Macro F1", "F1 range across animals"],
-      study.models
-        .filter((m) => m.packaged)
-        .map((m) => [
-          button("eval-" + m.id, esc(labelFor(m)), null, "text"),
-          pct(m.accuracy),
-          pct(m.macro_f1),
-          pct(Math.min(...m.animals.map((a) => a.macro_f1))) +
-            " – " +
-            pct(Math.max(...m.animals.map((a) => a.macro_f1))),
-        ]),
-    )}
-    <p>With measured timestamps, all four models reproduced the original decisions on all 103,135 test windows. Forcing 10 Hz changed some decisions. For Motion with six classes, agreement was 97.66% and the forced-grid macro F1 was 74.51%. Near 10 Hz the app keeps the measured clock.</p>
-    <div class="downloads">${studyLink("sampling.csv", "Sampling check")}${studyLink("comparisons.csv", "Paired comparisons")}<a href="#evaluation">Explore all models →</a></div></section>`;
-}
 function setup() {
   const h = state.hardware;
   return `<section class="panel"><div class="row"><h2>Local resources</h2>${button("probe", "Run benchmark", "chip", "primary run")}</div>
@@ -635,7 +548,8 @@ function setup() {
             ["NVIDIA GPUs", h.gpus.length],
             ["CUDA", h.cuda_ready == null ? "Untested" : h.cuda_ready ? "Verified" : "CPU fallback"],
           ]) +
-          `<p>${esc(h.detail)}</p>
+          `${h.setup ? `<div class="import-note"><strong>Launcher · ${esc(h.profile.toUpperCase())}</strong> ${esc(h.setup)}</div>` : ""}
+          <p>${esc(h.detail)}</p>
       ${h.gpus.map((g, i) => `<div>GPU ${i} · ${esc(g)}</div>`).join("")}
       <p>The benchmark runs a small XGBoost fit and prediction in a separate process. Times include initialisation. Larger training sets may behave differently.</p>
       ${h.benchmark_ms.cpu ? `<b>CPU ${fmt(h.benchmark_ms.cpu)} ms · CUDA ${h.benchmark_ms.cuda ? fmt(h.benchmark_ms.cuda) + " ms" : "unavailable"}</b>` : ""}`
@@ -643,20 +557,15 @@ function setup() {
     }</section>
     <section class="panel help"><h2>Install &amp; start</h2>
       <p>Install 64-bit Python 3.12, download the repository ZIP and extract it into a writable folder. Keep the console open while you work. Only the first setup or a dependency update needs internet access.</p>
-      <h3>Windows</h3><p>Double-click <code>launch_validation_studio.bat</code>. For NVIDIA, open a terminal in the folder and run <code>.\\launch_validation_studio.bat --cuda</code>.</p>
-      <h3>Linux &amp; macOS</h3><p>In Terminal, open the folder and run <code>bash launch_validation_studio.sh</code>. Linux with NVIDIA can add <code>--cuda</code>. On macOS use CPU and install OpenMP with <code>brew install libomp</code> if needed.</p>
-      <p>If a detected card fails, check <code>nvidia-smi</code>, driver compatibility and free video memory. Restart using the CUDA launcher and run the benchmark again. CPU remains available. <a href="/diagnostics">Open diagnostics</a></p>
+      <h3>Windows</h3><p>Double-click <code>launch_validation_studio.bat</code>. On Windows x64 with NVIDIA the launcher tries a separate CUDA installation and tests the GPU first. For CPU only, use <code>.\\launch_validation_studio.bat --cpu</code>.</p>
+      <h3>Linux &amp; macOS</h3><p>In Terminal, open the folder and run <code>bash launch_validation_studio.sh</code>. Linux x86-64 also checks for NVIDIA automatically. Use <code>--cuda</code> to try CUDA if detection fails. On macOS use CPU and install OpenMP with <code>brew install libomp</code> if needed.</p>
+      <p>If a detected card fails, check <code>nvidia-smi</code>, driver compatibility and free video memory. Check <code>.validation_studio/setup.log</code>, restart Studio and run the benchmark again. CPU remains available. <a href="/diagnostics">Open diagnostics</a></p>
     </section>
     <section class="panel help"><h2>Sampling &amp; file limits</h2>
       <p>The importer estimates mean frequency within each continuous section. It preserves measured intervals at 9–11 Hz and converts other rates to 10 Hz. Upsampling cannot restore lost motion. Always check sensor orientation, calibration and units.</p>
-      <p>Import at most 64 files per batch, 128 MiB per file and 512 MiB total. Select up to one million samples per file and two million across one analysis. The run checks free RAM and disk space before fitting.</p>
-      <p>Split large text recordings locally. Replace <code>input.txt</code> with your path and choose a new output folder.</p>
-      <pre>Windows
-.validation-venv\\Scripts\\python.exe -m validation_studio.recordings input.txt parts
-
-Linux or macOS
-.validation-venv/bin/python -m validation_studio.recordings input.txt parts</pre>
-      <p>Use the same biological ID for all parts from one animal. Splits reset temporal context. Export large binary recordings in smaller parts through DDMT.</p>
+      <p>Select files or a folder, including subfolders. Studio prepares large recordings in blocks automatically. Keep at least 1 GiB of free space in addition to your data and exports.</p>
+      <p>Choose up to 1,024 files, 2 GiB each and 8 GiB total per import. A job accepts up to 2,048 ranges, 50 million prepared samples and 20,000 continuous segments. Training accepts up to one million labelled windows, subject to available memory.</p>
+      <p>Use Review data &amp; ranges to keep only the deployments you want. Use the same biological ID for all parts from one animal. Check the import report for any files the app skipped.</p>
     </section>`;
 }
 function historyPage() {
@@ -675,13 +584,13 @@ function historyPage() {
           )
         : "<p>Completed and interrupted analyses will appear here.</p>"
     }</section>
-    <section class="panel"><h2>Local recordings</h2><p>Recordings, prepared tables and outputs persist on this computer in <code>.validation_studio/field</code> by default.</p>
+    ${importCollections()}<section class="panel"><h2>Local recordings</h2><p>Recordings, prepared tables and outputs persist on this computer in <code>.validation_studio/field</code> by default.</p>
     ${
       state.history.sources.length
         ? table(
             ["Recording", "Imported", "Sampling", "Rows", ""],
             state.history.sources.map((s) => [
-              esc(s.name),
+              esc(partName(s)),
               date(s.created),
               rates(s),
               fmt(s.source_rows),
@@ -826,9 +735,9 @@ function render() {
     $(".gear").setAttribute("aria-label", "Inference settings");
     $(".gear").title = "Inference settings";
   }
-  if (state.active)
+  if (state.active || state.importing)
     $$(
-      '#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train]',
+      '#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train],#step-content [data-action^="add-"],#step-content [data-action^="collection-"],#step-content [data-action^="open-"],#step-content [data-action^="delete-"],#step-content [data-action="clear-ranges"],#step-content [data-action="sample"]',
     ).forEach((el) => (el.disabled = true));
   if (state.chart) connectTimeline(state.chart.trace, state.chart.result);
 }
@@ -839,6 +748,26 @@ async function click(action) {
     return;
   }
   if (action === "upload") return uploadPanel();
+  if (action === "series-export") return exportSeries();
+  if (action === "report") return importReport();
+  if (action === "download-report") return downloadReport();
+  if (action === "cancel-import") {
+    if (state.importing) {
+      state.importing.stop = true;
+      const stop = $("#progress button");
+      if (stop) {
+        stop.disabled = true;
+        stop.textContent = "Stopping after this file…";
+      }
+    }
+    return;
+  }
+  if (action === "clear-ranges") {
+    state.ranges = [];
+    state.lastImport = null;
+    $("#modal").close();
+    return refreshInput();
+  }
   if (action === "import") return importFiles();
   if (action === "settings") return settingsPanel();
   if (action === "apply-settings") {
@@ -849,6 +778,7 @@ async function click(action) {
     $("#modal").close();
   }
   if (action === "sample") {
+    state.lastImport = null;
     $("#modal").close();
     state.ranges = [];
     state.model = "motion-6";
@@ -860,6 +790,16 @@ async function click(action) {
   if (action === "apply-ranges") {
     $("#modal").close();
     return;
+  }
+  if (action.startsWith("copy-id-")) {
+    const i = Number(action.slice(8)),
+      srcs = sources(),
+      id = state.ranges[i].animal;
+    state.ranges.forEach((r, j) => {
+      if (srcs[i].group_id === srcs[j].group_id) r.animal = id;
+    });
+    if ($("#modal").open) return rangesPanel();
+    return render();
   }
   if (action.startsWith("split-") || action.startsWith("remove-")) {
     const i = Number(action.split("-")[1]),
@@ -891,6 +831,23 @@ async function click(action) {
     state.zoom = Number(action.split("-")[1]);
     state.offset = 0;
   }
+  if (action.startsWith("paper-model-")) {
+    state.paperId = action.slice(12);
+    render();
+    $("#study-focus").scrollIntoView({ block: "start" });
+    return;
+  }
+  if (action.startsWith("paper-view-")) {
+    state.paperSession = Number(action.slice(11));
+    render();
+    $("#record-focus").scrollIntoView({ block: "start" });
+    return;
+  }
+  if (action === "retry-study") {
+    state.paperError = null;
+    render();
+    return;
+  }
   if (action.startsWith("eval-")) return chooseEval(action.slice(5));
   if (action === "local-eval") return chooseEval(state.job.id);
   if (action === "use-model") {
@@ -899,6 +856,15 @@ async function click(action) {
     location.hash = "inference";
   }
   if (action.startsWith("open-")) return openRun(action.slice(5));
+  if (action.startsWith("collection-")) {
+    const all = state.history.sources.filter((s) => s.collection === action.slice(11)).reverse();
+    if (!all.length) throw Error("Import no longer available.");
+    state.ranges = [];
+    state.lastImport = null;
+    for (const s of all) addRange(s);
+    location.hash = "inference";
+    return refreshInput();
+  }
   if (action.startsWith("add-")) {
     const src = state.history.sources.find((s) => s.id === action.slice(4));
     if (src.example) state.ranges = [];
@@ -948,6 +914,29 @@ async function selectSession(position) {
 }
 async function change(e) {
   const el = e.target;
+  if (el.id === "paper-task" || el.id === "paper-metric") {
+    if (el.id === "paper-task") {
+      const m = currentStudy(state.paperId);
+      const peer = state.study.models.find(
+        (x) =>
+          x.name === m.name &&
+          x.algorithm === m.algorithm &&
+          x.mag === m.mag &&
+          x.classes.length === Number(el.value),
+      );
+      state.paperId = peer.id;
+    } else state.paperMetric = el.value;
+    render();
+    $("#" + el.id).focus({ preventScroll: true });
+    return;
+  }
+  if (el.id === "paper-model" || el.id === "paper-session") {
+    if (el.id === "paper-model") state.paperId = el.value;
+    else state.paperSession = Number(el.value);
+    render();
+    $("#" + el.id).focus({ preventScroll: true });
+    return;
+  }
   if (el.id === "session") return selectSession(Number(el.value));
   if (el.id === "filter") {
     $("#bouts").innerHTML = boutRows(state.chart.result, el.value);
@@ -955,7 +944,9 @@ async function change(e) {
   }
   if (el.dataset.range != null) {
     state.ranges[Number(el.dataset.range)][el.dataset.key] =
-      el.dataset.key === "animal" ? el.value : Number(el.value);
+      el.dataset.key === "animal"
+        ? el.value
+        : Number(el.value) - sources()[Number(el.dataset.range)].source_start;
     state.view = null;
     return;
   }
@@ -1013,6 +1004,7 @@ async function init() {
       state.hardware = h;
       updateMachine();
       if (state.page === "setup") render();
+      if (h.setup) log(h.setup);
       log(h.detail);
     })
     .catch(error);
