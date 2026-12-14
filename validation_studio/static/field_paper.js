@@ -148,6 +148,7 @@ function exportSeries() {
   downloadLocal(`${s.id}_${m.id}_timeline.csv`, table.join("\r\n") + "\r\n", "text/csv");
 }
 function paper() {
+  if(state.paperDetail)return studyEvaluation();
   const study = state.study,
     m = currentStudy(state.paperId),
     p = state.preview;

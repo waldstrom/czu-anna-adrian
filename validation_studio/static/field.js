@@ -69,7 +69,10 @@ const dot = (label) => `<span class="dot" style="background:${color(label)}"></s
 const pages = {
   inference: ["Inference", "Predict behaviour from collar recordings."],
   training: ["Training", "Fit a new classifier or continue training a saved model."],
-  evaluation: ["Evaluation", "Compare behaviour models on animals excluded from training."],
+  evaluation: [
+    "Evaluation",
+    "Explore your own training runs and compare predictions with your observations.",
+  ],
   paper: ["Paper Example", "Explore the full study, from individual recordings to validation across deer."],
   history: ["Run history", "Reopen local analyses, fitted models and scientific exports."],
   setup: ["Setup & hardware", "Install Deer Studio and check which devices can run XGBoost."],
@@ -98,8 +101,7 @@ const state = {
   active: null,
   view: null,
   channel: 3,
-  zoom: 1,
-  offset: 0,
+  labels: null,
 };
 const log = (msg) => {
   state.messages.push(new Date().toLocaleTimeString() + "  " + msg);
@@ -173,7 +175,7 @@ const devices = (current) =>
 function modelPanel() {
   const m = currentStudy(state.model);
   return `<div class="model"><label>Model<select id="model">${modelOptions()}</select></label>
-   <div class="micro">${m ? `<a href="#evaluation" data-model="${m.id}">OA ${pct(m.accuracy)} · Macro F1 ${pct(m.macro_f1)}</a> on held-out deer` : "Saved local fit"}</div></div>`;
+   <div class="micro">${m ? `<a href="#paper" data-model="${m.id}">OA ${pct(m.accuracy)} · Macro F1 ${pct(m.macro_f1)}</a> on held-out deer` : "Saved local fit"}</div></div>`;
 }
 const rates = (s) =>
   `${fmt(s.rate_hz)} Hz${s.sampling === "mixed" ? " · mixed" : s.resampled ? " → 10 Hz" : " · native"}`;
@@ -219,8 +221,7 @@ async function refreshInput() {
   if (currentStudy(state.model)?.mag && !mag)
     state.model = "posture-no-mag" + (state.model.endsWith("-6") ? "-6" : "");
   if (!mag) state.train.use_mag = false;
-  state.zoom = 1;
-  state.offset = 0;
+  state.explorer = null;
   render();
 }
 function rangeRows() {
@@ -264,146 +265,45 @@ async function materialize() {
   state.sourceTrace = state.preview.trace;
 }
 
-function timeline(trace, result) {
-  const t0 = localClock(trace.start);
-  const here = (result?.bouts || []).filter((b) => b.animal_id === trace.id && b.session === trace.session);
-  const duration = trace.seconds / state.zoom,
-    start = state.offset * (trace.seconds - duration);
-  const end = start + duration;
-  const data = trace.samples
-    .map((row, i) => [trace.offsets[i], row[state.channel]])
-    .filter(([t]) => t >= start && t <= end);
-  if (!data.length)
-    data.push([
-      start,
-      trace.samples[
-        Math.max(
-          0,
-          trace.offsets.findLastIndex((t) => t <= start),
-        )
-      ][state.channel],
-    ]);
-  const vals = data.map((x) => x[1]),
-    min = Math.min(...vals, 0),
-    max = Math.max(...vals, 0.01);
-  const x = (t) => (1000 * (t - start)) / duration,
-    y = (v) => 137 - (129 * (v - min)) / (max - min);
-  const points = data.map(([t, v]) => x(t).toFixed(1) + "," + y(v).toFixed(2)).join(" ");
-  const ticks = Array.from({ length: 7 }, (_, i) =>
-    new Date(t0 + (start + (duration * i) / 6) * 1000).toISOString().slice(11, 19),
-  );
-  const bars = here
-    .map((b) => {
-      const l = Math.max(0, x((localClock(b.start) - t0) / 1000));
-      const r = Math.min(1000, x((localClock(b.end) - t0) / 1000));
-      if (r <= l) return "";
-      return `<rect x="${l}" y="0" height="23" width="${r - l + 0.12}" fill="${color(b.label)}"/>`;
-    })
-    .join("");
-  const labels = result ? Object.keys(result.counts) : [];
-  return `<section class="panel timeline">
-  <div class="row"><div><h2>Activity timeline</h2><small>${esc(trace.id)} · ${esc(trace.start.slice(0, 10))} · ${time(trace.seconds)}${trace.partial ? " · first session" : ""}</small></div>
-    <div class="actions"><select id="channel" aria-label="Sensor channel">${["Acceleration X", "Acceleration Y", "Acceleration Z", "VeDBA"].map((s, i) => option(i, s, state.channel)).join("")}</select>
-      <div class="zoom">${[1, 4, 16].map((z) => button("zoom-" + z, z === 1 ? "Full" : z + "×", null, z === state.zoom ? "chosen" : "")).join("")}</div></div></div>
-  <div class="plot" id="trace">
-    <div class="scale">${[max, (max + min) / 2, min].map((v) => `<span>${v.toFixed(2)}</span>`).join("")}</div>
-    <svg class="signal" viewBox="0 0 1000 145" preserveAspectRatio="none" role="img" aria-label="Sampled sensor values over time">
-      <defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#138875" stop-opacity=".52"/><stop offset="1" stop-color="#66b49e" stop-opacity=".09"/></linearGradient></defs>
-      <path d="M0 8H1000 M0 72H1000 M0 137H1000" stroke="#cedbd5" stroke-dasharray="4 4" fill="none"/>
-      <polygon points="0,137 ${points} 1000,137" fill="url(#area)"/>
-      <polyline points="${points}" stroke="#167c70" stroke-width="1.4" vector-effect="non-scaling-stroke" stroke-linejoin="round" fill="none"/>
-    </svg>
-    ${result ? `<svg class="bands" viewBox="0 0 1000 23" preserveAspectRatio="none" role="img" aria-label="Predicted behaviour bouts">${bars}</svg>` : ""}
-    <div class="ticks">${ticks.map((t) => `<span>${t}</span>`).join("")}</div>
-    <output id="tip" hidden></output></div>
-    ${state.zoom > 1 ? `<input id="pan" aria-label="Time offset" type="range" min="0" max="1" step=".001" value="${state.offset}">` : ""}
-    <div class="legend">${labels.map((l) => `<span>${dot(l)}</span>`).join("")}<small>Sampled trace${result ? " · 1 s predictions" : ""}</small></div>
-    ${result?.bout_count > here.length ? `<small>The preview shows up to 300 bouts for this session. Download the CSV for all bouts.</small>` : ""}
-  </section>`;
-}
-function connectTimeline(trace, result) {
-  if (!$("#trace")) return;
-  $("#trace").onpointermove = (e) => {
-    const bounds = e.currentTarget.getBoundingClientRect(),
-      frac = Math.min(1, Math.max(0, (e.clientX - bounds.left) / bounds.width));
-    const elapsed = trace.seconds * (state.offset * (1 - 1 / state.zoom) + frac / state.zoom);
-    const t = localClock(trace.start) + elapsed * 1000;
-    const b = result?.bouts.find(
-      (b) =>
-        b.session === trace.session &&
-        b.animal_id === trace.id &&
-        localClock(b.start) <= t &&
-        localClock(b.end) > t,
-    );
-    const i = trace.offsets.findIndex((s) => s >= elapsed),
-      value = trace.samples[i < 0 ? trace.samples.length - 1 : i][state.channel];
-    $("#tip").hidden = false;
-    $("#tip").style.left = Math.max(0, Math.min(bounds.width - 161, frac * bounds.width)) + "px";
-    $("#tip").innerHTML =
-      `${new Date(t).toISOString().slice(11, 19)} · ≈ ${value.toFixed(3)}${b ? `<br>${esc(b.label)} · ${pct(b.confidence)}` : ""}`;
-  };
-  $("#trace").onpointerleave = () => ($("#tip").hidden = true);
-}
 function budget(result) {
   let at = 0;
   const counts = Object.entries(result.counts).sort((a, b) => b[1] - a[1]);
   const slices = counts.map(([l, n]) => `${color(l)} ${at}% ${(at += (100 * n) / result.windows)}%`);
-  return `<section class="panel"><h2>Time budget</h2>
+  return `<section class="panel"><h2>Time budget</h2><small>All predicted seconds in this recording</small>
     <div class="budget"><div class="donut" style="background:conic-gradient(${slices.join(",")})"><div><b>${fmt(result.windows)}</b><small>seconds</small></div></div>
     <div class="shares">${counts.map(([l, n]) => `<div title="${time(n)}"><span>${dot(l)}</span><b>${((100 * n) / result.windows).toFixed(1)}%</b></div>`).join("")}</div></div></section>`;
 }
-function boutRows(result, filter = "") {
-  const bs = result.bouts.filter((b) => !filter || b.label === filter);
-  return table(
-    ["Start", "Behaviour", "Duration", "Confidence"],
-    bs.map((b) => [
-      `<span title="${esc(b.animal_id)} · ${esc(b.session)} · ${esc(b.start)}">${esc(b.start.slice(11, 19))}</span>`,
-      dot(b.label),
-      time(b.seconds),
-      pct(b.confidence),
-    ]),
-  );
-}
-function breakdown(result) {
-  return `<div class="two breakdown">${budget(result)}
-    <section class="panel"><div class="row"><h2>Behaviour bouts <span class="tag">${fmt(result.bout_count)}</span></h2>
-    <select id="filter" aria-label="Filter bouts"><option value="">All behaviours</option>${Object.keys(
-      result.counts,
-    )
-      .map((v) => option(v, v))
-      .join("")}</select></div>
-    <div id="bouts">${boutRows(result)}</div></section></div>`;
-}
-function fileLinks(job) {
-  const files = job.result?.files || [];
-  return `<div class="downloads">${[...files, "console.log", "request.json"].map((f) => `<a class="download" href="/api/field/jobs/${job.id}/files/${encodeURIComponent(f)}" download>${icon("down")}${esc(f)}</a>`).join("")}</div>`;
-}
 function inference() {
-  const demo = sample() && state.model === "motion-6" && state.threshold === 0;
-  const result = state.view?.segment || state.view?.result || (demo ? state.preview.result : null);
-  const trace = state.view?.segment?.trace || state.view?.trace || state.sourceTrace || state.preview.trace;
-  state.chart = { trace, result };
+  const live = state.active?.mode === "inference" ? state.active : null;
+  const job = live || state.view;
+  const demo = !job && sample() && state.model === "motion-6" && !state.threshold && !state.labels;
+  const result = job?.result;
+  const indexed = live || result?.activity;
+  const data = demo ? state.preview.result : job?.segment || result;
+  const trace = job?.segment?.trace || job?.trace || state.sourceTrace || state.preview.trace;
   return `<div class="row intro"><h2>Recording &amp; model</h2><div class="actions">
-    ${state.view ? button("export", "Export results", "down") : ""}${button("upload", "Files or folder", "folder")}</div></div>
-    ${importNote()}${configPanel()}
+    ${result ? button("export", "Export results", "down") : ""}${button("upload", "Files or folder", "folder")}</div></div>
+    ${importNote()}${configPanel()}${referenceInput()}
     ${
-      state.view
-        ? `<div class="row note"><span>Completed · ${fmt(state.view.result.windows)} windows · ${state.view.result.elapsed_s}s on ${esc(state.view.result.device.toUpperCase())} · ${esc(state.view.id.slice(0, 7))}</span>
-      ${button("export", "Download files", "down", "text")}</div>`
-        : demo
-          ? `<div class="note">Example predictions from the all-animal fit. <a href="#paper">Explore all study recordings →</a></div>`
-          : `<div class="note">Source preview · Run inference to see predictions for the selected ranges.</div>`
+      result
+        ? `<div class="row note"><span>Completed · ${fmt(result.windows)} seconds · ${fmt(result.bout_count)} bouts · ${fmt(result.elapsed_s)} s on ${esc(result.device.toUpperCase())} · ${esc(job.id.slice(0, 7))}</span>
+      ${!currentStudy(job.model) && result.comparison?.matched ? button("eval-" + job.id, "Open in Evaluation", "chart", "text") : button("export", "Download files", "down", "text")}</div>`
+        : live
+          ? ""
+          : demo
+            ? `<div class="note">Example · DT1 contributed to this fit. <a href="#paper">See held-out predictions in Paper Example →</a></div>`
+            : `<div class="note">Source preview · Run inference for predictions and a comparison with any supplied labels.</div>`
     }
-    ${state.view?.result.sessions?.length ? `<label class="session">Recording shown below<select id="session">${state.view.result.sessions.map((s, i) => option(i, s.animal + " · " + s.session + " · " + time(s.windows), state.view.position)).join("")}</select></label>` : ""}
-    ${state.view ? skippedSections(state.view.result) : ""}
-    ${(state.view?.result.warnings || []).map((w) => `<p class="note">${esc(w)}</p>`).join("")}
-    ${timeline(trace, result)}
-    ${result ? breakdown(result) : ""}`;
+    ${!indexed && result?.sessions?.length ? `<label class="session">Recording shown below<select id="session">${result.sessions.map((s, i) => option(i, s.animal + " · " + s.session + " · " + time(s.windows), job.position)).join("")}</select></label>` : ""}
+    ${result ? skippedSections(result) : ""}
+    ${(result?.warnings || []).map((w) => `<p class="note">${esc(w)}</p>`).join("")}
+    ${indexed ? explorer(job) : explorer(job, trace, data)}
+    ${result ? fileLinks(job, true) : ""}`;
 }
 function training() {
   const t = state.train;
   return `<div class="row intro"><h2>Labelled recordings</h2><div class="actions">${button("upload", "Files or folder", "folder")}</div></div>
-  ${importNote()}<section class="panel">${sample() ? sourcePanel() + `<p>The example contains one animal. Import more labelled individuals for leave-one-animal-out cross-validation (LOAO), or fit without validation.</p>` : rangeRows()}</section>
+  ${importNote()}${referenceInput()}<section class="panel">${sample() ? sourcePanel() + `<p>The example contains one animal. Import more labelled individuals for leave-one-animal-out cross-validation (LOAO), or fit without validation.</p>` : rangeRows()}</section>
   <section class="panel"><div class="row"><h2>Fit XGBoost</h2><select id="mode" aria-label="Training mode">${option("training", "Train from scratch", t.mode)}${option("finetune", "Fine-tune a model", t.mode)}</select></div>
   ${
     t.mode === "finetune"
@@ -440,7 +340,7 @@ function skippedSections(result) {
 function trainingResult(job) {
   const r = job.result;
   return `<section class="panel"><div class="row"><h2>Local model · ${job.id.slice(0, 7)}</h2>
-    <div class="actions">${r.metrics ? button("local-eval", "Evaluation", "chart") : ""}${button("use-model", "Use in Inference", "arrow", "primary")}</div></div>
+    <div class="actions">${button("local-eval", "Evaluation", "chart")}${button("use-model", "Use in Inference", "arrow", "primary")}</div></div>
     <p>${fmt(r.windows)} windows · ${esc(r.device)} · ${fmt(r.elapsed_s)} s · ${r.metrics ? "LOAO macro F1 " + pct(r.metrics.macro_f1) : "Fit only, no independent score"}</p>
     ${skippedSections(r)}<p>${esc(r.warnings.join(" "))}</p>${fileLinks(job)}</section>`;
 }
@@ -482,29 +382,13 @@ const evaluationMetrics = (m, n, instances) =>
     ["Animals", instances, "Each held out once"],
   ]);
 const interval = (v) => `95% CI · ${pct(v.lower)} – ${pct(v.upper)}`;
-function evaluation() {
+function studyEvaluation() {
   const e = state.study,
-    m = currentStudy(state.evalId),
-    local = state.localEval;
-  const runs = state.history.jobs.filter(
-    (j) => j.status === "completed" && j.mode === "training" && j.validated,
-  );
-  const picker = `<div class="row intro"><h2>${local ? "My animal holdouts" : "Full cross-validation"}</h2>
-    <select id="evaluate" aria-label="Select evaluation"><optgroup label="Paper · 20 comparisons">${e.models.map((x) => option(x.id, labelFor(x) + " · " + (x.algorithm === "xgboost" ? "XGB" : "RF"), local?.id || m.id)).join("")}</optgroup>
-    ${runs.length ? `<optgroup label="Local training">${runs.map((j) => option(j.id, j.id.slice(0, 7) + " · " + j.source, local?.id)).join("")}</optgroup>` : ""}</select></div>`;
-  if (local) {
-    const r = local.result,
-      a = r.metrics;
-    return (
-      picker +
-      evaluationMetrics(a, r.windows, a.folds.length) +
-      charts(r.charts, true) +
-      `<section class="panel"><h2>Local folds</h2>${table(
-        ["Animal", "Windows", "Accuracy", "Macro F1"],
-        a.folds.map((f) => [esc(f.animal_id), fmt(f.windows), pct(f.oa), pct(f.macro_f1)]),
-      )}${fileLinks(local)}</section>`
-    );
-  }
+    m = currentStudy(state.evalId);
+  const picker = `<div class="row intro">
+    ${button("study-overview", "← All study recordings", null, "text")}
+    <select id="evaluate" aria-label="Paper model"><optgroup label="Paper · 20 comparisons">${e.models.map((x) => option(x.id, labelFor(x) + " · " + (x.algorithm === "xgboost" ? "XGB" : "RF"), m.id)).join("")}</optgroup></select></div>
+    <h2>Published cross-validation</h2><p class="note">${esc(labelFor(m))}</p>`;
   return `${picker}${evaluationMetrics(m, e.windows, e.animals)}
    <p class="note">Pooled out-of-fold results · 95% intervals resample seven animals. ${m.classes.length === 6 ? "Running and Trotting form Fast locomotion." : "Running and Trotting are distinct."} Independent performance on new populations is unknown.</p>
    ${charts(m, false)}
@@ -633,7 +517,12 @@ async function run() {
       ? { ...state.train }
       : { mode: "inference", device: state.device, threshold: state.threshold };
     if (opts.mode === "finetune") opts.loao = false;
-    state.active = await api("field/jobs", "POST", { ...opts, model: state.model, ranges: state.ranges });
+    state.active = await api("field/jobs", "POST", {
+      ...opts,
+      model: state.model,
+      labels: state.labels?.id,
+      ranges: state.ranges,
+    });
     if (!train) state.view = null;
     render();
     await poll();
@@ -648,6 +537,21 @@ async function poll() {
   if (id !== state.active?.id) return;
   showJob(job);
   if (active(job)) {
+    state.active = job;
+    const explorer = state.explorer;
+    if (
+      job.activity &&
+      explorer?.open &&
+      explorer.job?.id === job.id &&
+      !explorer.dragging &&
+      explorer.lastRevision !== job.activity.revision
+    ) {
+      explorer.job = job;
+      explorer.lastRevision = job.activity.revision;
+      explorer.load(true).catch((e) => {
+        if (state.active?.id === job.id) error(e);
+      });
+    }
     const tail = (job.console || "")
       .trim()
       .split("\n")
@@ -661,30 +565,32 @@ async function poll() {
           progress();
           error(e);
         }),
-      1000,
+      job.mode === "inference" ? 500 : 1000,
     );
     return;
   }
-  state.active = null;
-  progress();
   state.history = await api("field/history");
   if (job.result) {
     await restoreJob(job);
     log(`${job.mode} complete. Exports are available in Run history.`);
   }
+  state.active = null;
   render();
+  progress();
   if (job.error) error(job.error);
-  if (job.result && state.page === "training") $(".panel:last-child").scrollIntoView({ behavior: "smooth" });
+  if (job.result && job.mode !== "inference" && state.page === "training")
+    $(".panel:last-child")?.scrollIntoView({ behavior: "smooth" });
 }
-async function chooseEval(id) {
+function chooseEval(id) {
   if (currentStudy(id)) {
-    state.localEval = null;
     state.evalId = id;
+    state.paperDetail = true;
+    location.hash = "paper";
   } else {
-    state.localEval = await api("field/jobs/" + id);
-    if (!state.localEval.result?.metrics) throw Error("No independent evaluation exists for this fit.");
+    state.evalRun = id;
+    state.loadingEval = null;
+    location.hash = "evaluation";
   }
-  location.hash = "evaluation";
   render();
   window.scrollTo(0, 0);
 }
@@ -715,15 +621,24 @@ async function restoreJob(job) {
     return;
   }
   state.ranges = spec.ranges.map(({ source, first, last, animal }) => ({ source, first, last, animal }));
-  await refreshInput();
+  state.labels = spec.labels || null;
+  state.sourceTrace = await api("field/sources/" + sources()[0].id + "/trace.json");
+  state.view = null;
   if (job.mode === "inference") {
     state.model = job.model;
     state.threshold = spec.options.threshold;
     state.device = spec.options.device;
-    state.view = { ...job, trace: await api("field/jobs/" + id + "/files/trace.json") };
-    if (job.result.sessions?.length) await selectSession(0);
+    state.view = {
+      ...job,
+      trace: job.result.activity ? null : await api("field/jobs/" + id + "/files/trace.json"),
+    };
+    if (job.result.sessions?.length && !job.result.activity) await selectSession(0);
+    if (!currentStudy(job.model) && job.result.comparison?.matched) state.evalRun = job.id;
   } else {
     state.model = job.id;
+    state.evalRun = job.id;
+    state.localEval = job;
+    state.loadingEval = null;
     Object.assign(state.train, spec.options);
   }
   return true;
@@ -732,7 +647,7 @@ function render() {
   const hash = location.hash.slice(1),
     page = Object.hasOwn(pages, hash) ? hash : "inference";
   state.page = page;
-  state.chart = null;
+  if (page !== "paper") state.paperDetail = false;
   const [title, subtitle] = pages[page];
   document.title = "Deer Studio · " + title;
   $("#heading").textContent = title;
@@ -751,15 +666,30 @@ function render() {
   }
   if (state.active || state.importing)
     $$(
-      '#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train],#step-content [data-action^="add-"],#step-content [data-action^="collection-"],#step-content [data-action^="open-"],#step-content [data-action^="delete-"],#step-content [data-action="clear-ranges"],#step-content [data-action="study-files"],#step-content [data-action="sample"]',
+      '#step-content .reference-input button,#step-content .gear,#step-content [data-action="test-local"],#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train],#step-content [data-action^="add-"],#step-content [data-action^="collection-"],#step-content [data-action^="open-"],#step-content [data-action^="delete-"],#step-content [data-action="clear-ranges"],#step-content [data-action="study-files"],#step-content [data-action="sample"]',
     ).forEach((el) => (el.disabled = true));
-  if (state.chart) connectTimeline(state.chart.trace, state.chart.result);
+  if ($("#explorer")) state.explorer.load(!state.explorer.preview).catch(error);
 }
 async function click(action) {
   $("#alert").hidden = true;
   if (action === "dismiss") {
     $("dialog[open]")?.close();
     return;
+  }
+  if (action === "study-overview") {
+    state.paperDetail = false;
+    render();
+    return;
+  }
+  if (action === "attach-labels") return labelsPanel();
+  if (action === "remove-labels") {
+    state.labels = null;
+    state.view = null;
+    render();
+    return;
+  }
+  if (action === "test-local") {
+    return uploadPanel(state.localEval.mode === "inference" ? state.localEval.model : state.localEval.id);
   }
   if (action === "upload") return uploadPanel();
   if (action === "study-files") return studySources();
@@ -780,6 +710,7 @@ async function click(action) {
   if (action === "clear-ranges") {
     state.ranges = [];
     state.lastImport = null;
+    state.labels = null;
     $("#modal").close();
     return refreshInput();
   }
@@ -794,6 +725,7 @@ async function click(action) {
   }
   if (action === "sample") {
     state.lastImport = null;
+    state.labels = null;
     $("#modal").close();
     state.ranges = [];
     state.model = "motion-6";
@@ -836,15 +768,11 @@ async function click(action) {
   }
   if (action === "run") return run();
   if (action === "stop" && state.active) return api("field/jobs/" + state.active.id + "/stop", "POST");
-  if (action === "export") {
-    const job = $("#logs").open ? state.job : state.view;
+  if (action === "export" || action === "export-local") {
+    const job = action === "export-local" ? state.localEval : $("#logs").open ? state.job : state.view;
     $("#logs").close();
     dialog("Export results", `<p>${esc(job.source)} · ${esc(job.id.slice(0, 7))}</p>${fileLinks(job)}`);
     return;
-  }
-  if (action.startsWith("zoom-")) {
-    state.zoom = Number(action.split("-")[1]);
-    state.offset = 0;
   }
   if (action.startsWith("paper-model-")) {
     state.paperId = action.slice(12);
@@ -876,6 +804,7 @@ async function click(action) {
     if (!all.length) throw Error("Import no longer available.");
     state.ranges = [];
     state.lastImport = null;
+    state.labels = null;
     for (const s of all) addRange(s);
     location.hash = "inference";
     return refreshInput();
@@ -922,8 +851,6 @@ async function selectSession(position) {
   const segment = await api("field/jobs/" + view.id + "/sessions/" + position);
   if (view.position === position) {
     view.segment = segment;
-    state.offset = 0;
-    state.zoom = 1;
     render();
   }
 }
@@ -953,10 +880,6 @@ async function change(e) {
     return;
   }
   if (el.id === "session") return selectSession(Number(el.value));
-  if (el.id === "filter") {
-    $("#bouts").innerHTML = boutRows(state.chart.result, el.value);
-    return;
-  }
   if (el.dataset.range != null) {
     state.ranges[Number(el.dataset.range)][el.dataset.key] =
       el.dataset.key === "animal"
@@ -971,9 +894,7 @@ async function change(e) {
     state.train[el.dataset.train] =
       el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     return;
-  } else if (el.id === "channel") state.channel = Number(el.value);
-  else if (el.id === "pan") state.offset = Number(el.value);
-  else if (el.id === "model") {
+  } else if (el.id === "model") {
     state.model = el.value;
     state.view = null;
   } else return;
@@ -997,7 +918,11 @@ async function init() {
     const el = e.target.closest("[data-action],[data-model]");
     if (el?.dataset.model) {
       state.evalId = el.dataset.model;
-      state.localEval = null;
+      state.paperDetail = true;
+    }
+    if (e.target.closest('nav a[href="#paper"]')) {
+      state.paperDetail = false;
+      if (state.page === "paper") render();
     }
     if (el?.dataset.action) click(el.dataset.action).catch(error);
   });
@@ -1025,6 +950,17 @@ async function init() {
     .catch(error);
   state.active = history.jobs.find(active);
   if (state.active) {
+    const config = await api("field/jobs/" + state.active.id + "/files/request.json");
+    state.ranges = config.ranges.map(({ source, first, last, animal }) => ({ source, first, last, animal }));
+    state.labels = config.labels || null;
+    if (state.active.mode === "inference") {
+      state.model = config.model;
+      state.threshold = config.options.threshold;
+      state.device = config.options.device;
+    } else {
+      if (config.model) state.model = config.model;
+      Object.assign(state.train, config.options);
+    }
     render();
     await poll();
   }
