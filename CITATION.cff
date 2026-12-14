@@ -4,7 +4,7 @@ message: >-
   in preparation; update its citation when publication details are verified.
 type: software
 title: Deer Studio
-version: 2.2.1
+version: 2.3.0
 authors:
   - family-names: Meyer
     given-names: Adrian F.

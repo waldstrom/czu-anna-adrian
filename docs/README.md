@@ -9,6 +9,7 @@
 | Repeat the study | [Source and run checks](full-cv.md#reproduce-the-evidence) · [Experiment workbench](quick-workbench.md) · [Historical DT5 screen](paper-screen-dt5.md) |
 | Understand the predictors | [Feature hypotheses](feature-hypotheses.md) · [Multitemporal features](multitemporal-features.md) · [Magnetic indices and pruning](magnetometer-pruning-experiment.md) |
 | Recover earlier runs | [Validation Studio](validation-studio.md) · [Overnight queue](overnight-revision.md) · [Standalone inference bundles](inference-bundles.md) |
+| Revise the manuscript | [Motion-6 methods, results and reviewer questions](motion-6-manuscript.md) |
 | Inspect review evidence | [Table and figure catalogue](reviewer-output-catalog.md) · [Review matrix](reviewer-response-matrix.md) · [Additional audit](additional-review-audit.md) · [Draft revisions](manuscript-revisions.md) |
 | Check earlier data and methods | [Whole-second clock reconstruction](training-data-ID.md) · [Earlier figure atlas](figures/) · [Historical verification](validation-checks.md) |
 | Follow development | [Version history](../CHANGELOG.md) · [Tests](#software-checks) · [Release checklist](../templates/release_checklist.json) |

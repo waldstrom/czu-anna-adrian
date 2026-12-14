@@ -14,7 +14,7 @@
 
 On Linux and macOS the launcher checks the installed Python versions, starting with 3.12. It skips versions that cannot run the setup checks. If none work, it asks you to install Python with pip and venv.
 
-The browser opens when the local server is ready. If needed, copy the URL printed after **Studio is ready** into your browser. In **Inference**, keep the example, the six-class Motion model and the default confidence threshold. Choose **Run inference**. Check the timeline and **Export results**. This example uses a deer included in the deployment fit. Use **Paper Example** for held-out predictions and **Evaluation** for independent animal folds.
+The browser opens when the local server is ready. If needed, copy the URL printed after **Studio is ready** into your browser. Choose **Pre-trained → Apply model**. Keep the example, the six-class Motion model and the default confidence threshold. Choose **Run inference**. Check the timeline and **Export results**. This example uses a deer included in the deployment fit. Use **Paper Example** for held-out predictions and **Evaluation** for independent animal folds.
 
 Press **Ctrl+C** in the launcher to stop the server. Recordings and analyses remain in `.validation_studio` by default. Keep this directory private and back it up before replacing the project folder. CPU and CUDA launchers use the same data directory. Run one instance per workspace.
 

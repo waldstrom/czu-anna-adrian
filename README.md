@@ -1,8 +1,8 @@
-# Deer Studio · v2.2.1
+# Deer Studio · v2.3.0
 
 Apply red deer behaviour models to collar recordings, train a classifier for your own animals and inspect the evidence behind each prediction. The app runs in a local browser on Windows, Linux and macOS. Recordings and model fits stay on your computer.
 
-[Study data by deer](example_data/README.md) · [Install](docs/install.md) · [Prepare recordings](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Full CV results](docs/full-cv.md) · [Models](models/) · [Version history](CHANGELOG.md)
+[Study data by deer](example_data/README.md) · [Install](docs/install.md) · [Prepare recordings](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Full CV results](docs/full-cv.md) · [Manuscript and reviewer brief](docs/motion-6-manuscript.md) · [Models](models/) · [Version history](CHANGELOG.md)
 
 ![Deer Studio with the example recording, measured clock, observations, label gaps and predicted behaviour](docs/images/deer-studio.png)
 
@@ -10,9 +10,9 @@ Apply red deer behaviour models to collar recordings, train a classifier for you
 
 1. Download the project using **Code → Download ZIP**. Extract the entire ZIP into a writable folder. Connect to the internet for the first launch.
 2. On **Windows**, double-click `launch_validation_studio.bat`. The launcher checks for Python 3.12 x64 and tries to install it for your account if needed. On **Linux or macOS**, install 64-bit Python 3.12 with pip and venv, then run `bash launch_validation_studio.sh` in the extracted folder. Leave the terminal open. See [setup and troubleshooting](docs/install.md) if a step fails.
-3. Select **Run inference** on the preselected [TXT recording](example_data/revision-dataset/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Select **Export results** for the predictions, probabilities, bouts and feature tables.
+3. Choose **Apply model** under **Pre-trained**, then **Run inference** on the preselected [TXT recording](example_data/revision-dataset/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Select **Export results** for the predictions, probabilities, bouts and feature tables.
 4. Drag across the **Activity explorer** to zoom. Choose **Visible time range** under **Observed vs predicted**. The [example](docs/field-engine.md#compare-observations) has 2,376 comparable seconds, 2,371 seconds with label gaps and two transitions. DT1 contributed to the packaged model’s training. For an independent test on DT1, open **Paper Example**.
-5. Use **Training** with your own labelled animals. **Evaluation** opens your local holdouts and tests of saved models. Published curves, class scores and importance are in **Paper Example → PR curves & importance**.
+5. Choose **Train your own model** for an empty workspace or **Try synthetic data** for a practice run. Custom **Inference** and **Evaluation** unlock after a local fit. The pre-trained models and their settings stay read only.
 
 On Windows x64 and Linux x86-64 the [launcher](docs/install.md) automatically checks for NVIDIA hardware, installs a separate GPU-enabled XGBoost environment when detected and verifies a CUDA fit and prediction. CPU fallback is automatic. macOS uses CPU. The **Console** shows progress and diagnostics. Return to **Run history** to reopen results.
 
@@ -39,8 +39,9 @@ The highest accuracy and highest macro F1 favour different models. Accuracy give
 
 | Workspace | What you can do |
 |---|---|
-| **Inference** | Read a whole folder or individual DDMT CSV, TSV, TXT, COL or [supported Wildbyte binary recordings](docs/recordings.md#wildbyte-and-ddmt-binary-files). Follow batches live, zoom into paired timelines, page through every bout and [score a visible interval](docs/field-engine.md#compare-observations) against embedded labels or a separate CSV. |
-| **Training** | Assign files or original row ranges to biological IDs. Fit XGBoost with optional leave-one-animal-out validation. Continue a saved fit with additional labelled data. |
+| **Pre-trained → Apply model** | Read a whole folder or individual DDMT CSV, TSV, TXT, COL or [supported Wildbyte binary recordings](docs/recordings.md#wildbyte-and-ddmt-binary-files). Follow batches live, zoom into paired timelines, page through every bout and [score a visible interval](docs/field-engine.md#compare-observations) against embedded labels or a separate CSV. |
+| **Pre-trained → Training details** | Inspect the fitted hyperparameters, predictor list, sensor requirements, behavior classes and validation protocol. |
+| **Custom model → Training** | Assign files or original row ranges to biological IDs. Fit XGBoost with optional leave-one-animal-out validation. Continue a saved local fit with additional labelled data. Use **Advanced validation** for feature and split controls. |
 | **Evaluation** | Explore your own animal holdouts, precision–recall curves and variable importance. Filter scores by animal, recording, time and confidence. Test the fit on a fresh set of labelled animals. |
 | **Paper Example** | Compare all [300 model and recording combinations](models/paper_series.csv). Inspect observed and predicted bouts for each file, export a timeline and replay the [raw DT1 example](example_data/). |
 
@@ -50,15 +51,15 @@ Original acceleration axes are required. Magnetometry and supplied VeDBA are opt
 
 ### Process a folder
 
-Choose **Files or folder → Choose folder** in Inference or Training. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report**, review IDs and start a single analysis. **Run history → Saved imports** reopens the group.
+Choose **Files or folder → Choose folder** in **Apply model** or **Training**. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report**, review IDs and start a single analysis. **Run history → Saved imports** reopens the group.
 
-A desktop import accepts up to 1,024 recordings, 2 GiB per file and 8 GiB total. A job can analyse up to 50 million prepared samples, subject to RAM and disk availability. [Import guide and limits](docs/recordings.md#oversized-recordings)
+Select up to 1,024 recordings per import. Files larger than 2 GiB are split automatically as storage permits. Inference streams consecutive parts. The 50 million prepared-sample limit applies to training only. [Import guide and limits](docs/recordings.md#oversized-recordings)
 
 ### Explore the full study
 
 ![Study comparison across seven animal holdouts in Deer Studio](docs/images/deer-paper.png)
 
-The **Paper Example** view covers all 15 recordings and all 20 candidates offline. [Recording summaries](models/paper_series.csv) include per-class time budgets and bout counts. [Paired timelines](models/paper_series.json) preserve every scored interval and the gaps in between. Open **Study files** to download any original TXT or prepare selected animals for local inference and training.
+The **Paper Example** view covers all 15 recordings and all 20 candidates offline. Filter by XGBoost or Random Forest, then click column headings to sort. **Back to final pick** restores six-class Motion with both sensors, ranked by mean per-deer macro F1. [Sensor contributions](docs/full-cv.md#sensor-contributions-by-behaviour) describe the four packaged fits. [Recording summaries](models/paper_series.csv) include per-class time budgets and bout counts. [Paired timelines](models/paper_series.json) preserve every scored interval and the gaps in between. Open **Study files** to download any original TXT or prepare selected animals for local inference and training.
 
 ## Reproduce the study
 

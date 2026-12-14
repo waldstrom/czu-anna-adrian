@@ -4,7 +4,7 @@ The browser app runs locally. Start with [installation](install.md) and [recordi
 
 ## Apply a model
 
-1. Open **Inference**. Choose **Files or folder**. Import one recording or a whole folder and inspect the animal, clock, source rate, sensor axes and derived VeDBA. Match the units, collar placement and orientation used to train the model. Use a relative-posture model if any recording lacks a complete magnetometer triplet.
+1. Choose **Pre-trained → Apply model** or **Custom model → Inference**. Choose **Files or folder**. Import one recording or a whole folder and inspect the animal, clock, source rate, sensor axes and derived VeDBA. Match the units, collar placement and orientation used to train the model. Use a relative-posture model if any recording lacks a complete magnetometer triplet.
 2. Choose six classes for a combined **Fast locomotion** category or seven to separate Running and Trotting. A local model uses the label set and sensors saved by its training job.
 3. Choose **Run inference**. Check the time series, changes in behaviour and confidence before exporting. The model assigns a known class to every complete window. An unfamiliar behaviour can still receive a high probability.
 4. Optionally set a confidence threshold. If the largest class probability falls below it, the displayed label becomes **Uncertain**. The original prediction and every class probability remain available. This is a review aid. Check calibration on local annotations before using a threshold as evidence of reliability.
@@ -35,7 +35,7 @@ Choose **All animals**, the current animal, the current recording or **Visible t
 
 All selected files contribute to a single training set. The app extracts features in batches, then combines the eligible windows before it assigns animal folds or fits the model. Assign the same biological ID to every deployment of one animal. A reused recorder can represent several animals. Split its recordings by the source rows belonging to each individual. Avoid overlapping ranges and duplicated exports. Keep unlabelled periods as signal context where available. A single file or animal can train a model, but cannot provide an independent animal holdout.
 
-In **Training**, select **Train from scratch**. Use 2–32 distinct behaviours. Labels are case-sensitive after trimming. Blank labels, 0, Other, Not labelled and Unlabelled provide context only. The name Uncertain is reserved. A target second must be complete and consistently labelled. Check class counts after this filter, especially for short behaviours.
+Choose **Train your own model** and select **Train a new model**. This workspace has its own recordings, labels and results. To explore the controls, select **Try synthetic data**. This generates seven simulated individuals with two sessions each. Clear the selection before working on research data. Use 2–32 distinct behaviours. Labels are case-sensitive after trimming. Blank labels, 0, Other, Not labelled and Unlabelled provide context only. The name Uncertain is reserved. A target second must be complete and consistently labelled. Check class counts after this filter, especially for short behaviours.
 
 Use **Hold out each animal once** for 2–100 animals with eligible windows. Each fold trains on all remaining animals and must have at least two training classes. A class seen only in the held-out animal gets zero predicted probability in that fold. Review warnings and `folds.csv`. The app reports scores on the held-out windows, then fits a separate deployment model to all eligible windows. With validation disabled it produces the final model without performance claims.
 
@@ -43,7 +43,7 @@ The desktop workflow uses fixed XGBoost settings for every fold, starting with 8
 
 ### Continue a fit
 
-Choose **Fine-tune a model** to append boosting rounds to a copy of a completed local or bundled model. Supply matching sensors and include every original class with identical spelling. Six-class study models pool Running and Trotting as Fast locomotion, including during continuation. Training from scratch preserves the supplied categories.
+Choose **Continue a local model** to append boosting rounds to a copy of a completed local model. The study models are read only. Supply matching sensors and include every original class with identical spelling. Training from scratch preserves the supplied categories.
 
 Continuation keeps the original feature order, class mapping, imputation medians and trees. The new rounds use the specified depth and learning rate. Start with few rounds and a low rate, and reserve new animals for an independent comparison. Existing trees may already have seen the animals you import, so fine-tuning produces no validation scores. For a new behaviour taxonomy, train from scratch.
 
@@ -94,7 +94,7 @@ Overall accuracy is the fraction of correctly classified held-out seconds. Macro
 
 ## Resource use
 
-The desktop engine accepts up to 50 million prepared samples, 2,048 selected ranges and 20,000 segments in one analysis. Desktop inference starts with about 5,000 samples and continues in batches of up to 40,000. Training uses batches of up to 200,000. The extractor retains 18 seconds of signal context on each available side of an internal cut. Predictions, features and bouts are written incrementally. A bout that continues across two internal batches is counted once. [Recording boundaries and resampling](recordings.md#oversized-recordings) affect the available context.
+The desktop engine accepts up to 2,048 selected ranges and 20,000 segments in one analysis. Training combines all eligible windows in memory, so its 50 million prepared-sample cap remains in place. Inference checks disk space for exports and RAM for a single part. Desktop inference starts with about 5,000 samples and continues in batches of up to 40,000. Training uses batches of up to 200,000. The extractor retains 18 seconds of signal context on each available side of an internal cut. Predictions, features and bouts are written incrementally. A bout that continues across two internal batches is counted once. [Recording boundaries and resampling](recordings.md#oversized-recordings) affect the available context.
 
 A joint fit requires memory for all labelled windows. The limit is one million labelled seconds. The engine estimates memory before extraction and fitting, and stops if the estimate exceeds 75% of available RAM or disk headroom is insufficient. Leave room for the operating system and other jobs.
 
