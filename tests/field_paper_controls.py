@@ -12,6 +12,7 @@ def check_paper_controls(page):
     algorithm = page.locator("#paper-algorithm")
     panel = page.locator(".sensor-shap")
     grouping = panel.locator("#importance-group")
+    style = panel.locator("#importance-style")
 
     def sort(key):
         grid.locator(f'[data-action="paper-sort-{key}"]').click()
@@ -32,12 +33,15 @@ def check_paper_controls(page):
         assert "75.07%" in rows.first.inner_text() and "74.63%" in rows.first.inner_text()
         assert grid.locator('[data-study-id="motion-6"]').get_attribute("href") == "#method"
 
-    def check_shares(model, group, n_groups, feature_counts=None):
+    def check_shares(model, group, n_groups, feature_counts=None, *, windows=False):
         assert panel.get_attribute("data-fit") == model
         grouping.select_option(group)
+        if windows:
+            style.select_option("windows")
         with page.expect_download() as export:
             panel.locator('[data-action="sensor-csv"]').click()
-        assert export.value.suggested_filename == f"{model}-{group}-shap.csv"
+        suffix = "-windows" if windows else ""
+        assert export.value.suggested_filename == f"{model}-{group}-shap{suffix}.csv"
         with export.value.path().open(encoding="utf-8-sig") as csv_file:
             shares = list(csv.DictReader(csv_file))
         classes = {"Foraging", "Resting", "Sleeping", "Vigilance", "Walking"}
@@ -47,6 +51,8 @@ def check_paper_controls(page):
         for row in shares:
             assert row["model"] == model and row["fit"] == "all_deer"
             name, label = row[group], row["behaviour"]
+            if group == "source":
+                name = (name, row["family"], row["window_seconds"])
             assert name and name not in by_class[label]
             by_class[label][name] = int(row["features"])
             percent = float(row["percent"])
@@ -59,13 +65,32 @@ def check_paper_controls(page):
         if feature_counts:
             assert sorted(counts.values()) == sorted(feature_counts)
         assert all(abs(total - 100) < 1e-6 for total in totals.values())
+        if group == "source":
+            sources = defaultdict(int)
+            for (source, family, seconds), count in counts.items():
+                sources[source] += count
+                assert source == ("MAG" if "Magnetic" in family else "ACC")
+                assert seconds and (not windows or "|" not in seconds)
+            assert sources == ({"ACC": 107} if "no-mag" in model else {"ACC": 99, "MAG": 41})
+        return shares
 
     check_default()
     panel.wait_for()
     grid.locator('[data-action="sensor-focus"]').click()
-    assert grouping.input_value() == "family"
+    assert grouping.input_value() == "source" and style.input_value() == "bars"
+    grouped = check_shares("motion-6", "source", 14)
+    widths = {r["family"]: r["window_seconds"] for r in grouped}
+    assert widths["Jerk"] == "1|3|10" and widths["VeDBA context"] == "3|10|30"
+    for family in ("VeDBA contrasts", "Acceleration contrasts", "Magnetic contrasts"):
+        assert widths[family] == "3-10|3-30"
+    detailed = check_shares("motion-6", "source", 32, windows=True)
+    for row in grouped:
+        parts = [p for p in detailed if p["behaviour"] == row["behaviour"] and p["family"] == row["family"]]
+        assert {p["window_seconds"] for p in parts} == set(row["window_seconds"].split("|"))
+        assert sum(int(p["features"]) for p in parts) == int(row["features"])
+        assert abs(sum(float(p["percent"]) for p in parts) - float(row["percent"])) < 1e-6
     check_shares("motion-6", "family", 12, [21, 21, 7, 18, 18, 9, 10, 12, 6, 6, 8, 4])
-    panel.locator("#importance-style").select_option("matrix")
+    style.select_option("matrix")
     assert panel.locator(".sensor-plot g title").count() == 72
     with page.expect_download() as export:
         panel.locator('[data-action="predictor-csv"]').click()
@@ -102,6 +127,7 @@ def check_paper_controls(page):
     timeline.select_option("motion")
     check_shares("motion", "family", 12)
     timeline.select_option("posture-no-mag")
+    check_shares("posture-no-mag", "source", 12)
     check_shares("posture-no-mag", "family", 11)
     check_shares("posture-no-mag", "scale", 11)
     check_shares("posture-no-mag", "block", 4, [28, 35, 36, 8])
@@ -116,7 +142,7 @@ def check_paper_controls(page):
     page.locator("#paper-task").select_option("7")
     grid.get_by_role("button", name="Back to final pick").click()
     check_default()
-    assert panel.get_attribute("data-fit") == "motion-6" and grouping.input_value() == "family"
-    assert panel.locator("#importance-style").input_value() == "bars"
+    assert panel.get_attribute("data-fit") == "motion-6" and grouping.input_value() == "source"
+    assert style.input_value() == "bars"
     assert page.locator("#paper-session").input_value() == "0"
     print("PASS importance groupings, algorithm filters, sorting, recording synchronisation and final pick reset", flush=True)

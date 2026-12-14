@@ -2121,6 +2121,16 @@ button.primary:disabled, button.primary:disabled:hover {
   }
   .sensor-shap:not(.matrix) .sensor-compact {
     display: block;
+  }
+}
+@container (max-width: 899px) {
+  .by-source:not(.matrix) .sensor-plot {
+    display: none;
+  }
+  .by-source:not(.matrix) .sensor-compact {
+    display: block;
+  }
+  .sensor-compact {
     font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
@@ -2145,4 +2155,21 @@ button.primary:disabled, button.primary:disabled:hover {
   .sensor-compact .dot {
     margin-right: 6px;
   }
+}
+.sensor-shap.by-source .sensor-plot {
+  max-width: 1180px;
+}
+.sensor-shap.by-source .sensor-plot svg {
+  min-width: 900px;
+}
+.sensor-compact li.source-total {
+  color: white;
+  padding: 7px;
+  margin-top: 8px;
+  border-radius: 4px;
+}
+.sensor-compact li small {
+  display: block;
+  margin: 2px 0 0 15px;
+  font-size: 12px;
 }

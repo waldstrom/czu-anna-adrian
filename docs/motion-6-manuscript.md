@@ -48,11 +48,20 @@ The [archived run](../models/provenance.json) used Python 3.12.3, scikit-learn 1
 
 ### Figure caption for the six-class model
 
-Relative importance of 12 feature families for each behavior in the six-class Motion XGBoost model fitted on all seven deer. Each segment shows a family’s share of the total mean absolute TreeSHAP contribution to a class score. The legend gives the predictor count per family. Fast locomotion combines Running and Trotting.
+Relative feature importance by behavior in the six-class Motion XGBoost model fitted on all seven deer. Each segment shows a family’s share of the total mean absolute TreeSHAP contribution to a class score. The legend groups predictors by sensor and lists nominal centered window widths in seconds and predictor counts (n). Accelerometer (ACC) totals include vectorial dynamic body acceleration (VeDBA). MAG denotes the magnetometer. Fast locomotion combines Running and Trotting.
 
-**Methods.** We sampled 256 eligible seconds per deer without replacement (1,792 seconds, seed 42). For each class score, we computed exact TreeSHAP values for all sampled windows, regardless of the observed behavior. We excluded the bias and averaged absolute contributions per predictor on the raw score scale. We assigned each predictor to one family and divided each family sum by the total for that class. We grouped all contrasts across time scales separately from individual window summaries. The [family definitions](full-cv.md#feature-importance-by-behaviour) describe all 140 predictors.
+**Methods.** We sampled 256 eligible seconds per deer without replacement (1,792 seconds, seed 42). For each class score, we computed exact TreeSHAP values for all sampled windows, regardless of the observed behavior. We excluded the bias and averaged absolute contributions per predictor on the raw score scale. We assigned each predictor to one family and divided each family sum by the total for that class. Splitting the cross-scale contrasts into acceleration, VeDBA and magnetic differences gave 14 rows for 12 families. Each difference counts once. The labels 3−10 and 3−30 indicate subtraction of the 10 or 30 s summary from the corresponding 3 s summary. The [family definitions](full-cv.md#feature-importance-by-behaviour) describe all 140 predictors.
 
-**Results.** Acceleration context contributed the largest share for Resting (28.38%), Fast locomotion (26.72%), Sleeping (25.45%) and Vigilance (24.11%). One-second acceleration axis summaries led for Foraging (26.21%). Variation in acceleration magnitude led for Walking (28.68%). For Fast locomotion, longer-window VeDBA features contributed 15.02% and one-second VeDBA summaries contributed 0.24%.
+**Results by sensor and window.** Accelerometer-derived predictors accounted for 72.04% to 84.06% of relative importance across behaviors. The 30 s summaries contributed the largest share for Resting (45.19%) and the smallest for Walking (18.99%). These totals exclude contrasts. For Resting, the 30 s contributions came from acceleration context (25.42%), VeDBA context (9.24%) and magnetic context (10.54%).
+
+| Share of class importance | Fast locomotion | Foraging | Resting | Sleeping | Vigilance | Walking |
+|---|---:|---:|---:|---:|---:|---:|
+| ACC including VeDBA (99 predictors) | 80.43% | 84.06% | 72.04% | 82.11% | 73.67% | 76.16% |
+| MAG (41 predictors) | 19.57% | 15.94% | 27.96% | 17.89% | 26.33% | 23.84% |
+
+### Alternative grouping by feature family
+
+This view combines the ten cross-scale differences in one row. Acceleration context contributed the largest share for Resting (28.38%), Fast locomotion (26.72%), Sleeping (25.45%) and Vigilance (24.11%). One-second acceleration axis summaries led for Foraging (26.21%). Variation in acceleration magnitude led for Walking (28.68%). For Fast locomotion, longer-window VeDBA features contributed 15.02% and one-second VeDBA summaries contributed 0.24%.
 
 | Feature family | Features | Fast locomotion | Foraging | Resting | Sleeping | Vigilance | Walking |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -71,11 +80,11 @@ Relative importance of 12 feature families for each behavior in the six-class Mo
 
 Values are percentages of the total within each column before rounding. Feature counts and correlations influence these shares. They describe the fitted model. We evaluated predictive performance separately on held-out deer.
 
-### Alternative grouping by sensor
+### Alternative grouping with VeDBA shown separately
 
-The sensor view assigns cross-scale contrasts to the quantity from which they were calculated. For example, the 15.53% VeDBA share for Fast locomotion includes the local statistics, the longer-window summaries and the VeDBA contrasts.
+The **Sensors** view splits the 99 ACC predictors into 79 other acceleration features and 20 VeDBA features. It assigns cross-scale contrasts to the quantity from which they were calculated. For example, the 15.53% VeDBA share for Fast locomotion includes the local statistics, the longer-window summaries and the VeDBA contrasts.
 
-**Results.** Accelerometer features accounted for the largest share in every class, from 60.60% for Resting to 74.34% for Foraging. Magnetometer contributions peaked for Resting (27.96%) and VeDBA contributions peaked for Fast locomotion (15.53%). In the separate seven-class model, VeDBA contributed 26.92% for Trotting and 14.02% for Running.
+**Results.** Acceleration features excluding VeDBA accounted for the largest share in every class, from 60.60% for Resting to 74.34% for Foraging. Magnetometer contributions peaked for Resting (27.96%) and VeDBA contributions peaked for Fast locomotion (15.53%). In the separate seven-class model, VeDBA contributed 26.92% for Trotting and 14.02% for Running.
 
 | Behavior | Accelerometer (79 features) | Magnetometer (41 features) | VeDBA (20 features) |
 |---|---:|---:|---:|

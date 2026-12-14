@@ -91,7 +91,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     from .engine import audit_dataset, default_config, inspect_csv, preview_splits
 
     static = Path(__file__).parent / "static"
-    required_assets = ("field.html", "field.css", "field.js", "field_import.js", "field_paper.js", "field_activity.js", "field_results.js", "landscape.svg", "index.html", "startup.js", "app.js", "styles.css",
+    required_assets = ("field.html", "field.css", "field.js", "field_import.js", "field_paper.js", "field_importance.js", "field_activity.js", "field_results.js", "landscape.svg", "index.html", "startup.js", "app.js", "styles.css",
                        "overnight.html", "overnight.js", "overnight.css", "workbench.js", "workbench.css")
     missing = [name for name in required_assets if not (static / name).is_file()]
     if missing:

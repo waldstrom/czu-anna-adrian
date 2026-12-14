@@ -67,9 +67,21 @@ In the figure, permuting the 10-second interquartile range of acceleration magni
 
 ## Feature importance by behaviour
 
-In **Paper Example**, select **Feature importance** below the animal holdouts. The figure follows the model selection for the four packaged XGBoost fits. Choose stacked bars for composition or the heatmap to read every percentage. Both formats export as a vector SVG or a 3,600 × 2,128 PNG. **Group values CSV** exports unrounded values in the active grouping. **Predictors CSV** includes each predictor, all four group assignments, its mean absolute contribution and its share of each class score.
+In **Paper Example**, select **Feature importance** below the animal holdouts. The chart follows the selected model for the four packaged XGBoost fits. **Sensor & family** groups predictors by physical sensor. Each bar totals 100% for one class. The sensor totals below the bars include all their families. The legend lists nominal window widths in seconds and predictor counts (n).
 
-The default **Feature families** view separates one-second summaries from longer-window context and motion descriptors. All cross-scale differences have their own family, including those computed from VeDBA. The 140 predictors in Motion form 12 families. The 107 predictors in Relative posture form 11 families. Relative posture omits both magnetic families and two magnetic contrasts, and adds eight relative posture features.
+- **Stacked bars** show the composition of each class score. **Heatmap** gives the individual percentages, including small shares.
+- **Heatmap by window** separates each family into one row per window width or contrast. Motion expands from 14 to 32 rows. Relative posture expands from 12 to 28 rows and has only the ACC section.
+- Export the figure as SVG or PNG (4,720 pixels wide for **Sensor & family**, 3,600 for the other groupings). **Group values CSV** contains unrounded shares for the selected grouping. **Predictors CSV** includes every predictor, its contributions, original group assignments, physical source, source-specific family and window. Import `window_seconds` as text. The vertical bar separates widths in a family, and `3-10` and `3-30` identify differences.
+
+VeDBA comes from acceleration. Its 20 predictors remain visible within ACC. The combined view separates cross-scale contrasts into four acceleration, four VeDBA and, for Motion, two magnetic predictors. Each difference counts once. For example, 3−10 subtracts the 10 s summary from its 3 s counterpart. The numbers refer to nominal centred windows. Filtering and the 2 s static acceleration estimate can extend the raw signal used, and windows can be clipped at segment boundaries.
+
+| Model and sensor | 1 s | 3 s | 10 s | 30 s | 3−10 s | 3−30 s | Predictors |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Motion · ACC including VeDBA | 40 | 21 | 21 | 9 | 4 | 4 | 99 |
+| Motion · MAG | 21 | 6 | 6 | 6 | 1 | 1 | 41 |
+| Relative posture · ACC including VeDBA | 40 | 25 | 25 | 9 | 4 | 4 | 107 |
+
+The **Feature families** view separates one-second summaries from longer-window context and motion descriptors. All cross-scale differences have their own family, including those computed from VeDBA. The 140 predictors in Motion form 12 families. The 107 predictors in Relative posture form 11 families. Relative posture omits both magnetic families and two magnetic contrasts, and adds eight relative posture features.
 
 | Feature family | Motion | Relative posture | Definition |
 |---|---:|---:|---|
