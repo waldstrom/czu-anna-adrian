@@ -17,3 +17,10 @@ processed_data_*/
 .pytest_cache/
 __pycache__/
 *.pyc
+
+# Separate compute environments and opt-in, archived study sources
+.apollo-venv/
+.apollo-work/
+.studio-cuda/
+example_data/revision-dataset/
+example_data/*.zip
