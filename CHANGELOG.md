@@ -2,6 +2,11 @@
 
 Versions identify software in the source tree. A version entry alone does not establish a tagged GitHub release or a deposited dataset.
 
+## v2.2.1 · 14 December 2026
+
+- On Windows, double-clicking the launcher now [checks and installs Python 3.12 x64](docs/install.md#python-on-windows) before GPU setup. Studio verifies the interpreter after installation and keeps the console open with recovery steps if startup fails.
+- The launcher checks existing CPU and CUDA environments. It preserves incompatible environments in dated backup folders, rebuilds them and records the selected Python and any repairs in `.validation_studio/setup.log`.
+
 ## v2.2.0 · 14 December 2026
 
 - **Inference** shows activity as batches finish. Zoom to one second, load up to 5,000 bouts per page and export the exact windows in view. The [download guide](docs/field-engine.md#read-the-exports) describes the complete scientific tables.

@@ -454,9 +454,9 @@ function setup() {
         : "Detecting hardware…"
     }</section>
     <section class="panel help"><h2>Install &amp; start</h2>
-      <p>Install 64-bit Python 3.12, download the repository ZIP and extract it into a writable folder. Keep the console open while you work. Only the first setup or a dependency update needs internet access.</p>
-      <h3>Windows</h3><p>Double-click <code>launch_validation_studio.bat</code>. On Windows x64 with NVIDIA the launcher tries a separate CUDA installation and tests the GPU first. For CPU only, use <code>.\\launch_validation_studio.bat --cpu</code>.</p>
-      <h3>Linux &amp; macOS</h3><p>In Terminal, open the folder and run <code>bash launch_validation_studio.sh</code>. Linux x86-64 also checks for NVIDIA automatically. Use <code>--cuda</code> to try CUDA if detection fails. On macOS use CPU and install OpenMP with <code>brew install libomp</code> if needed.</p>
+      <p>Download the repository ZIP and extract it into a writable folder. Connect to the internet for setup and updates. Keep the console open while you work.</p>
+      <h3>Windows</h3><p>Double-click <code>launch_validation_studio.bat</code>. The launcher checks Python 3.12 x64 and tries to install it for your account if needed. If installation is blocked, see <code>docs/install.md</code>. With NVIDIA hardware the launcher then installs and tests CUDA support. For CPU only, use <code>.\\launch_validation_studio.bat --cpu</code>.</p>
+      <h3>Linux &amp; macOS</h3><p>Install 64-bit Python 3.12 with pip and venv. In Terminal, open the folder and run <code>bash launch_validation_studio.sh</code>. Linux x86-64 also checks for NVIDIA automatically. Use <code>--cuda</code> to try CUDA if detection fails. On macOS use CPU and install OpenMP with <code>brew install libomp</code> if needed.</p>
       <p>If a detected card fails, check <code>nvidia-smi</code>, driver compatibility and free video memory. Check <code>.validation_studio/setup.log</code>, restart Studio and run the benchmark again. CPU remains available. <a href="/diagnostics">Open diagnostics</a></p>
     </section>
     <section class="panel help"><h2>Sampling &amp; file limits</h2>
