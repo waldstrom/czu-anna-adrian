@@ -1,0 +1,4 @@
+# Optional Windows x64 / Linux x86-64 environment, tested on NVIDIA V100.
+-r requirements-studio-common.txt
+xgboost==3.0.5
+nvidia-nccl-cu12==2.26.2; sys_platform == "linux"

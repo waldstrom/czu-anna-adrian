@@ -1,5 +1,7 @@
 # Training data with logger and individual IDs
 
+Historical audit of the earlier ZIP, available via [archive recovery](../example_data/README.md). The [completed FULL run](full-cv.md) used continuous TXT recordings with measured timestamps.
+
 ## Current outcome
 
 The delivered ZIP contains **1,111,106 labelled sensor rows for seven animals and seven behaviour classes**. The four hardware loggers were reused across animals. The Studio imports the correct combined CSV and preserves every source row and existing label. The user has explicitly chosen **`uniform_within_second`**: distribute each displayed second's rows evenly in original CSV order, retain repetitions and overlaps, and disclose the assigned times and exact source lines. The profile therefore reports **ready under this approximation, subject to the ordinary engine checks**.

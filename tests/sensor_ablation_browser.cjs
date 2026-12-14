@@ -19,7 +19,7 @@ async function main(){
   const capture=async(name)=>{if(process.env.STUDIO_SCREENSHOTS){fs.mkdirSync(process.env.STUDIO_SCREENSHOTS,{recursive:true});await page.locator('#toast-region').evaluate(element=>element.style.visibility='hidden');await page.screenshot({path:path.join(process.env.STUDIO_SCREENSHOTS,name+'.png'),fullPage:false});await page.locator('#toast-region').evaluate(element=>element.style.visibility='');}};
   const noOverflow=async name=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,name+' overflows horizontally');
   try{
-    await page.goto(base);await idle();
+    await page.goto(base+'/index.html');await idle();
     assert.equal(await page.evaluate(()=>Studio.getState().config.validation.block_seconds),15);
     assert.equal(await page.evaluate(()=>Studio.getState().config.validation.gap_seconds),3);
     assert.deepEqual(await page.evaluate(()=>Studio.sensorFlags()),{magnetometer:true,vedba:true});

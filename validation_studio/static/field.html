@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en" data-instance="__STUDIO_INSTANCE_ID__">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Local red deer behaviour classification, animal-level validation and training"
+    />
+    <title>Deer Studio · Inference</title>
+    <link rel="icon" href="/static/landscape.svg" type="image/svg+xml" />
+    <!-- STUDIO_STARTUP -->
+    <link rel="stylesheet" href="/static/field.css?v=__STUDIO_BUILD_ID__" />
+    <script src="/static/field.js?v=__STUDIO_BUILD_ID__" defer></script>
+  </head>
+  <body>
+    <a href="#step-content" class="skip">Skip to workspace</a>
+    <aside>
+      <a class="brand" href="#inference">
+        <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <g stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path
+              id="antler"
+              d="M20 25 15 15l-1-9M16 18 6 13 3 6M9 14l1-8M17 22 7 20l-3-3M20 25 11 24l5 6 5 11 3 1"
+            />
+            <use href="#antler" transform="translate(48) scale(-1 1)" />
+          </g>
+          <path d="M19 28l5 2 5-2-5 10Z" fill="currentColor" />
+        </svg>
+        Deer Studio
+      </a>
+      <div class="smallcap">Workspace</div>
+      <nav aria-label="Workspace">
+        <a href="#inference" data-icon="wave">Inference</a>
+        <a href="#training" data-icon="layers">Training</a>
+        <a href="#evaluation" data-icon="chart">Evaluation</a>
+        <a href="#paper" data-icon="book">Paper Example</a>
+      </nav>
+      <div class="minor">
+        <div class="smallcap">Tools</div>
+        <a href="#history" data-icon="history">Run history</a>
+        <a href="#setup" data-icon="chip">Setup &amp; hardware</a>
+        <a href="/overnight.html" data-icon="external">Validation Studio</a>
+      </div>
+      <div class="landscape"><span>Deer Studio &nbsp; v__STUDIO_VERSION__</span></div>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <h1 id="heading">Inference</h1>
+          <p id="subhead"></p>
+        </div>
+        <div class="actions">
+          <a href="#setup" class="chip"><i></i><span id="machine">Local session</span></a>
+          <button id="console" data-icon="terminal">Console</button>
+        </div>
+      </header>
+      <div id="alert" role="alert" hidden></div>
+      <div id="progress" role="status" hidden></div>
+      <div id="step-content" tabindex="-1">
+        <p>Opening the local workspace…</p>
+        <a href="/diagnostics">Startup diagnostics</a>
+      </div>
+    </main>
+    <dialog id="modal"><div id="dialog-body"></div></dialog>
+    <dialog id="logs">
+      <div class="row">
+        <h2>Session console</h2>
+        <button data-action="dismiss" aria-label="Close" data-icon="x"></button>
+      </div>
+      <pre aria-live="polite" id="events"></pre>
+      <div id="console-actions" class="actions"></div>
+    </dialog>
+  </body>
+</html>

@@ -22,7 +22,7 @@ const csv=(columns,rows)=>columns.join(',')+'\n'+rows.map(row=>columns.map(colum
   const waitIdle=async()=>page.waitForFunction(()=>window.Studio&&!Object.values(Studio.getState().busy).some(Boolean),undefined,{timeout:30000});
   async function awaitFinished(id,limit=360000){const start=Date.now();let last='';while(Date.now()-start<limit){const current=await page.evaluate(()=>Studio.getState().run);if(current?.id===id){const stage=current.progress?.message||current.status;if(stage!==last){console.log('RUN',current.status,stage);last=stage;}if(['completed','failed','cancelled','interrupted'].includes(current.status))return current;}await page.waitForTimeout(1200);}throw Error('Run exceeded the integration-test time limit');}
   try{
-    await page.goto(url);await page.locator('[data-action="load-demo"]').waitFor({timeout:30000});await page.locator('[data-action="load-demo"]').click();await waitIdle();
+    await page.goto(url+'/index.html');await page.locator('[data-action="load-demo"]').waitFor({timeout:30000});await page.locator('[data-action="load-demo"]').click();await waitIdle();
     assert.equal(await page.evaluate(()=>Studio.getState().dataset.demo),true);
     await page.evaluate(()=>Studio.navigate('audit'));await page.locator('[data-action="audit"]').first().click();await page.waitForFunction(()=>Studio.getState().audit?.ok,undefined,{timeout:30000});
     const animals=await page.evaluate(()=>Studio.getState().audit.animals.map(item=>item.animal_id));assert.equal(animals.length,7);

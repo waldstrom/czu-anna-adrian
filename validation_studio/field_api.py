@@ -1,0 +1,300 @@
+"""Local desktop API. Uploads are recordings only, never executable model archives."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+from typing import Literal
+import uuid
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+from . import __version__
+from .field_jobs import ID, selections, trace
+from .runtime import digest, now, read_json, write_json
+from .study_models import MODEL_IDS, ROOT as MODELS
+
+PROJECT = MODELS.parent
+SAMPLE = PROJECT / "example_data" / "032_DT1_3.txt"
+LIMIT = 128 * 1024**2
+STUDY_FILES = {"overall.csv", "classes.csv", "animals.csv", "importance.csv", "pr.csv", "evaluation.json",
+               "timings.csv", "comparisons.csv", "sampling.csv", "provenance.json", "paper_example.csv"}
+
+
+class Range(BaseModel):
+    source: str
+    animal: str = Field(default="", max_length=100)
+    first: int = Field(default=1, ge=1)
+    last: int | None = Field(default=None, ge=1)
+
+
+class Analysis(BaseModel):
+    ranges: list[Range]
+    model: str | None = None
+    mode: Literal["inference", "training", "finetune"] = "inference"
+    use_mag: bool = False
+    device: Literal["cpu", "auto", "cuda"] = "auto"
+    rounds: int = Field(default=80, ge=1, le=500)
+    learning_rate: float = Field(default=.1, ge=.001, le=1)
+    depth: int = Field(default=5, ge=1, le=10)
+    threshold: float = Field(default=0, ge=0, le=1)
+    loao: bool = True
+
+
+def prepare(path, name, directory, rate, paper, start, stop, thumb):
+    from .recordings import load_recording
+    frame, audit = load_recording(path, rate_hz=rate, paper_codes=paper, start_row=start, stop_row=stop, thumb=thumb)
+    if audit["needs_id"]:
+        frame["animal_id"] = Path(name).stem
+        audit["animals"] = [Path(name).stem]
+    table = directory / "samples.parquet"
+    frame.to_parquet(table, index=False)
+    frame.to_csv(directory / "samples.csv.gz", index=False)
+    write_json(directory / "trace.json", trace(frame))
+    info = {**audit, "name": name, "id": directory.name, "sha256": digest(path),
+            "table_sha256": digest(table), "source_start": start, "source_stop": stop,
+            "example": path == SAMPLE, "declared_rate": rate, "study_codes": paper, "thumb": thumb, "created": now()}
+    write_json(directory / "source.json", info)
+    return info
+
+
+def _find(root, key):
+    if not ID.fullmatch(key) or not (root / key).is_dir():
+        raise HTTPException(404, "This local item is unavailable.")
+    return root / key
+
+
+def _send(root, name, allowed):
+    if name not in allowed or not (root / name).is_file():
+        raise HTTPException(404, "Unknown file or incomplete analysis.")
+    return FileResponse(root / name, filename=name)
+
+
+class Desktop:
+    def __init__(self, root):
+        self.sources = root / "sources"
+        self.jobs = root / "jobs"
+        for path in (self.sources, self.jobs):
+            path.mkdir(parents=True, exist_ok=True)
+        self.process = None
+        self.current = None
+        self.lock = threading.RLock()
+        self.importing = threading.Lock()
+
+    def check(self):
+        with self.lock:
+            if not self.process:
+                return False
+            code = self.process.poll()
+            if code is None:
+                return True
+            path = self.current / "status.json"
+            status = read_json(path)
+            if status["status"] in ("queued", "running"):
+                write_json(path, {**status, "status": "failed", "updated": now(),
+                                  "error": f"Worker exited with code {code}. Check the console, RAM and CUDA setup."})
+            self.process = None
+            return False
+
+    def stop(self):
+        with self.lock:
+            if self.check():
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+                path = self.current / "status.json"
+                status = read_json(path)
+                if status["status"] in ("queued", "running"):
+                    write_json(path, {**status, "status": "stopped", "updated": now()})
+                self.process = None
+
+    def launch(self, spec):
+        with self.lock:
+            if self.check() and read_json(self.current / "status.json")["status"] == "completed":
+                # Results are committed before interpreter shutdown has finished.
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
+            if self.check():
+                raise HTTPException(409, "Another analysis is running. Wait or stop it in Run history.")
+            try:
+                ranges = selections(self.sources, [r.model_dump() for r in spec.ranges])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            if spec.mode == "training" and spec.loao and any(
+                    item["input"].get("needs_id") and not item["animal"].strip() for item in ranges):
+                raise HTTPException(422, "Set a biological animal ID for each recording without a source ID.")
+            model = None if spec.mode == "training" else spec.model
+            if spec.mode != "training" and model not in MODEL_IDS:
+                if not model:
+                    raise HTTPException(422, "Choose a fitted model.")
+                previous = _find(self.jobs, model)
+                if read_json(previous / "status.json", {}).get("status") != "completed" or not (previous / "outputs/model.ubj").exists():
+                    raise HTTPException(422, "Choose a completed training run.")
+            if spec.mode == "finetune" and spec.loao:
+                raise HTTPException(422, "A base model can include held-out animals. Disable validation for fine-tuning.")
+            if shutil.disk_usage(self.jobs).free < 1024**3:
+                raise HTTPException(507, "Free at least 1 GiB of disk space before running.")
+            job = self.jobs / uuid.uuid4().hex
+            job.mkdir()
+            status = {"id": job.name, "created": now(), "status": "queued", "mode": spec.mode,
+                      "model": model, "source": ranges[0]["input"]["name"], "ranges": len(ranges),
+                      "validated": spec.mode == "training" and spec.loao}
+            write_json(job / "status.json", status)
+            write_json(job / "request.json", {"version": __version__, "model": model, "ranges": ranges,
+                                             "options": spec.model_dump(exclude={"model", "ranges"})})
+            self.current = job
+            try:
+                with (job / "console.log").open("wb") as log:
+                    self.process = subprocess.Popen(
+                        [sys.executable, "-u", "-m", "validation_studio.field_jobs", str(job)],
+                        cwd=PROJECT, stdout=log, stderr=subprocess.STDOUT,
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8", "OPENBLAS_NUM_THREADS": "1"})
+            except OSError as exc:
+                write_json(job / "status.json", {**status, "status": "failed", "error": str(exc)})
+                raise HTTPException(500, f"Could not start worker: {exc}") from exc
+            return status
+
+
+def router(desktop):
+    api = APIRouter(prefix="/api/field")
+    sources, jobs = desktop.sources, desktop.jobs
+
+    @api.get("/study/{name}")
+    def study(name: str):
+        if name == "paper_example.png":
+            return FileResponse(MODELS / name, media_type="image/png")
+        if name in {SAMPLE.name, "preview.json"}:
+            return _send(SAMPLE.parent, name, {SAMPLE.name, "preview.json"})
+        return _send(MODELS, name, STUDY_FILES)
+
+    @api.get("/hardware")
+    def hardware(probe: bool = False):
+        from .field_engine import hardware
+        return hardware(probe=probe)
+
+    @api.post("/sources")
+    async def upload(request: Request, name: str = "", sample: bool = False, rate: float | None = None,
+                     paper: bool = False, thumb: bool = False, start: int = 0, stop: int | None = None):
+        if sample:
+            name, paper, rate = SAMPLE.name, True, None
+        suffix = Path(name).suffix.lower()
+        if suffix not in {".csv", ".txt", ".tsv", ".bin", ".col", ".raw"} or len(name) > 250:
+            raise HTTPException(422, "Select a DDMT CSV, TXT, TSV or supported Wildbyte recording.")
+        if not (0 <= start and (stop is None or start < stop)):
+            raise HTTPException(422, "Choose a valid source row interval.")
+        if not desktop.importing.acquire(blocking=False):
+            raise HTTPException(409, "Another import is running. Wait for it to finish.")
+        directory = sources / uuid.uuid4().hex
+        try:
+            if shutil.disk_usage(sources).free < 1024**3:
+                raise HTTPException(507, "Free at least 1 GiB before importing.")
+            directory.mkdir()
+            path = SAMPLE if sample else directory / ("upload" + suffix)
+            if not sample:
+                size = 0
+                if int(request.headers.get("content-length", 0)) > LIMIT:
+                    raise HTTPException(413, "Split the file into parts under 128 MiB before importing.")
+                with path.open("wb") as stream:
+                    async for block in request.stream():
+                        size += len(block)
+                        if size > LIMIT:
+                            raise HTTPException(413, "The 128 MiB limit was exceeded. Split this recording first.")
+                        stream.write(block)
+                if not size:
+                    raise HTTPException(422, "Empty file. Select a recording with sensor observations.")
+            else:
+                shutil.copyfile(path, directory / "upload.txt")
+            return await run_in_threadpool(prepare, path, name, directory, rate, paper, start, stop, thumb)
+        except (ValueError, OSError, KeyError, OverflowError, MemoryError) as exc:
+            raise HTTPException(422, f"{name}: {exc or type(exc).__name__}") from exc
+        finally:
+            if not (directory / "source.json").exists():
+                shutil.rmtree(directory, ignore_errors=True)
+            desktop.importing.release()
+
+    @api.get("/sources/{key}/{name}")
+    def prepared(key: str, name: str):
+        return _send(_find(sources, key), name, {"source.json", "trace.json", "samples.csv.gz"})
+
+    @api.delete("/sources/{key}")
+    def remove_source(key: str):
+        with desktop.lock:
+            if desktop.check():
+                raise HTTPException(409, "Wait until the active job has finished.")
+            shutil.rmtree(_find(sources, key))
+            return {"removed": key}
+
+    def snapshot(path):
+        record = read_json(path)
+        if record and record["status"] in ("running", "queued") and path.parent != desktop.current:
+            record.update(status="interrupted", error="A previous Studio closed. Start a new analysis.")
+        return record
+
+    @api.get("/history")
+    def history():
+        desktop.check()
+        records = []
+        for path in jobs.glob("*/status.json"):
+            status = snapshot(path)
+            if not status:
+                continue
+            records.append(status)
+        return {"jobs": sorted(records, key=lambda j: j["created"], reverse=True),
+                "sources": sorted((read_json(path) for path in sources.glob("*/source.json")),
+                                  key=lambda s: s["created"], reverse=True)}
+
+    @api.post("/jobs")
+    def run(spec: Analysis):
+        return desktop.launch(spec)
+
+    @api.get("/jobs/{key}")
+    def status(key: str):
+        desktop.check()
+        job = _find(jobs, key)
+        status = snapshot(job / "status.json")
+        if status["status"] == "completed":
+            status["result"] = read_json(job / "result.json")
+        if (job / "console.log").exists():
+            with (job / "console.log").open("rb") as stream:
+                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 12000))
+                status["console"] = stream.read().decode("utf-8", "replace")
+        return status
+
+    @api.get("/jobs/{key}/sessions/{index}")
+    def session(key: str, index: int):
+        job = _find(jobs, key)
+        offsets = read_json(job / "offsets.json", [])
+        if not (0 <= index < len(offsets)) or not (job / "result.json").is_file():
+            raise HTTPException(404, "Unknown session.")
+        with (job / "sessions.jsonl").open("rb") as stream:
+            stream.seek(offsets[index])
+            return json.loads(stream.readline())
+
+    @api.post("/jobs/{key}/stop")
+    def stop(key: str):
+        with desktop.lock:
+            if desktop.current != _find(jobs, key):
+                raise HTTPException(409, "This job is no longer active.")
+            desktop.stop()
+            return status(key)
+
+    @api.get("/jobs/{key}/files/{name}")
+    def output(key: str, name: str):
+        job = _find(jobs, key)
+        if name in {"console.log", "request.json", "result.json"}:
+            return _send(job, name, {name})
+        return _send(job / "outputs", name, read_json(job / "result.json", {}).get("files", []))
+
+    return api

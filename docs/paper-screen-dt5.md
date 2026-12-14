@@ -1,5 +1,7 @@
 # Which feature sets should advance to full animal validation?
 
+This exploratory screen preceded the [full seven-animal cross-validation](full-cv.md).
+
 **Exploratory results on DT5** · 13 December 2026
 
 Keep the 12 planned model and task combinations. Advance the two relative-posture models without magnetic inputs for additional validation. The gain from posture is sensitive to just a few movement seconds on this animal. The larger and more consistent signal across the two tasks comes from omitting the magnetic predictors.

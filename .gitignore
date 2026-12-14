@@ -4,12 +4,9 @@ processed_data/
 
 # Experiment outputs
 experiments/
-helpers/__pycache__/utils.cpython-313.pyc
 processed_data_old/
 processed_data_*/
-*.pyc
 /experiments_cv
-
 
 # Local validation workspace and launcher environment
 .validation_studio/
@@ -17,3 +14,10 @@ processed_data_*/
 .pytest_cache/
 __pycache__/
 *.pyc
+
+# Separate compute environments and opt-in, archived study sources
+.apollo-venv/
+.apollo-work/
+.studio-cuda/
+example_data/revision-dataset/
+example_data/*.zip

@@ -1,10 +1,12 @@
 # Validation Studio
 
+This guide covers the advanced workflow available in Deer Studio under **Validation Studio → Advanced workspace** at `/index.html`. For the default four areas, see [the desktop workflow](field-engine.md).
+
 ## Purpose and scope
 
 The Studio runs locally and helps prepare the red-deer manuscript's revision analyses. It separates animal identity and recording metadata from predictors, constructs explicit validation groups, tunes both classifiers within outer training data, and writes a reproducible record of each run.
 
-The identified seven-animal source is supplied in `example_data/merge_train_data_ID.zip`. The author has explicitly chosen evenly distributed offsets within each displayed second, retention of repeated records and disclosure of their original CSV lines. The Studio records that `uniform_within_second` assumption and its limitations in the [source audit](training-data-ID.md). Existing manuscript performance values remain historical, exploratory results until the new analyses are run and checked. Missing observer information, acquisition provenance or independent deployments cannot be recovered by changing evaluation code.
+Use [archive recovery with `--legacy`](../example_data/README.md) to restore the identified seven-animal source in `example_data/merge_train_data_ID.zip`. The author has explicitly chosen evenly distributed offsets within each displayed second, retention of repeated records and disclosure of their original CSV lines. The Studio records that `uniform_within_second` assumption and its limitations in the [source audit](training-data-ID.md). The [full results](full-cv.md) use the later continuous TXT recordings with measured timestamps. Missing observer information, acquisition provenance or independent deployments cannot be recovered by changing evaluation code.
 
 ## Start and keep a run
 
@@ -19,18 +21,7 @@ The interface is served on localhost. Inputs and outputs are stored under `.vali
 
 ### If the opening screen does not finish loading
 
-**No existing dataset, trained model, or saved run is required.** Version **0.4.2** opens the Data screen after connecting to the analysis service. Run history loads separately; a slow, unavailable, or empty history cannot prevent a new analysis. This path is verified with a nonexistent workspace folder and empty browser storage before importing any test data.
-
-If the launcher reports `Application startup complete` but the page stays at **Opening your validation workspace**, check whether its request log contains a completed `GET /api/bootstrap`. Successful downloads of `/`, `styles.css`, and `app.js` alone do not show that the browser executed the interface code.
-
-Open `http://127.0.0.1:8765/static/startup.js` to check the installed interface. **A 404 for that file means the server is serving an older or incomplete copy**, because the file has been included since version 0.4.1. Creating a run cannot resolve that missing file. Verify the feature branch and code folder before changing analysis settings.
-
-To apply the fix:
-
-1. Press **Ctrl+C** in the running launcher window.
-2. Fetch and switch to `codex/reviewer-validation-studio-20261210`, then pull with `git pull --ff-only`. Stop if Git reports an error; launching afterward could reopen the older code. Check that `validation_studio/static/startup.js` exists.
-3. Start `launch_validation_studio.bat` again. The terminal now prints **version 0.4.2**, the build and instance identifiers, process ID, and absolute code/data folders. It opens the browser only after that exact server is ready, using an instance-specific URL.
-4. Compare the version/build in the page footer with the terminal. The always-visible **Startup diagnostics** link opens `/diagnostics`, which works without JavaScript or an external stylesheet. `/api/status` provides the same running-code identity and asset checksums as JSON without a session token or model data.
+The current launcher opens **Inference**. Use the URL printed by the launcher to connect to the correct instance. If the page does not finish opening, check `/diagnostics` and `/api/status` on the same host and port. Compare the version, process, code folder and data folder with the console. Check that the entire checkout was installed, then restart the launcher and reload the page. Saved datasets and previous runs are optional.
 
 The launcher reserves the requested port before creating the application. If the port is already in use, it stops with an explicit message instead of opening the previous process or modifying its run statuses. Close the previous launcher, or explicitly select another port with `launch_validation_studio.bat --port 8766`; use the URL printed by that invocation. Incomplete interface checkouts are rejected with the missing filenames.
 

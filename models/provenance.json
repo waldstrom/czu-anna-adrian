@@ -1,0 +1,109 @@
+{
+  "scientific_identity": {
+    "protocol": "matched-paper-workbench-v2",
+    "python": "3.12.3",
+    "packages": {
+      "numpy": "2.2.6",
+      "pandas": "2.2.3",
+      "scipy": "1.15.3",
+      "scikit-learn": "1.6.1",
+      "optuna": "4.4.0",
+      "xgboost": "3.0.5",
+      "xgboost-cpu": null,
+      "joblib": "1.5.1"
+    },
+    "source": {
+      "engine.py": "8e2158c0d9b27eb9275d88dc753d925308bf9c360572e1a4937ba695026abb71",
+      "prepared_cache.py": "48a82e96eac5ca79f963dd4be0f14aa0fd4fd9b7d12917b8503d8ef266aafaaa",
+      "source_identity.py": "a49fb9627c51718267177c0eb177cbf73644843fce94412b9daaaf02ace1dd76",
+      "features.py": "9ad292a1651d06dd07e84bf577e34cd9956b4aeccb567f54cee5d4d595ad2e45",
+      "feature_parallel.py": "3da9c3fec07d9605128a7ed9b759e2b784bf2608cf0e3dc2e647069c3c56dd64",
+      "metrics.py": "b7458a75d7aca1d565475e4d17c6347c375dd0323af0b2ff3989c8d99ba9f6a0",
+      "study_data.py": "4537947f5d75d6ac0f3a2ea49483c3c60256c72d6174be4dd96e99076f8630b9",
+      "overnight.py": "b4b852499fc95d6850e87e786bbbc0a4be810adcca47feea9741cfa3a7d33b5f",
+      "workbench.py": "a21b9510d04acc176a430a30ad384ec5e864b030f3cc380dfdb51239697bac2b",
+      "paper_plan.py": "5c137a7601f8857f347f9ffb24aabc632f9dd137c32b496fa4c0752179db65de",
+      "animal_cache.py": "beab0f6c86cc7078b46f30bc61fbc2f3e54025449c5a0acf251bba01be2e9fca",
+      "model_bundle.py": "c423b8f8813d2ae946088dbb9f3e80326ea6bf963ce82705a572fa1172672b26",
+      "screening.py": "d17f629a1a912f61252aaeb5b885b7f8bde251caf5c2bae45cf562b16370d4dc",
+      "revision_data.py": "d2356d1b2d00615f6aa5e30f462e7647d205d67d74a341d6bd9e806f68e0a319",
+      "multitemporal_features.py": "251da374970733826af956540a1c1e672211ab88f557be69846636f95507b22a",
+      "motion_features.py": "681844a9da26cc703043250ef9c1e4624e383daf669b22ba78d01e1be2a0923d",
+      "importance.py": "b564b9e2934e431c78384c1ba6838648fb87b25765949d67890337e0cec5293b",
+      "__init__.py": "35efb8cde17804bd47f5329dd51ef13d1edf386703156252270400942765b2f9"
+    },
+    "apollo": {
+      "apollo_tasks.py": "99971b47d07eea175e26da4fd55f8054b12049bf1a663901644dfda43db54e3e",
+      "apollo_cache.py": "c7756f189cffb263e0a94d96629420580170872e8d595f3951e7dd804765308f",
+      "apollo_hardware.py": "beec163522d30a14f478771416d1a3e30eea34a6e9667b296d78d4c9e0896b37",
+      "paper_results.py": "c3618df3664516a435dcae966c616f2428d3482ea3c4ab07251a0fad73460d49",
+      "workbench_reports.py": "5ff95fc5347f95bbd32274002be3237069666c1f4b2e3c8d1dbb021f08c50008"
+    }
+  },
+  "source_hashes": [
+    {
+      "name": "032_DT1.txt",
+      "sha256": "8b1ed5850b61ba303c3642bfc7138cbc7291931a2ca8450b6f9c96f620da9505"
+    },
+    {
+      "name": "032_DT1_2.txt",
+      "sha256": "336b8406339d0db860cb097896aa53538261af616e985c0e0e08652ed7b9e5a7"
+    },
+    {
+      "name": "032_DT1_3.txt",
+      "sha256": "e73e0d3aa78aae2249f9f6a13871ea3ba07d44fcffd091f1e12e0a3ef55491fe"
+    },
+    {
+      "name": "168_DT2.txt",
+      "sha256": "0a908ea4d6f1abbf975031fb01a68bbd5a1f5e9d5e2456a2d7d9a618ef89a318"
+    },
+    {
+      "name": "168_DT5_2.txt",
+      "sha256": "ea828ac3df143c3669a013f57481636886aae16c61f34bf215c6099b389d64c4"
+    },
+    {
+      "name": "168_DT5_3.txt",
+      "sha256": "3340344f897c058b88cf91c9371bd48f5b6e55fd3ffce4277e7bb9bed9589f55"
+    },
+    {
+      "name": "168_DT5_4.txt",
+      "sha256": "197bf59ad8cd7c85c130d99c663644e5079001a52e4521a98e0b3feae11f70ec"
+    },
+    {
+      "name": "172_DT3.txt",
+      "sha256": "4266c0509a9a3067f90e6d149f045327063684827d8a57a279d96e759c7994d1"
+    },
+    {
+      "name": "172_DT6.txt",
+      "sha256": "6e4a67c81f2620bc71623b9c52d72278633fbd4d5f637af3cf56fcedba37af29"
+    },
+    {
+      "name": "172_DT6_2.txt",
+      "sha256": "8eeac715af5dd32aee3c98b0b128f3f372a9c8b3a3d42e810f0827458448414c"
+    },
+    {
+      "name": "172_DT6_3.txt",
+      "sha256": "503cf6f9e45a97b83f01b6f668e62abf5f993aaabee7b14fc4b1a48c9fdd9113"
+    },
+    {
+      "name": "182_DT4.txt",
+      "sha256": "72057ed495fd4f3bd536e438d2947ff330c7155fc17aaaad2286254bdd5b208c"
+    },
+    {
+      "name": "182_DT7.txt",
+      "sha256": "adfd00981c62f02ee3f942560b90dc61bb0ba74c90eca5cd18a8e7eb8ba099aa"
+    },
+    {
+      "name": "182_DT7_2.txt",
+      "sha256": "44f0b9b318d0aab25a1aa588b3c9a009a2e4b29805cdec78dbc36694c92e655c"
+    },
+    {
+      "name": "182_DT7_3.txt",
+      "sha256": "aa0d184298909a8ffee1b28d76efc242be60d071214b65552235a1f11c84fae4"
+    },
+    {
+      "name": "explanation_revision_data.xlsx",
+      "sha256": "9d744736f9f4dd51f6eaa61566a19ba06145e962890999a37dc2a2ba8b3143f7"
+    }
+  ]
+}

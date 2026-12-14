@@ -60,7 +60,7 @@ class StudioStaticFiles(StaticFiles):
 
     def file_response(self, full_path: str | os.PathLike[str], stat_result: os.stat_result,
                       scope: Scope, status_code: int = 200) -> Response:
-        if Path(full_path).name == "index.html" and self.identity:
+        if Path(full_path).name in {"index.html", "field.html"} and self.identity:
             page = Path(full_path).read_text(encoding="utf-8")
             page = page.replace("<!-- STUDIO_STARTUP -->", '<script id="studio-startup">' + self.startup_script + '</script>')
             for key in ("version", "build_id", "instance_id"):
@@ -91,7 +91,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     from .engine import audit_dataset, default_config, inspect_csv, preview_splits
 
     static = Path(__file__).parent / "static"
-    required_assets = ("index.html", "startup.js", "app.js", "styles.css",
+    required_assets = ("field.html", "field.css", "field.js", "landscape.svg", "index.html", "startup.js", "app.js", "styles.css",
                        "overnight.html", "overnight.js", "overnight.css", "workbench.js", "workbench.css")
     missing = [name for name in required_assets if not (static / name).is_file()]
     if missing:
@@ -105,6 +105,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     startup_script = (static / "startup.js").read_text(encoding="utf-8")
     startup_hash = base64.b64encode(hashlib.sha256(startup_script.encode()).digest()).decode()
     root = Path(data_dir or os.environ.get("CZU_STUDIO_DATA", ".validation_studio")).resolve()
+    from .field_api import Desktop, router as field_router
+    desktop = Desktop(root / "field")
     datasets, runs = root / "datasets", root / "runs"
     preparations = root / "revision_preparations"
     datasets.mkdir(parents=True, exist_ok=True)
@@ -328,6 +330,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         queue_thread.start()
         yield
         service_stopping.set()
+        desktop.stop()
         queue_thread.join(timeout=2)
         for thread in list(preparation_threads.values()):
             thread.join(timeout=2)
@@ -336,6 +339,13 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                 terminate(identifier, "interrupted")
 
     app = FastAPI(title="Red Deer Validation Studio", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.include_router(field_router(desktop))
+
+    @app.get("/")
+    async def field_home(request: Request):
+        return StudioStaticFiles(directory=static, identity=identity, startup_script=startup_script).file_response(
+            static / "field.html", (static / "field.html").stat(), request.scope)
+
     app.state.data_dir = root
     app.state.build_id = build_id
     app.state.instance_id = uuid.uuid4().hex
@@ -363,7 +373,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         response.headers["X-Studio-Build"] = build_id
         response.headers["X-Studio-Instance"] = app.state.instance_id
         script_policy = "'self'"
-        if request.url.path in {"/", "/index.html", "/static/index.html"}:
+        if request.url.path in {"/", "/field.html", "/static/field.html", "/index.html", "/static/index.html"}:
             script_policy += " 'sha256-" + startup_hash + "'"
         if request.url.path in {"/revision-review.html", "/additional-review.html"}:
             review_path = Path(__file__).parent / "static" / request.url.path.lstrip("/")
@@ -393,7 +403,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         page = '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Studio startup diagnostics</title><style>body{max-width:900px;margin:40px auto;padding:0 24px;font:16px/1.6 system-ui;color:#203c43;background:#f6f8f3}h1{line-height:1.2}table{width:100%;border-collapse:collapse;background:white}th,td{text-align:left;vertical-align:top;padding:12px;border-bottom:1px solid #dce4db;overflow-wrap:anywhere}th{width:135px}a{color:#1f7068}code{overflow-wrap:anywhere}</style>
 <h1>Studio startup diagnostics</h1><p>This page works without JavaScript or external stylesheets. Compare the version, build and instance with the launcher window.</p>
-<p><strong>No previous dataset or run is required.</strong> Open the workspace and start in Data by importing the repository training file or uploading a CSV or ZIP.</p><table>'''
+<p><strong>No previous dataset or run is required.</strong> Open Inference to try the sample or import your own recording.</p><table>'''
         page += rows + '</table><h2>Interface files</h2><ul>' + links + '</ul>'
         page += '<p>A missing interface file indicates an incomplete or different checkout. Stop the launcher, update the feature branch, and restart from its code folder.</p>'
         page += '<p><a href="/?studio_instance=' + identity["instance_id"] + '">Open workspace</a> · <a href="/api/status">View status JSON</a> · <a href="/diagnostics">Refresh diagnostics</a></p></html>'
