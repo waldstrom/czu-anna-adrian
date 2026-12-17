@@ -140,20 +140,20 @@ class BatchQueue:
                 raise HTTPException(422, "Select at least one complete second of recording time.")
             model, _, labels = self.desktop.references(spec)
             groups = {}
-            parts = {}
+            by_source, order = {}, {}
             for entry in spec.ranges:
                 key = entry.source
                 if not ID.fullmatch(key):
                     raise HTTPException(422, "Invalid recording reference.")
-                if key not in parts:
+                if key not in by_source:
                     info = read_json(self.desktop.sources / key / "source.json", {})
                     group = info.get("group_id") or key
-                    parts[key] = group, info.get("part_index", 1)
-                    groups.setdefault(group, dict(group_id=group, name=info.get("name", key),
+                    order[key] = info.get("part_index", 1)
+                    by_source[key] = groups.setdefault(group, dict(group_id=group, name=info.get("name", key),
                         status="queued", job=None, attempts=0, error=None, ranges=[]))
-                groups[parts[key][0]]["ranges"].append(entry.model_dump())
+                by_source[key]["ranges"].append(entry.model_dump())
             for item in groups.values():
-                item["ranges"].sort(key=lambda r: (parts[r["source"]][1], r["first"]))
+                item["ranges"].sort(key=lambda r: (order[r["source"]], r["first"]))
             batch = dict(id=uuid.uuid4().hex, created=now(), status="running", model=model, device=spec.device,
                          labels=labels["name"] if labels else None, threshold=spec.threshold,
                          vedba_source=spec.vedba_source, interval=spec.interval.model_dump() if spec.interval else None,

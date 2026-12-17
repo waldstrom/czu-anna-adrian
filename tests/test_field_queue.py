@@ -11,7 +11,7 @@ from zipfile import ZipFile
 from fastapi.testclient import TestClient
 
 from test_field_api import API, client
-from validation_studio import field_api, field_queue, recordings
+from validation_studio import field_api, field_jobs, field_queue, recordings
 from validation_studio.runtime import read_json, write_json
 from validation_studio.server import create_app
 
@@ -24,9 +24,10 @@ def _ok(response):
     return response.json()
 
 
-def _record(client, index, rows=60):
+def _record(client, index, rows=60, *, stream=False):
     data = "Acc_x,Acc_y,Acc_z,VeDBA\n" + "".join(f"{index},{r % 5},1,0.2\n" for r in range(rows))
-    source = _ok(client.post(f"{API}/sources?name=collar-{index}.csv&rate=10", content=data.encode()))
+    params = {"name": f"collar-{index}.csv", "rate": 10, "stream": stream}
+    source = _ok(client.post(f"{API}/sources", params=params, content=data.encode()))
     return [{"source": part["id"], "animal": f"D{index}"} for part in source.get("parts", [source])]
 
 
@@ -163,6 +164,45 @@ def test_queue_runs_dozens_without_browser_and_rejects_duplicate_ranges(client, 
         worker.path.parent.name for worker in workers]
 
 
+def test_calendar_and_batch_accept_more_ranges_than_a_single_worker(client, monkeypatch):
+    # Model 95 selections per file without writing millions of sensor rows.
+    # Each indexed range has its own 1 s interval on the same logger clock.
+    ranges = []
+    for index in range(32):
+        source, = _record(client, index, rows=950, stream=True)
+        ranges.extend(dict(source, first=r + 1, last=r + 10) for r in range(0, 950, 10))
+    assert field_jobs.MAX_RANGES == 2048 < len(ranges) <= field_jobs.MAX_BATCH_RANGES
+    day, = _ok(client.post(f"{API}/calendar", json=ranges))["days"]
+    assert day["samples"] == 32 * 950 and len(day["files"]) == 32
+    bounds = _ok(client.post(f"{API}/timeline/bounds", json=ranges))
+    assert bounds == {"start": 0, "stop": 95_000}
+    query = dict(ranges=ranges, step=1000, **bounds)
+    profile = _ok(client.post(f"{API}/timeline", json=query))
+    assert [row[1] for row in profile["bins"]] == [320] * 95
+    for options in ({"mode": "training"}, {"mode": "inference"}, {"interval": bounds}):
+        response = client.post(f"{API}/jobs", json={**OPTIONS, "vedba_source": "calculated",
+                                                   "ranges": ranges, **options})
+        assert response.status_code == 422 and "2,048" in response.text
+    workers = _workers(monkeypatch)
+    url = _start(client, ranges, interval=bounds)
+    items = _wait(client, url, "running", running=0)["items"]
+    assert len(items) == 32 and len(workers) == 1
+    assert len(read_json(workers[0].path.parent / "request.json")["ranges"]) == 95
+    _ok(client.post(url + "/cancel"))
+    workers[0].finish()
+    _wait(client, url, "cancelled")
+
+
+def test_excessive_ranges_fail_only_the_affected_file(client, monkeypatch):
+    workers = _workers(monkeypatch, automatic=True)
+    too_many = _record(client, 1) * (field_jobs.MAX_RANGES + 1)
+    url = _start(client, too_many + _record(client, 2))
+    failed, success = _wait(client, url, "failed")["items"]
+    assert failed["status"] == "failed" and failed["job"] is None
+    assert "2,048 ranges per file" in failed["error"] and "collar-1.csv" in failed["error"]
+    assert success["status"] == "completed" and len(workers) == 1
+
+
 def test_single_retry_preserves_other_failures_and_successes(client, monkeypatch):
     workers = _workers(monkeypatch)
     url = _start(client, [_record(client, i)[0] for i in range(3)])
@@ -252,9 +292,10 @@ def test_restart_reconciles_worker_completion_before_queue_checkpoint(tmp_path, 
         assert [it["attempts"] for it in _wait(session, url, "completed")["items"]] == [1, 1]
 
 
-def test_invalid_queue_requests_create_no_batches_or_jobs(client):
+def test_invalid_queue_requests_create_no_batches_or_jobs(client, monkeypatch):
     ranges = _record(client, 1)
-    for invalid in ({"ranges": []}, {"ranges": [{"source": "unknown"}]},
+    monkeypatch.setattr(field_queue, "MAX_BATCH_RANGES", 1)
+    for invalid in ({"ranges": []}, {"ranges": ranges * 2}, {"ranges": [{"source": "unknown"}]},
                     {"model": None}, {"mode": "training"}):
         response = client.post(BATCHES, json={**OPTIONS, "ranges": ranges, **invalid})
         assert response.status_code == 422, response.text
