@@ -9,7 +9,7 @@ Try **Pre-trained → Apply model → Files or folder → Use paper example** to
 3. Include the most precise timestamps available, ideally milliseconds. Leave **Source Hz** blank to use the measurements. If no timestamps exist, enter the known **source** rate. This generates a relative clock starting on 1 January 1970, with no evidence of actual dates, gaps or clock drift.
 4. In **Inference** or **Training**, open **Files or folder**. Use **Choose files** for individual recordings or **Choose folder** to include its subfolders. Relative paths remain visible in the app. Hidden and unsupported files are skipped.
 5. For a folder such as `Study/DT1/May.txt`, enable **Use the immediate subfolder as the animal ID** if `DT1` is the biological individual. This fills missing IDs only. A folder organised by date, site or logger number is unsuitable for this option. Use the same ID for one animal across files and collars.
-6. Open **Source rate, row interval & binary settings** when needed. These settings apply to every file selected together. Choose **Import files**. The progress indicator reports the current file and received bytes or prepared rows. **Stop after file** keeps successful imports.
+6. Check **Column mapping preview**. Adjust **Source rate, row interval & binary settings** if needed. These settings apply to every file selected together. Choose **Import files** or **Import without time filter**. For one long text recording you can [import a time interval](#import-a-time-interval) instead. The progress indicator reports the current file and received bytes or prepared rows. **Stop after file** keeps successful imports.
 7. Check **Last import → Import report** for the prepared files, part counts, rates, warnings and skipped files. **Download report** saves the JSON record. Duplicate file contents with overlapping selected rows are excluded even if the filenames differ. The report and audit contain study paths and identifiers, so check them before sharing.
 8. In **Review data & ranges**, review the animal IDs and download the audit or prepared CSV for each part. If an animal ID is missing, enter it and choose **Use ID for all parts** when the whole recording belongs to one animal.
 9. If the same logger recorded different animals in succession, choose **Split**, enter the original row ranges and assign each animal. Row numbers in the browser always refer to the original file, even after importing a subset. Both endpoints count and the first measurement is row 1, excluding the header. For example, use 1–3200 for one deer and 3201–6400 for the next. Each manual range is processed separately to keep its filtering and model context within that range.
@@ -20,7 +20,11 @@ Try **Pre-trained → Apply model → Files or folder → Use paper example** to
 
 ### Columns
 
-CSV, TXT and TSV accept a header and comma, tab or semicolon separators. UTF-8 is recommended. Tab and semicolon files may use decimal commas. Each measurement belongs on its own line. DDMT COL is a special case with no header and exactly three tab-separated columns in acceleration X, Y, Z order. Enter its source Hz.
+CSV, TXT and TSV accept a header and comma, tab or semicolon separators. UTF-8 is recommended. Tab and semicolon files may use decimal commas. Each measurement belongs on its own line. Keep the header within 64 KiB and 128 columns. DDMT COL is a special case with no header and exactly three tab-separated columns in acceleration X, Y, Z order. Enter its source Hz.
+
+Before importing, select a file in **Column mapping preview** to see the original column numbers and headers, Studio fields, expected units, transformations and reasons for exclusions. Check axis units yourself. Studio applies no unit conversion to text axes. A full timestamp takes precedence over separate date and time columns. Smoothed aliases such as `Acc_x_sm` are ignored.
+
+After import, **Column mappings** shows the outcome of value checks for each recording and part. For instance, an all-zero magnetic triplet can disappear and a malformed VeDBA column can become unavailable. **Download report** groups parts with the same mapping under `column_profiles`. Each **Audit JSON** includes `column_mapping` and `ignored_columns`. Re-import older recordings to add these details and the time index.
 
 | Field | Accepted examples and interpretation |
 |---|---|
@@ -30,7 +34,7 @@ CSV, TXT and TSV accept a header and comma, tab or semicolon separators. UTF-8 i
 | Individual | `Animal_ID` or `Individual_ID`. Leading zeros are preserved. For study-style `Filename` values such as `032_DT1`, the biological ID is `DT1`. Otherwise confirm a missing ID before training. |
 | Recording | `Recording_ID`, `Session` or `Filename` identifies a deployment. A change of recording or animal always starts a new segment. |
 | Reference behaviour | Optional for inference. Use `Category`, `Label`, `Behaviour`, `Behavior` or a DDMT `Marked event` code for training. Text labels take precedence. Empty labels and event code 0 provide sensor context. |
-| VeDBA | Optional. The supplied column is flagged in the audit. Studio derives a consistent trace from the original axes. |
+| VeDBA | Studio calculates `vedba` from the original axes. A valid unsmoothed `VeDBA` column in g is also retained as `vedba_ddmt` for [optional use in inference](field-engine.md#choose-the-vedba-signal). |
 
 A minimal labelled file with a header looks like this. Supply longer continuous recordings to cover the feature windows.
 
@@ -81,7 +85,7 @@ Re-import older resampled files to regenerate their labels with v2.2 gap handlin
 - A backward or repeated precise timestamp starts a new session. For a nominal 10 Hz clock, the hard gap is above 150 ms. For other rates the threshold is 1.5 times the median positive interval within an animal and recording.
 - A clock containing only repeated whole seconds needs approximate fractions. Studio uses the row order and count in each second, or the declared source frequency if supplied. Short or ambiguous inputs can require **Source Hz**. This approximation cannot recover missing timing information.
 - Outside 9–11 Hz, Studio creates a 100 ms grid starting at the first measurement, stopping at or before the last. For faster streams it first applies a fourth-order, zero-phase Butterworth low-pass filter at 4.5 Hz in sample order. Sensor values then use linear interpolation. Each 100 ms cell retains a label only if the overlapping observations agree. A missing label leaves a gap. Conflicting labels mark a transition. The importer holds the current annotation until the next measurement. No interpolation crosses a session break. A slower source cannot recover unobserved movements through upsampling. Validate the model locally when using substantially different acquisition rates.
-- The preview VeDBA trace smooths acceleration with a five-sample, second-order Savitzky–Golay filter, then subtracts the local static acceleration on each axis and computes the Euclidean norm. The static estimate uses all measurements within one second either side of the current time, clipped to the segment. Short segments with fewer than five samples skip smoothing. Model features are recalculated from the axes in their own partitions.
+- The calculated VeDBA trace smooths acceleration with a five-sample, second-order Savitzky–Golay filter, then subtracts the local static acceleration on each axis and computes the Euclidean norm. The static estimate uses all measurements within one second either side of the current time, clipped to the segment. Short segments with fewer than five samples skip smoothing. When resampling is necessary, the supplied DDMT trace follows the same filtering and interpolation as the axes. Negative filter undershoots are clipped to zero.
 - In the JSON audit, `sampling` is `native`, `resampled` or `mixed` across segments. For synthetic clocks, `native` means the declared rate was retained. The [held-out sampling check](full-cv.md#timing-and-sampling) also evaluates deliberately forcing every segment onto the 10 Hz grid.
 
 ### Measured rates in the FULL run
@@ -96,6 +100,18 @@ All 3,392,375 records from the original 15 files were within the accepted range 
 | 168_DT2 | 10.445604 | 172_DT6 | 10.445076 | 182_DT7_2 | 10.445638 |
 | 168_DT5_2 | 10.445610 | 172_DT6_2 | 10.445663 | 182_DT7_3 | 10.445317 |
 
+## Import a time interval
+
+For a deployment spanning thousands of hours, start with the period of interest. This limits the data Studio copies, prepares and stores.
+
+1. In **Apply model** or **Custom model → Inference**, select one text CSV, TXT, TSV or COL. Leave **First data row** at 1 and **Last data row** empty. Enter **Source Hz** for a file without timestamps.
+2. Select **Choose time range first**. The browser reads the whole clock in 4 MiB blocks and keeps row and byte offsets for each block. This first scan takes time. Moving the interval then requires only the blocks at its edges.
+3. Choose **15 min**, **1 h**, **6 h** or **1 day** and use **Move interval**, or enter **From** (inclusive) and **Until** (exclusive). Check the original row numbers, sample count and size. Choose **Import interval**. Studio prepares the selected rows and retains the header where present. Use the [Time explorer](field-engine.md#time-explorer) to narrow the interval further. To go beyond it, reopen the original file.
+
+The scan requires one measurement per line of up to 64 KiB and a clock that never moves backwards. Use `DD/MM/YYYY` or `YYYY-MM-DD` with `HH:MM:SS` and optional fractional seconds. Explicit offsets convert to UTC. Boundaries have millisecond precision, except that repeated whole seconds stay together. A synthetic clock uses the original row position and source rate. For clock resets, binary files or folders, use the standard import and select the inference interval afterwards.
+
+For a browser-selected interval the SHA-256 covers the transferred data including any header. The audit records `file_slice` with the original byte size, modification time, row offset and transferred size. Keep the original file and check overlaps manually when comparing differently cut copies.
+
 ## Oversized recordings
 
 **Studio divides large recordings automatically.** Choose the original file or folder in the browser. Studio saves the source in temporary local storage and prepares manageable parts. The original file is unchanged. A failed recording contributes no partially prepared parts. Successful files in the same import remain available.
@@ -109,6 +125,6 @@ All 3,392,375 records from the original 15 files were within the accepted range 
 
 Keep at least 1 GiB free **in addition to** storage for the temporary upload, local source copies, prepared tables, compressed CSVs and results. Large selections can require several times the original file size. If you reach a job limit, use **Review data & ranges** to select fewer recordings or use **First data row** and **Last data row** on import. Files above 2 GiB use the same upload path. Watch **Receiving**, **Indexing rows** for large text files and **Preparing** for part counts and progress. The browser sends each file directly, in sequence. The server checks available space during transfer and again while preparing each part. A rejected file leaves no partial selection. A complete upload needs space for two source copies temporarily, plus the prepared tables.
 
-The audit records the original file SHA-256, part index and count, source row bounds and a checksum of the local part. JSON uses zero-based, half-open bounds. For a full single recording, a null `source_stop` means the end of the file. For example, the browser range 1–3200 corresponds to JSON `source_start` 0 and `source_stop` 3200.
+For standard imports the audit records the original file SHA-256, part index and count, source row bounds and a checksum of the local part. JSON uses zero-based, half-open bounds. For a full single recording, a null `source_stop` means the end of the file. For example, the browser range 1–3200 corresponds to JSON `source_start` 0 and `source_stop` 3200.
 
 **Keep consecutive parts together and in order.** The analysis can carry the elapsed-time window grid and surrounding model context across adjacent full parts of the same continuous recording and animal. A removed part, new ID, clock break or manual range creates a boundary. For low-rate inputs a normal interval spanning two consecutive parts can be interpolated at analysis time. Separate per-part CSVs and previews omit this interval. Rate detection, anti-alias filtering and resampling run within each part, so border values can differ from a single pass through the entire file. No model context is shared between distinct recordings.

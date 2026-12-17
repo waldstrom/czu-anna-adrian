@@ -319,7 +319,7 @@ def test_flow(page, url):
     print("PASS 20 model views, paper figure, mobile layout and hardware probe", flush=True)
 
 
-if __name__ == "__main__":
+def run_browser(test):
     with tempfile.TemporaryDirectory() as workspace, sync_playwright() as pw:
         service = subprocess.Popen([sys.executable, "-m", "validation_studio", "--port", "0",
                                     "--data-dir", workspace], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -333,8 +333,12 @@ if __name__ == "__main__":
                 raise RuntimeError("Local server failed to start")
             threading.Thread(target=service.stdout.read, daemon=True).start()
             browser = pw.chromium.launch(executable_path=os.environ.get("STUDIO_CHROME") or shutil.which("google-chrome"))
-            test_flow(browser.new_page(), match.group(1))
+            test(browser.new_page(), match.group(1))
             browser.close()
         finally:
             service.terminate()
             service.wait(timeout=15)
+
+
+if __name__ == "__main__":
+    run_browser(test_flow)

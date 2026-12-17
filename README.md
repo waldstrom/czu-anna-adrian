@@ -47,7 +47,11 @@ The highest accuracy and highest macro F1 favour different models. Accuracy give
 
 **Timing matters.** The importer keeps the measured clock when a continuous recording averages **9–11 Hz**, including normal Wildbyte jitter. Only more distant rates are resampled to 10 Hz. The original 15 recordings averaged 10.388 Hz across observed intervals. Using native times reproduced every held-out class decision from all four model variants. A forced 10 Hz grid changed about 2.3–2.5% of decisions. [Sampling check](models/sampling.csv)
 
-Original acceleration axes are required. Magnetometry and supplied VeDBA are optional. The app derives VeDBA and the ordered model features within recording boundaries. Binary support is experimental and limited to tested layouts. Compare a short interval with a calibrated DDMT export first.
+Original acceleration axes are required. Magnetometry and supplied VeDBA are optional. Check the [column mappings](docs/recordings.md#columns) for units, transformations and ignored fields. Studio calculates VeDBA by default to match model training. For inference you can [use VeDBA from DDMT](docs/field-engine.md#choose-the-vedba-signal) and compare predictions against your observations. Binary support is experimental and limited to tested layouts. Compare a short interval with a calibrated DDMT export first.
+
+### Explore a long recording
+
+For a single text file, choose **Files or folder → Choose files → Choose time range first**. The browser [scans the clock locally](docs/recordings.md#import-a-time-interval) so you can import just the hours you need. For data already imported, use the [Time explorer](docs/field-engine.md#time-explorer) to compare days in a calendar, line up daily activity patterns and zoom into a curve. Select a period and choose **Run interval**. Afterwards, inspect behaviour shares, confidence and disagreements across time or download the time bins as CSV.
 
 ### Process a folder
 
