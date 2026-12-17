@@ -85,7 +85,7 @@ const pages = {
 // A new workspace never inherits the other one's recordings, labels or predictions.
 function workspace(model) {
   return { model, ranges: [], labels: null, sourceTrace: null, lastImport: null, view: null,
-    device: "auto", threshold: 0 };
+    device: "auto", threshold: 0, interval: null, vedbaSource: "calculated", navigator: null };
 }
 const workspaces = { study: workspace("motion-6"), custom: workspace(null) };
 const scopeFor = (page) =>
@@ -312,6 +312,8 @@ function addRange(src, animal = src.suggested_animal || "") {
 async function refreshInput() {
   const selected = workspaces[state.scope];
   state.view = null;
+  state.interval = state.navigator = null;
+  if (!sources().every((s) => s.ddmt_available)) state.vedbaSource = "calculated";
   selected.sourceTrace = sample() ? null : await api("field/sources/" + sources()[0].id + "/trace.json");
   if (selected !== workspaces[state.scope]) return;
   const mag = sources().every((s) => s.has_mag);
@@ -362,6 +364,7 @@ async function materialize() {
     state.history.sources.find(
       (s) =>
         s.example &&
+        s.clock_sha256 &&
         s.sha256 === state.preview.audit.sha256 &&
         s.study_codes &&
         s.source_start === 0 &&
@@ -418,7 +421,7 @@ function inference() {
   const trace = job?.segment?.trace || job?.trace || state.sourceTrace || state.preview.trace;
   return `${inferenceHistory()}<div class="row intro"><h2>Recording &amp; model</h2><div class="actions">
     ${result ? button("export", "Export results", "down") : ""}${button("upload", "Files or folder", "folder")}</div></div>
-    ${importNote()}${configPanel()}${referenceInput()}
+    ${importNote()}${configPanel()}${referenceInput()}${mappingAudit()}
     ${state.scope === "custom" ? `<div class="row note">${button("test-selected", "Replace with independent recordings", "folder", "text")}${button("clear-ranges", "Clear selection", "x", "text")}</div>` :
       `<p class="micro"><a href="#method">Training details</a> · <a href="#paper" data-model="${state.model}">Held-out evaluation</a> · Model weights and preprocessing are fixed.</p>`}
     ${reusingTraining() ? '<p class="import-note attention">This selection includes data from the last training run. Use independent animals to measure transfer. Importing new recordings here replaces the training selection and its labels.</p>' : ""}
@@ -449,7 +452,7 @@ function training() {
   const t = state.train;
   return `${sample() ? emptyTraining() : `<div class="row intro"><h2>Labelled recordings</h2>
       <div class="actions">${button("upload", "Files or folder", "folder")}</div></div>
-    ${importNote()}${syntheticNote()}${referenceInput()}<section class="panel">${rangeRows()}</section>`}
+    ${importNote()}${syntheticNote()}${referenceInput()}${mappingAudit()}<section class="panel">${rangeRows()}</section>`}
   <section class="panel"><div class="row"><h2>Fit XGBoost</h2><select id="mode" aria-label="Training mode">${option("training", "Train a new model", t.mode)}<option value="finetune" ${t.mode === "finetune" ? "selected" : ""} ${fitted().length ? "" : "disabled"}>Continue a local model</option></select></div>
   ${
     t.mode === "finetune"
@@ -906,6 +909,7 @@ async function click(action) {
     return refreshInput();
   }
   if (action === "import") return importFiles();
+  if (action === "index-file") return chooseFileTime();
   if (action === "settings") return settingsPanel();
   if (action === "apply-settings") {
     if (!$("#threshold").value || !$("#threshold").reportValidity()) return;
