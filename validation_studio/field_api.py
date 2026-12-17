@@ -1,6 +1,7 @@
 """Local desktop API. Uploads are recordings only, never executable model archives."""
 from __future__ import annotations
 
+import csv
 import errno
 import hashlib
 import json
@@ -435,7 +436,8 @@ def router(desktop):
         status = snapshot(job / "status.json")
         if status["status"] == "completed":
             status["result"] = read_json(job / "result.json")
-            if status.get("mode") == "inference" and status["result"]:
+            if (status.get("mode") == "inference" and status["result"]
+                    and "bouts.csv" in status["result"].get("files", [])):
                 from .field_ethogram import codebook
                 try:
                     status["ddmt_codes"] = codebook(status["result"])
@@ -512,7 +514,7 @@ def router(desktop):
             filename = write_ethograms(stream, path, result, key, session)
             length = stream.tell()
             stream.seek(0)
-        except (ValueError, KeyError, TypeError, OSError) as exc:
+        except (ValueError, KeyError, TypeError, OverflowError, csv.Error, OSError) as exc:
             stream.close()
             if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
                 raise HTTPException(507, "Free disk space before exporting DDMT files.") from exc

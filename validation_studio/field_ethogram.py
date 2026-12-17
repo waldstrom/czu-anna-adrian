@@ -26,16 +26,23 @@ NOTICE = ("DO NOT MOVE THIS LINE OR DELETE ANY OF THE LINES ABOVE IT. "
 
 
 def codebook(result):
-    """Give each displayed class a unique code for the entire run, including unscored labels."""
-    emitted = set(result["counts"])
-    labels = emitted.union(result["classes"])
+    """Use one mapping across recordings, including any Uncertain bouts."""
+    counts = result.get("counts")
+    if not isinstance(counts, dict) or not counts:
+        raise ValueError("Missing behaviour counts. Use the saved bouts CSV for this run.")
+    emitted = set(counts)
+    labels = emitted.union(result.get("classes") or [])
     if len(labels) > len(COLOURS):
         labels = emitted
     if len(labels) > len(COLOURS):
         raise ValueError("DDMT supports 14 behaviours. Use the bouts CSV for all labels in this run.")
-    if any(not name or not name.isprintable() for name in labels):
+    if any(not isinstance(name, str) or not name.isprintable() or not name.strip() for name in labels):
         raise ValueError("DDMT needs single-line behaviour names. Use the bouts CSV for this run.")
     codes = {name: i for i, name in enumerate(STANDARD, 1) if name in labels}
+    # Without study mapping Studio can train directly on numeric Marked event IDs.
+    for i in range(1, len(COLOURS) + 1):
+        if str(i) in labels and i not in codes.values():
+            codes[str(i)] = i
     free = (i for i in range(1, len(COLOURS) + 1) if i not in codes.values())
     for name in sorted(labels - codes.keys()):
         codes[name] = next(free)
@@ -108,7 +115,7 @@ def write_ethograms(output, path, result, key, session=None):
                 raise ValueError("Incomplete bout table for this recording.")
             total += seconds
             count += bouts
-            if session is not None:
+            if session is not None and sessions:
                 return name
     if (not total or groups != (len(sessions) or 1)
             or total != result["windows"] or count != result["bout_count"]):
