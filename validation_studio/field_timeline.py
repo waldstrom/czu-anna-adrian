@@ -27,6 +27,13 @@ def index_part(directory, frame, times, edges):
     """Keep the original clock (before resampling) and lightweight display summaries."""
     path = directory / "clock.npy"
     np.save(path, times, allow_pickle=False)
+    # Keep imported gaps and session boundaries even for very short cuts.
+    # Two samples on opposite sides of a gap cannot establish a new cadence.
+    splits = None
+    if len(edges) > 2:
+        breaks = directory / "breaks.npy"
+        np.save(breaks, edges[1:-1], allow_pickle=False)
+        splits = digest(breaks)
     ms, movement, ddmt, labelled = _samples(frame)
     minutes = ms // MINUTE
     indices = np.r_[0, np.flatnonzero(np.diff(minutes)) + 1]
@@ -39,14 +46,17 @@ def index_part(directory, frame, times, edges):
     # runs, preserving input order even when two animals share wall time.
     return dict(clock_sha256=digest(path), clock_sorted=bool(np.all(np.diff(times) > 0)),
                 clock_start=int(times.min() // MS), clock_end=int(times.max() // MS),
-                clock_segments=len(edges) - 1)
+                clock_segments=len(edges) - 1, breaks_sha256=splits)
 
 
 def read_clock(directory, info):
-    path = directory / "clock.npy"
-    if not path.is_file() or path.is_symlink() or digest(path) != info["clock_sha256"]:
-        raise ValueError("The recording clock index has changed. Re-import the source.")
-    return np.load(path, mmap_mode="r", allow_pickle=False)
+    def verified(name):
+        path = directory / (name + ".npy")
+        if not path.is_file() or path.is_symlink() or digest(path) != info.get(name + "_sha256"):
+            raise ValueError("The recording clock index has changed. Re-import the source.")
+        return np.load(path, mmap_mode="r", allow_pickle=False)
+
+    return verified("clock"), verified("breaks") if info["clock_segments"] > 1 else np.empty(0, dtype="i8")
 
 
 def time_ranges(folder, entries, interval):
@@ -57,7 +67,7 @@ def time_ranges(folder, entries, interval):
         raise ValueError("Select at least one complete second of recording time.")
     if not 1 <= len(entries) <= MAX_RANGES:
         raise ValueError(f"Select 1–{MAX_RANGES:,} recording ranges.")
-    result, joined = [], set()
+    result, joined, isolated = [], set(), set()
     previous_edge = None
     for entry in entries:
         key = entry["source"]
@@ -72,8 +82,10 @@ def time_ranges(folder, entries, interval):
         if (first == 0 and last == info["source_rows"] and
                 left <= info["clock_start"] and info["clock_end"] < right):
             bounds = [(0, last - first)]
+            breaks = None
         else:
-            times = read_clock(folder / key, info)[first:last]
+            times, breaks = read_clock(folder / key, info)
+            times = times[first:last]
             if info["clock_sorted"]:
                 bounds = [times.searchsorted([left * MS, right * MS])]
             else:
@@ -86,15 +98,17 @@ def time_ranges(folder, entries, interval):
             # A single sample at a cut can complete the adjacent part's
             # window. The worker still checks clocks, IDs and sessions.
             group = info.get("group_id")
-            if b - a == 1 and a != 0 and b != info["source_rows"]:
-                continue
+            if breaks is not None and breaks.searchsorted(b) - breaks.searchsorted(a + 1) == b - a - 1:
+                if a != 0 and b != info["source_rows"]:
+                    continue
+                isolated.add(len(result))
             if group and a == 0 and previous_edge == (group, info["part_index"]):
                 joined.update((len(result) - 1, len(result)))
             previous_edge = (group, info["part_index"] + 1) if group and b == info["source_rows"] else None
-            result.append({**entry, "first": a + 1, "last": b, "indexed_clock": True})
+            result.append({**entry, "first": a + 1, "last": b})
             if len(result) > MAX_RANGES:
                 raise ValueError("This interval crosses too many clock resets. Select fewer recordings.")
-    result = [r for i, r in enumerate(result) if r["last"] > r["first"] or i in joined]
+    result = [r for i, r in enumerate(result) if i not in isolated or i in joined]
     if not result:
         raise ValueError("No continuous samples in this interval. Check the selected dates and recording gaps.")
     return result
@@ -125,7 +139,7 @@ def recording_profile(folder, entries, start, stop, step, vedba_source):
         if first != 1 or last != info["source_rows"]:
             # Match the same raw-row and resampling policy as a partial job.
             from .field_jobs import frames
-            subset = [{**entry.model_dump(), "last": last, "input": info, "indexed_clock": True}]
+            subset = [{**entry.model_dump(), "last": last, "input": info}]
             frame = next(frames(folder, subset, lambda _: None, inference=True))
         elif not (start % MINUTE or step % MINUTE or stop % MINUTE):
             minute = np.load(directory / "minutes.npy", mmap_mode="r", allow_pickle=False)

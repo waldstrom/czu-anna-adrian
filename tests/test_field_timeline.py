@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from test_field_api import API, client, upload, wait_for_job
-from validation_studio import recordings
+from validation_studio import field_jobs, recordings
 from validation_studio.runtime import write_json
 
 ORIGIN = pd.Timestamp("2026-01-01")
@@ -135,3 +135,58 @@ def test_invalid_or_missing_clock_never_launches_an_unbounded_job(client, tmp_pa
     write_json(folder / "source.json", src)
     assert "Re-import" in reject(1000, 5000)
     assert client.get(f"{API}/history").json()["jobs"] == []
+
+
+def test_crop_at_a_known_gap_never_interpolates_between_sessions(client, tmp_path):
+    ticks = np.r_[0:10, 19:29]
+    data = pd.DataFrame(dict(Timestamp=ORIGIN + pd.to_timedelta(ticks * 100, unit="ms"),
+                             Acc_x=ticks, Acc_y=1, Acc_z=0)).to_csv(index=False).encode()
+    src = client.post(f"{API}/sources?name=gap.csv", content=data).json()
+    assert src["clock_segments"] == 2
+    # The two edge rows are 1 s apart. Re-estimating cadence from just
+    # that pair would turn a known gap into 11 synthetic measurements.
+    ranges = [dict(source=src["id"], first=10, last=11)]
+    timeline = client.post(f"{API}/timeline", json=dict(
+        ranges=ranges, start=BASE, stop=BASE + 3000, step=1000))
+    assert timeline.json()["samples"] == 2
+    request = dict(model="posture-no-mag-6", ranges=[dict(source=src["id"])],
+                   interval=dict(start=BASE + 900, stop=BASE + 2000))
+    rejected = client.post(f"{API}/jobs", json=request)
+    assert rejected.status_code == 422 and "No continuous samples" in rejected.text
+    selected, pred = _run(client, request["ranges"], BASE + 900, BASE + 2900)
+    assert selected[0]["applied"]["sessions"] == 2
+    assert len(pred) == 1 and pd.Timestamp(pred.start.iat[0]) == ORIGIN + pd.Timedelta(milliseconds=1900)
+    (tmp_path / "field/sources" / src["id"] / "breaks.npy").unlink()
+    rejected = client.post(f"{API}/jobs", json=request)
+    assert rejected.status_code == 422 and "index" in rejected.text
+
+
+def test_unlabelled_crop_keeps_text_mapping_in_preview_and_inference(client):
+    data = pd.DataFrame(dict(Timestamp=pd.date_range(ORIGIN, periods=30, freq="100ms"),
+                             Acc_x=np.arange(30), Acc_y=1, Acc_z=0, Label=["Walk"] + [""] * 29,
+                             **{"Marked event": 1})).to_csv(index=False).encode()
+    src = client.post(f"{API}/sources?name=labels.csv", content=data).json()
+    assert src["labelled_rows"] == 1 and not src["event_used"]
+    timeline = client.post(f"{API}/timeline", json=dict(
+        ranges=[dict(source=src["id"], first=11)], start=BASE, stop=BASE + 3000, step=1000))
+    assert timeline.json()["labelled"] == 0
+    selected, pred = _run(client, [dict(source=src["id"])], BASE + 1000, BASE + 3000)
+    applied = selected[0]["applied"]
+    assert len(pred) == 2 and applied["labelled_rows"] == 0
+    assert applied["column_mapping"] == src["column_mapping"]
+
+
+def test_full_upload_and_browser_slice_cannot_double_count_source_rows(client, tmp_path):
+    data = pd.DataFrame(dict(Acc_x=np.arange(100), Acc_y=1, Acc_z=0))
+    body = data.to_csv(index=False).encode()
+    params = dict(name="raw.csv", rate=10)
+    full = client.post(f"{API}/sources", content=body, params=params).json()
+    clip = client.post(f"{API}/sources", content=data.iloc[50:].to_csv(index=False).encode(),
+                       params=dict(**params, slice_offset=50, slice_size=len(body), slice_modified=10)).json()
+    assert full["sha256"] != clip["sha256"]
+    ranges = [dict(source=full["id"], first=1, last=51), dict(source=clip["id"], first=1)]
+    for entries in (ranges, ranges[::-1]):
+        response = client.post(f"{API}/jobs", json=dict(model="posture-no-mag-6", ranges=entries))
+        assert response.status_code == 422 and "overlap" in response.text
+    ranges[0]["last"] = 50
+    assert len(field_jobs.selections(tmp_path / "field/sources", ranges, inference=True)) == 2

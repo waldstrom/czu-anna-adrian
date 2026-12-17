@@ -227,7 +227,7 @@ def _lines(stream):
         yield line
 
 
-def _text_data(path, start, stop, paper_codes, notes, source_offset=0):
+def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_used=None):
     encoding, sep, header, col = _text_layout(path)
     fields = _mapping(header)
     rows = []
@@ -286,8 +286,12 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0):
         if len(bad):
             raise ValueError(f"Invalid or missing {name} at data row {start + int(bad[0]) + 1}. "
                              "Repair the measurement or split around it.")
-    frame.attrs["event_used"] = "event" in fields and ("label" not in frame or bool(frame.label.eq("").all()))
-    if frame.attrs["event_used"]:
+    # A crop with no annotations must not activate event codes that the
+    # original import explicitly ignored in favour of the text labels.
+    if event_used is None:
+        event_used = "event" in fields and ("label" not in frame or bool(frame.label.eq("").all()))
+    frame.attrs["event_used"] = event_used
+    if event_used:
         event = frame["event"]
         if paper_codes:
             code = pd.to_numeric(event.str.replace(",", ".", regex=False), errors="coerce")
@@ -449,13 +453,18 @@ def _clock(frame, rate_hz, start, notes, indexed_clock=None):
     if indexed_clock is not None:
         # The verified import clock preserves fractional positions even
         # when a crop of whole-second DDMT data is too short to infer Hz.
-        times, part_hz = indexed_clock
+        times, breaks, part_hz = indexed_clock
         if len(times) != len(frame):
             raise ValueError("Recording clock length mismatch. Re-import the source.")
-        if len(frame) == 1:
-            notes.append("One sample at a part boundary. Reporting the source part's median Hz.")
-            return times, np.array([0, 1]), part_hz, part_hz
-    elif "timestamp" not in frame:
+        # Retain the original split points. An interval bounded by a few
+        # samples near a gap can have a misleading median time step.
+        edges = np.r_[0, breaks, len(frame)]
+        intervals = np.delete(np.diff(times), breaks - 1)
+        if not len(intervals):
+            notes.append("Isolated samples only. Reporting the source part's median Hz.")
+            return times, edges, part_hz, part_hz
+        return times, edges, float(1e9 / intervals.mean()), float(1e9 / np.median(intervals))
+    if "timestamp" not in frame:
         if rate_hz is None:
             raise ValueError("No timestamps. Enter the source sampling rate in Hz or export date and time.")
         notes.append("Synthetic clock from source Hz, starting at 1970-01-01. Recording gaps are unknown.")
@@ -465,7 +474,7 @@ def _clock(frame, rate_hz, start, notes, indexed_clock=None):
     boundary = (frame["animal_id"].ne(frame["animal_id"].shift()) |
                 frame["session"].ne(frame["session"].shift())).to_numpy()
     delta = np.diff(times, prepend=times[0])
-    if indexed_clock is None and (times % 1_000_000_000 == 0).all() and ((delta == 0) & ~boundary).any():
+    if (times % 1_000_000_000 == 0).all() and ((delta == 0) & ~boundary).any():
         # Whole-second DDMT clocks lack fractional timestamps. Use the
         # observed count per second unless an explicit rate is supplied.
         changes = np.flatnonzero((delta != 0) | boundary)
@@ -598,7 +607,8 @@ def _grid(frame, times, boundaries, force_10hz, notes):
 
 
 def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_codes=False,
-                   thumb=False, force_10hz=False, source_offset=0, clock_sink=None, indexed_clock=None):
+                   thumb=False, force_10hz=False, source_offset=0, clock_sink=None, indexed_clock=None,
+                   event_used=None):
     """Load a half-open, zero-based range of original rows, returning frame and audit."""
     path = Path(path)
     if path.stat().st_size > MAX_FILE_BYTES:
@@ -616,7 +626,7 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
         frame, kind = _binary_data(path, prefix, start_row, stop_row, thumb, notes)
     else:
         try:
-            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes, source_offset)
+            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes, source_offset, event_used)
         except (UnicodeError, csv.Error) as exc:
             raise ValueError("Cannot read delimited text. Use UTF-8, check quoting or export with DDMT.") from exc
     if "mag_x" in frame and not frame[MAG].to_numpy().any():
@@ -648,6 +658,7 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
         "sampling": action, "resampled": bool(converted), "resampled_sessions": converted,
         "forced_grid": force_10hz, "has_mag": "mag_x" in frame,
         "labelled_rows": int((result.label != "").sum()),
+        "event_used": frame.attrs.get("event_used"),
         "paper_codes": paper_codes, "start_row": first, "stop_row": first + len(frame),
         "raw_start": pd.Timestamp(times[0]).isoformat(), "raw_end": pd.Timestamp(times[-1]).isoformat(),
         "warnings": notes,
