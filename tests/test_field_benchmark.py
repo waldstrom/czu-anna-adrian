@@ -26,6 +26,8 @@ def _wait(client, timeout=320):
 
 def test_real_cpu_benchmark_reports_workloads_without_altering_history(client, monkeypatch):
     monkeypatch.setenv("DEER_STUDIO_PROFILE", "cpu")
+    # Keep the full study-sized workload but share CPU fairly with other tests.
+    monkeypatch.setenv("LOKY_MAX_CPU_COUNT", "2")
     assert _ok(client.get(URL))["status"] == "idle"
     assert client.post(URL, headers={"X-Studio-Token": ""}).status_code == 403
     source = upload(client)
@@ -114,6 +116,7 @@ def test_cuda_failure_keeps_cpu_results_and_records_the_failed_stage(tmp_path, m
     # Simulate a driver failure with a visible GPU and a smaller second fit.
     monkeypatch.setattr(benchmark, "FIT_ROWS", 1024)
     monkeypatch.setattr(benchmark, "ROUNDS", 2)
+    monkeypatch.setenv("LOKY_MAX_CPU_COUNT", "2")
     monkeypatch.setenv("DEER_STUDIO_PROFILE", "cuda")
     inventory = field_engine.hardware()
     inventory["gpus"] = ["Test GPU"]

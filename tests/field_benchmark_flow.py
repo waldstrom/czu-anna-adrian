@@ -49,7 +49,10 @@ def check_benchmark(page, url):
         row = cpu[stage]
         assert row["status"] == "completed" and row["ms"] > 0 and row["per_second"] > 0
         displayed = locate(f"[data-stage={stage}][data-device=cpu]")
-        assert displayed.is_visible() and any(c.isdigit() for c in displayed.inner_text()), stage
+        assert displayed.is_visible(), stage
+        cells = displayed.locator("td").all_inner_texts()
+        assert cells[1] == page.evaluate("ms => elapsedBenchmark(ms)", row["ms"])
+        assert cells[2] == page.evaluate("t => fmt(t.per_second) + ' ' + t.unit + '/s'", row)
     assert cpu["fit"]["count"] >= 80000 and report["workload"]["rounds"] >= 200
     assert page.evaluate("state.hardware.benchmark_ms.cpu") == cpu["fit"]["ms"]
     assert not page.evaluate("state.history.jobs.length")

@@ -33,7 +33,7 @@ def new_report():
         ("features", "Feature extraction", "One-second windows with motion and temporal context."),
         ("inference", "Model inference", "Median of three warm Motion passes including imputation and matrix transfer."),
         ("pipeline", "Apply model", "From the prepared table through features, predictions, activity index and CSVs."),
-        ("fit", "Model training", "One multiclass XGBoost fit with median imputation, without validation."),
+        ("fit", "Model training", f"One multiclass XGBoost fit with median imputation, depth {DEPTH}, no validation."),
     ]
     tests = [dict(id=key, name=name, device=device, status="pending", detail=detail,
                   ms=None, count=None, unit="samples" if key == "prepare" else "windows",
@@ -42,8 +42,8 @@ def new_report():
              if device == "cpu" or key in ("inference", "fit")]
     workload = dict(source=SOURCE, model=MODEL, samples=None, windows=None, features=None,
                     classes=None, model_rounds=None, fit_windows=FIT_ROWS, rounds=ROUNDS,
-                    depth=DEPTH, threads=min(8, cpu_count()),
-                    fit_data="Speed test only. Large inference and training reuse DT1 feature rows sampled "
+                    depth=DEPTH, threads=min(8, cpu_count()), seed=42, learning_rate=.1,
+                    fit_data="Large inference and training reuse DT1 feature rows sampled "
                              "with replacement. Training labels are drawn from Motion model probabilities.")
     return dict(status="running", stage="Detecting hardware", elapsed_s=0., error=None,
                 hardware=None, workload=workload, tests=tests)
@@ -52,7 +52,7 @@ def new_report():
 def _finish(report, status, message=None):
     for test in report["tests"]:
         if test["status"] == "running":
-            test.update(status="failed" if status == "failed" else "skipped", detail=message or "Stopped.")
+            test.update(status=status, detail=message or "Stopped.")
         elif test["status"] == "pending":
             test.update(status="skipped", detail="Not run.")
     report.update(status=status, stage=status.capitalize(), error=message)
@@ -62,11 +62,14 @@ def run_suite(report, update, workdir):
     """Exercise the same reader, feature, XGBoost and export paths as field jobs."""
     import numpy as np
     import pandas as pd
+    import xgboost as xgb
     from . import field_engine as engine
     from .field_api import prepare, _study_recording
 
     started = perf_counter()
     workload = report["workload"]
+    workload["xgboost_version"] = xgb.__version__
+
     def send():
         report["elapsed_s"] = round(perf_counter() - started, 2)
         update(report)
@@ -95,7 +98,7 @@ def run_suite(report, update, workdir):
         return result
 
     def prepare_input():
-        source, _ = _study_recording(Path(SOURCE).stem)
+        source, workload["source_sha256"] = _study_recording(Path(SOURCE).stem)
         return prepare(source, SOURCE, workdir, None, True, 0, None, False)
 
     def pipeline():
@@ -125,6 +128,7 @@ def run_suite(report, update, workdir):
             model = engine._fit(X, labels, params)
             if len(model["classes"]) != len(classes) or model["booster"].num_boosted_rounds() != ROUNDS:
                 raise ValueError("Incomplete XGBoost benchmark fit.")
+
         measure("fit", fit, len(X), device=device)
         return labels
 
@@ -153,9 +157,9 @@ def run_suite(report, update, workdir):
         report["stage"] = "Building the large benchmark matrix"
         send()
         params = dict(device="cpu", nthread=workload["threads"], rounds=ROUNDS, max_depth=DEPTH,
-                      seed=42, tree_method="hist", learning_rate=.1)
+                      seed=workload["seed"], tree_method="hist", learning_rate=workload["learning_rate"])
         engine._training_limit(FIT_ROWS, batch.X.shape[1], len(classes), params, workdir)
-        rng = np.random.default_rng(42)
+        rng = np.random.default_rng(workload["seed"])
         X = batch.X.iloc[rng.integers(len(batch.X), size=FIT_ROWS)].reset_index(drop=True)
         cpu_labels = run_device(params)
         if gpu:
@@ -216,11 +220,13 @@ class Benchmark:
                 self.scratch = tempfile.TemporaryDirectory(prefix="benchmark-", dir=self.desktop.jobs.parent)
                 self.path = Path(self.scratch.name)
                 with (self.path / "worker.log").open("wb") as log:
+                    # Do not spin on OpenMP barriers on a shared workstation.
+                    env = dict(os.environ, PYTHONIOENCODING="utf-8", OPENBLAS_NUM_THREADS="1",
+                               MKL_NUM_THREADS="1", OMP_NUM_THREADS=str(self.result["workload"]["threads"]))
+                    env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
                     self.process = subprocess.Popen(
                         [sys.executable, "-m", "validation_studio.field_benchmark", str(self.path.resolve())],
-                        cwd=Path(__file__).resolve().parents[1], stdout=log, stderr=subprocess.STDOUT,
-                        env=dict(os.environ, PYTHONIOENCODING="utf-8", OPENBLAS_NUM_THREADS="1",
-                                 MKL_NUM_THREADS="1", OMP_NUM_THREADS=str(self.result["workload"]["threads"])))
+                        cwd=Path(__file__).resolve().parents[1], stdout=log, stderr=subprocess.STDOUT, env=env)
                 self.monitor = threading.Thread(target=self._watch, name="hardware-benchmark", daemon=True)
                 self.monitor.start()
             except (OSError, RuntimeError) as exc:
@@ -256,8 +262,10 @@ class Benchmark:
                 elif self.process.returncode or self.result["status"] == "running":
                     detail = (self.path / "worker.log").read_text(encoding="utf-8", errors="replace")[-400:]
                     _finish(self.result, "failed", detail.strip() or "The benchmark process stopped unexpectedly.")
-                self.result["elapsed_s"] = self.elapsed()
+            except OSError as exc:
+                _finish(self.result, "failed", f"Cannot read the benchmark results. {exc}")
             finally:
+                self.result["elapsed_s"] = self.elapsed()
                 self._release()
 
     def stop(self):
