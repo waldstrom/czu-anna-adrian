@@ -320,7 +320,6 @@ class RecordingNavigator {
     const label = state.interval ? "Run interval" : "Run inference";
     const runButton = $('.picker [data-action="run"]');
     if (runButton) {
-      runButton.disabled = invalid;
       runButton.innerHTML = icon("play") + label;
     }
     this.root.querySelectorAll('[data-navigate="run"],[data-navigate="inspect"],[data-navigate="zoom"]').forEach(b => {
@@ -332,6 +331,8 @@ class RecordingNavigator {
     summary.textContent = invalid ? "Choose at least 1 s inside the imported recording." :
       spanText(stop-start) + (state.interval ? " selected" : " · all rows");
     this.highlight(invalid ? null : state.interval);
+    syncRunButtons();
+    syncQueueSelection();
   }
   highlight(range) {
     for (const el of this.root.querySelectorAll(".nav-brush")) {

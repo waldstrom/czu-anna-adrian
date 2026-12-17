@@ -412,7 +412,7 @@ function inferenceHistory() {
 }
 function inference() {
   if (state.scope === "custom" && sample())
-    return `${inferenceHistory()}<section class="panel">${modelPanel()}<p>Import a recording to start. You can include observations for a label comparison.</p>
+    return `${inferenceHistory()}${queuePanel()}<section class="panel">${modelPanel()}<p>Import a recording to start. You can include observations for a label comparison.</p>
       ${button("upload", "Files or folder", "folder", "primary")}</section>`;
   const live = state.active?.mode === "inference" ? state.active : null;
   const job = live || state.view;
@@ -424,7 +424,7 @@ function inference() {
   const trace = job?.segment?.trace || job?.trace || state.sourceTrace || state.preview.trace;
   return `${inferenceHistory()}<div class="row intro"><h2>Recording &amp; model</h2><div class="actions">
     ${result ? button("export", "Export results", "down") : ""}${button("upload", "Files or folder", "folder")}</div></div>
-    ${importNote()}${configPanel()}${signalChoice()}${referenceInput()}${mappingAudit()}
+    ${importNote()}${configPanel()}${signalChoice()}${referenceInput()}${mappingAudit()}${queuePanel()}
     ${state.scope === "custom" ? `<div class="row note">${button("test-selected", "Replace with independent recordings", "folder", "text")}${button("clear-ranges", "Clear selection", "x", "text")}</div>` :
       `<p class="micro"><a href="#method">Training details</a> · <a href="#paper" data-model="${state.model}">Held-out evaluation</a> · Pre-trained weights are fixed.</p>`}
     ${reusingTraining() ? '<p class="import-note attention">This selection includes data from the last training run. Use independent animals to measure transfer. Importing new recordings here replaces the training selection and its labels.</p>' : ""}
@@ -632,7 +632,7 @@ function setup() {
     </section>`;
 }
 function historyPage() {
-  return `<section class="panel"><h2>Analyses</h2>
+  return `${queuePanel()}<section class="panel"><h2>Analyses</h2>
     ${
       state.history.jobs.length
         ? table(
@@ -687,6 +687,7 @@ async function prepareTime() {
   }
 }
 async function run() {
+  if (queueBusy()) throw Error("Finish or cancel the current batch in Run history first.");
   if (state.active || state.importing) throw Error("Wait for the current import or analysis to finish.");
   if ($("#time-panel") && state.navigator?.invalid) throw Error("Check the start and end of the interval.");
   state.importing = { starting: true };
@@ -801,7 +802,8 @@ async function openRun(id) {
 async function restoreJob(job) {
   const id = job.id;
   const spec = await api("field/jobs/" + id + "/files/request.json");
-  const present = spec.ranges.every((r) => state.history.sources.some((s) => s.id === r.source));
+  const available = new Set(state.history.sources.map(s => s.id));
+  const present = spec.ranges.every(r => available.has(r.source));
   if (!present) {
     dialog(
       "Archived results",
@@ -812,7 +814,6 @@ async function restoreJob(job) {
   }
   // Fetch before replacing the selection so a missing file cannot mix two runs.
   const preview = job.mode === "inference" && !job.result.activity;
-  const available = new Set(state.history.sources.map(s => s.id));
   const ranges = spec.selection?.every(r => available.has(r.source)) ? spec.selection : spec.ranges;
   const [sourceTrace, trace, segment] = await Promise.all([
     api("field/sources/" + ranges[0].source + "/trace.json"),
@@ -844,6 +845,15 @@ async function restoreJob(job) {
     Object.assign(state.train, spec.options);
   }
   return true;
+}
+function syncRunButtons() {
+  const busy = !!(queueBusy() || state.active || state.importing);
+  const invalid = !!($("#time-panel") && state.navigator?.invalid);
+  for (const b of $$('#step-content [data-action="run"], #time-panel [data-navigate="run"]')) {
+    b.disabled = busy || invalid || (state.page === "training" && sample());
+    b.title = queueBusy() ? "Finish or cancel the current batch in Run history first." : "";
+  }
+  for (const b of $$('#step-content [data-action^="delete-"]')) b.disabled = busy;
 }
 function render() {
   const hash = location.hash.slice(1),
@@ -879,7 +889,7 @@ function render() {
   $("#step-content").innerHTML = blocked
     ? '<p>Wait for the current import or analysis to finish before switching workspaces.</p>'
     : { models: startPage, method: studyTraining, inference, predict: inference, training, evaluation, paper, setup, history: historyPage }[page]();
-  if (!blocked && page === "training" && sample()) $('[data-action="run"]').disabled = true;
+  syncRunButtons();
   if ($("#study-model") && (state.active || state.importing)) $("#study-model").disabled = true;
   if ($(".gear")) {
     $(".gear").setAttribute("aria-label", "Inference settings");
@@ -1164,7 +1174,8 @@ async function init() {
       log(h.detail);
     })
     .catch(error);
-  state.active = history.jobs.find(active);
+  initQueue();
+  state.active = history.jobs.find(j => active(j) && !j.batch_id);
   if (state.active) {
     const config = await api("field/jobs/" + state.active.id + "/files/request.json");
     const page = jobPage(state.active);
