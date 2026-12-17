@@ -15,6 +15,7 @@ import tempfile
 import threading
 from typing import Literal
 import uuid
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -109,6 +110,51 @@ def _send(root, name, allowed):
     if name not in allowed or not (root / name).is_file() or (root / name).is_symlink():
         raise HTTPException(404, "Unknown file or incomplete analysis.")
     return FileResponse(root / name, filename=name)
+
+
+def _batch_zip(stream, jobs, batch, kind):
+    """Archive complete outputs from one snapshot, including a record of omissions."""
+    from .field_ethogram import codebook, write_ethograms
+    # The queue returns detached records. No lock is held while compressing.
+    with ZipFile(stream, "w", ZIP_DEFLATED, compresslevel=1) as archive:
+        for index, item in enumerate(batch["items"], 1):
+            status = item.pop("run", None) or {}
+            if item["status"] != "completed":
+                continue
+            key = item["job"]
+            if (not key or not ID.fullmatch(key) or status.get("batch_id") != batch["id"]
+                    or status.get("status") != "completed"):
+                raise ValueError("A saved batch result is unavailable. Check Run history.")
+            job = jobs / key
+            result = read_json(job / "result.json") or {}
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(item["name"]).stem).strip("-")[:60]
+            folder = f"{index:04d}-{slug}-{key[:8]}/"
+            files = ("predictions.csv", "bouts.csv", "time_budgets.csv") if kind == "csv" else ("bouts.csv",)
+            for filename in files:
+                path = job / "outputs" / filename
+                if (filename not in result.get("files", []) or path.is_symlink() or not path.is_file()
+                        or job.is_symlink() or path.parent.is_symlink()):
+                    raise ValueError(f"Missing {filename} for batch file {index}.")
+                if kind == "csv":
+                    archive.write(path, folder + filename)
+                else:
+                    try:
+                        codebook(result)
+                    except ValueError as exc:
+                        item["export_error"] = str(exc)
+                        continue
+                    write_ethograms(archive, path, result, key, folder=folder)
+                item["folder"] = folder
+        archive.writestr("manifest.json", json.dumps(batch, indent=2, ensure_ascii=False))
+
+
+def _stream_export(stream, filename):
+    length = stream.tell()
+    stream.seek(0)
+    return StreamingResponse(iter(lambda: stream.read(64 * 1024), b""),
+        media_type="application/zip" if filename.endswith(".zip") else "text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(length)},
+        background=BackgroundTask(stream.close))
 
 
 def _study_recording(stem):
@@ -531,6 +577,22 @@ def router(desktop):
     def batch(key: str):
         return desktop.queue.get(key)
 
+    @api.get("/batches/{key}/export/{kind}")
+    def batch_export(key: str, kind: Literal["csv", "ddmt"]):
+        snapshot = desktop.queue.get(key)
+        if not any(i["status"] == "completed" for i in snapshot["items"]):
+            raise HTTPException(409, "Wait for the first completed recording.")
+        stream = tempfile.SpooledTemporaryFile(max_size=2**20, dir=jobs)
+        try:
+            _batch_zip(stream, jobs, snapshot, kind)
+            return _stream_export(stream, f"batch-{key[:8]}-{kind}.zip")
+        except (ValueError, KeyError, TypeError, OverflowError, csv.Error, OSError) as exc:
+            stream.close()
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                raise HTTPException(507, "Free disk space for the batch archive.") from exc
+            detail = str(exc) if isinstance(exc, ValueError) else "Cannot read the saved batch outputs."
+            raise HTTPException(422, detail) from exc
+
     @api.post("/batches/{key}/{action}")
     def change_batch(key: str, action: Literal["pause", "resume", "retry", "cancel"], item: int | None = None):
         return desktop.queue.change(key, action, item)
@@ -633,18 +695,13 @@ def router(desktop):
         stream = tempfile.SpooledTemporaryFile(max_size=2**20, dir=job)
         try:
             filename = write_ethograms(stream, path, result, key, session)
-            length = stream.tell()
-            stream.seek(0)
+            return _stream_export(stream, filename)
         except (ValueError, KeyError, TypeError, OverflowError, csv.Error, OSError) as exc:
             stream.close()
             if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
                 raise HTTPException(507, "Free disk space before exporting DDMT files.") from exc
             detail = str(exc) if isinstance(exc, ValueError) else "Cannot read the saved bout table."
             raise HTTPException(422, detail) from exc
-        return StreamingResponse(iter(lambda: stream.read(64 * 1024), b""),
-            media_type="application/zip" if filename.endswith(".zip") else "text/csv",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(length)},
-            background=BackgroundTask(stream.close))
 
     @api.get("/jobs/{key}/comparison")
     def comparison(key: str, session: int | None = None, animal: str | None = None,

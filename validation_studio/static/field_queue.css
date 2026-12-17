@@ -32,6 +32,9 @@
 .queue-state.cancelled { color: #8b4c10; background: #fbf0dc; }
 .queue-state.failed { background: #fcece6; }
 .queue-summary { margin-top: 10px; font-size: 13px; }
+.queue-exports {display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px}
+.queue-exports small {margin-right: auto}
+.queue-exports .download {padding: 5px 10px; min-height: 32px; font-size: 12px}
 .queue-summary progress {
   min-width: 70px;
   flex: 1 0 30%;

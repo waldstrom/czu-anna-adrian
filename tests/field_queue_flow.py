@@ -1,6 +1,7 @@
 """Browser acceptance for the real worker queue. Set STUDIO_QUEUE_FILES=32 for a longer run."""
 import os
 import time
+from zipfile import ZipFile
 
 from field_browser_flow import recording, run_browser
 
@@ -62,6 +63,13 @@ def check_queue(page, url):
     completed = [i["job"] for i in items if i["status"] == "completed"]
     assert len(set(completed)) == size - 1 and len(items) == size
     assert locate("#inference-run option").count() == size
+    for kind, count in [("ddmt", size-1), ("csv", (size-1)*3)]:
+        with page.expect_download() as download:
+            locate(f'.queue-exports [href$="/{kind}"]').click()
+        with ZipFile(download.value.path()) as archive:
+            assert len(archive.namelist()) == count + 1
+            assert "manifest.json" in archive.namelist()
+            assert archive.testzip() is None
     locate('aside a[href="#history"]').click()
     locate(".queue-errors input").check()
     assert locate(".queue-items li:visible").count() == 1

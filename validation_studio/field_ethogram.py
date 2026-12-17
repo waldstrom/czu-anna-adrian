@@ -83,17 +83,19 @@ def _write_session(output, rows, codes):
     return windows, count
 
 
-def write_ethograms(output, path, result, key, session=None):
+def write_ethograms(output, path, result, key, session=None, *, folder=""):
     """Read the full table once, keeping animals and discontinuous sessions in separate files."""
     codes = codebook(result)
     sessions = result.get("sessions") or []
-    bundle = len(sessions) > 1 and session is None
+    # A batch provides its open ZIP and a per-recording folder. Avoid
+    # temporary per-session files and nested archives.
+    bundle = not folder and len(sessions) > 1 and session is None
     base = f"ddmt-{key[:8]}"
     name = base + ".csv"
     total = count = 0
     groups = 0
     with path.open(encoding="utf-8", newline="") as source, (
-        ZipFile(output, "w", ZIP_DEFLATED, compresslevel=1) if bundle else nullcontext()
+        ZipFile(output, "w", ZIP_DEFLATED, compresslevel=1) if bundle else nullcontext(output if folder else None)
     ) as archive:
         for index, ((animal, recording), rows) in enumerate(
                 groupby(csv.DictReader(source), itemgetter("animal_id", "session"))):
@@ -109,7 +111,7 @@ def write_ethograms(output, path, result, key, session=None):
             if sessions:
                 slug = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{animal}-{recording}").strip("-")[:90]
                 name = f"{base}-{index + 1:03d}-{slug}.csv"
-            with archive.open(name, "w") if bundle else nullcontext(output) as target:
+            with archive.open(folder + name, "w", force_zip64=True) if archive else nullcontext(output) as target:
                 seconds, bouts = _write_session(target, rows, codes)
             if sessions and seconds != sessions[index]["windows"]:
                 raise ValueError("Incomplete bout table for this recording.")

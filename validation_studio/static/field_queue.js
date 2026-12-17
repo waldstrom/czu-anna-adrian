@@ -133,6 +133,11 @@ function batchRows(b, history, busy) {
       <progress max="${n}" value="${done}" aria-label="Files processed"></progress>
       <strong>${fmt(done)} / ${fmt(n)}</strong><small>${text}</small>
     </div>
+    ${counts.completed ? `<div class="queue-exports">
+        <small>${fmt(counts.completed)} completed · see manifest for omissions</small>
+        <a class="download" download href="/api/field/batches/${b.id}/export/ddmt">${icon("down")}DDMT ZIP</a>
+        <a class="download" download href="/api/field/batches/${b.id}/export/csv">${icon("down")}CSVs ZIP</a>
+      </div>` : ""}
     ${running ? `<div class="queue-active">${esc(running.name)}<small id="queue-progress">${esc(queueUI.progress)}</small></div>` : ""}
     ${b.status === "paused" ? "<small>Resume this batch to continue. Cancel remaining files to free the queue for a different analysis.</small>" : ""}
     <details ${details ? "open" : ""}><summary>Files &amp; results · ${date(b.created)} · ${esc(b.id.slice(0,7))}</summary>

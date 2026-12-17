@@ -1,9 +1,12 @@
 """Desktop inference queues survive individual worker failures and application restarts."""
 from contextlib import contextmanager
+from io import BytesIO
+import json
 from pathlib import Path
 import subprocess
 import time
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
@@ -70,13 +73,31 @@ def test_queue_continues_after_failed_inference_and_retries_only_that_file(clien
     for key in ("device", "threshold", "vedba_source"):
         assert request["options"][key] == OPTIONS[key]
     assert request["options"]["interval"] == interval
-    assert client.get(job_url + "/ethogram").status_code == 200
+    ddmt = client.get(job_url + "/ethogram")
+    assert ddmt.status_code == 200
+    with ZipFile(BytesIO(client.get(url + "/export/ddmt").content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["items"][0]["error"] == broken["error"]
+        assert "folder" not in manifest["items"][0]
+        names = [n for n in archive.namelist() if n.endswith(".csv")]
+        assert len(names) == 1 and names[0].startswith(manifest["items"][1]["folder"])
+        assert archive.read(names[0]) == ddmt.content
 
     table.write_bytes(original)
     _ok(client.post(url + "/retry"))
     retried, kept = _wait(client, url, "completed")["items"]
     assert retried["attempts"] == 2 and retried["job"] != broken["job"]
     assert kept["attempts"] == 1 and kept["job"] == success["job"]
+    with ZipFile(BytesIO(client.get(url + "/export/csv").content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert len(archive.namelist()) == 7
+        for item in manifest["items"]:
+            assert item["status"] == "completed"
+            for name in ["predictions.csv", "bouts.csv", "time_budgets.csv"]:
+                original = client.get(f"{API}/jobs/{item['job']}/files/{name}")
+                assert original.status_code == 200
+                assert archive.read(item["folder"] + name) == original.content
+    assert client.get(url + "/export/other").status_code == 422
     history = _ok(client.get(f"{API}/history"))
     assert [b["id"] for b in history["batches"]] == [batch["id"]]
     assert {j["id"] for j in history["jobs"]} == {item["job"] for item in (broken, retried, kept)}
