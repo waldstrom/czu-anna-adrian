@@ -6,11 +6,12 @@ from math import ceil
 
 import numpy as np
 
-from .field_jobs import ID, MAX_RANGES, frames
-from .field_timeline import MS, _samples
+from .field_jobs import ID, MAX_BATCH_RANGES, frames
+from .field_timeline import MS, _samples, coverage_rows
 from .runtime import read_json
 
 DAY = 86_400_000  # Logger milliseconds. No browser time zone or DST correction.
+SIGNAL_FIELDS = ("sum_vedba", "peak_vedba", "sum_ddmt", "peak_ddmt")
 
 
 def _index(directory, name):
@@ -65,9 +66,16 @@ def _summary():
 
 
 def _totals(folder, entry, info, last):
+    deferred = info.get("deferred")
     if entry.first == 1 and last == info["source_rows"]:
         minute = _index(folder / entry.source, "minutes.npy")
-        t, n, labelled, calc, peak, ddmt, high = minute.T
+        if deferred:
+            t, n, labelled = minute.T
+        else:
+            t, n, labelled, calc, peak, ddmt, high = minute.T
+    elif deferred:
+        t, labelled = coverage_rows(folder / entry.source, info, entry.first, last)
+        n = None
     else:
         # A manual row cut can change the resampling grid and edge filters.
         # Reuse the same partial preparation as the finer timeline views.
@@ -84,6 +92,8 @@ def _totals(folder, entry, info, last):
         row = totals[int(days[a])]
         row["samples"] += int(n[a:b].sum() if n is not None else b - a)
         row["labelled"] += int(labelled[a:b].sum())
+        if deferred:
+            continue
         row["sum_vedba"] += float(calc[a:b].sum())
         row["peak_vedba"] = max(row["peak_vedba"], float(peak[a:b].max()))
         row["sum_ddmt"] += float(ddmt[a:b].sum())
@@ -103,12 +113,14 @@ def _combine(dest, item):
 def recording_calendar(folder, entries):
     """Summarise selected ranges per occupied date and original recording.
 
-    Signal statistics count prepared samples. Seconds estimate recorded time
-    using the median final sampling period, with each session counted separately.
+    Signal statistics count prepared samples. Deferred sources show raw sample
+    and label coverage. Seconds estimate the duration of each individual session
+    using the median interval for its final sample.
     """
-    if not 1 <= len(entries) <= MAX_RANGES:
-        raise ValueError(f"Select 1–{MAX_RANGES:,} recording ranges.")
+    if not 1 <= len(entries) <= MAX_BATCH_RANGES:
+        raise ValueError(f"Select 1–{MAX_BATCH_RANGES:,} recording ranges.")
     files = defaultdict(dict)
+    deferred = False
     for entry in entries:
         if not ID.fullmatch(entry.source):
             raise ValueError("Invalid recording reference.")
@@ -116,6 +128,7 @@ def recording_calendar(folder, entries):
         info = read_json(directory / "source.json")
         if not info or not info.get("clock_sha256"):
             raise ValueError("Re-import this recording to build its time index.")
+        deferred |= bool(info.get("deferred"))
         last = entry.last or info["source_rows"]
         if not 1 <= entry.first <= last <= info["source_rows"]:
             raise ValueError("Check the first and last rows of the recording.")
@@ -136,6 +149,8 @@ def recording_calendar(folder, entries):
             if "start" not in row:
                 raise ValueError("Recording clock and calendar disagree. Re-import the recording.")
             item = files[day].setdefault(key, {"id": key, "spans": []})
+            if info.get("deferred"):
+                item["deferred"] = True
             item["spans"].extend(row["spans"])
             _combine(item, row)
 
@@ -147,7 +162,15 @@ def recording_calendar(folder, entries):
             if len(spans) > 1:
                 item["spans"] = spans
             _combine(row, item)
+            if item.get("deferred"):
+                row["deferred"] = True
+                for key in SIGNAL_FIELDS:
+                    item[key] = None
+        if row.get("deferred"):
+            for key in SIGNAL_FIELDS:
+                row[key] = None
         days.append(row)
     if not days:
         raise ValueError("No samples in the selected ranges.")
-    return dict(start=days[0]["start"], stop=days[-1]["stop"], days=days)
+    return dict(start=days[0]["start"], stop=days[-1]["stop"], days=days,
+                **({"deferred": True, "coverage_only": True} if deferred else {}))

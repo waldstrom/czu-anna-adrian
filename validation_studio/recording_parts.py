@@ -179,7 +179,7 @@ def _ranges(first, last, limit, rate):
 
 
 def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare, *,
-                  source_sha256=None, progress=None):
+                  source_sha256=None, progress=None, target_rows=None):
     """Stage one upload. Publish its prepared directories only after all succeed."""
     path, sources = Path(path), Path(sources)
     size = path.stat().st_size
@@ -240,7 +240,7 @@ def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare,
                 progress({"rows": source_rows, "total_rows": total_rows or source_rows, "parts": len(infos)})
 
         limit = rec.MAX_ROWS
-        if size <= rec.MAX_FILE_BYTES and (stop is None or stop - start <= limit):
+        if target_rows is None and size <= rec.MAX_FILE_BYTES and (stop is None or stop - start <= limit):
             try:
                 save(start, stop)
             except rec.PartLimitError as exc:
@@ -258,6 +258,12 @@ def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare,
             total_rows = last - start
             if progress:
                 progress({"rows": 0, "total_rows": total_rows, "parts": 0})
+            if target_rows is not None and not binary:
+                # Bound the first sensor preparation before live scores. Grow
+                # parts for very long recordings to preserve the full capacity.
+                if rate and rate < 9:
+                    target_rows = int(target_rows * rate / 10)
+                limit = min(limit, max(target_rows, math.ceil(total_rows / MAX_PARTS)))
             if rate is not None and rate < 9:
                 limit = min(limit, int(rec.MAX_ROWS * rate / 10))
             target = rate if rate and 9 <= rate <= 11 else 10
