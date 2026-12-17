@@ -21,6 +21,8 @@ For the bundled example, choose **Explore by time**. After import, the calendar 
 
 Compare **Sample count** and **Embedded label coverage**, the fraction of samples with an embedded label. These use source rows for indexed files and prepared samples for fully prepared files. Separate observation CSVs do not contribute. When all files are fully prepared, you can also compare mean and peak VeDBA in g. The scale adjusts to the view.
 
+For indexed files, **Preview VeDBA** opens a curve for the first 15 minutes of the selection or the whole selection if shorter. Choose mean or peak and zoom to inspect the signal. Studio reads only the preview interval, checks the chosen channels and uses the selected VeDBA source. Previews are limited to one hour, 200,000 source rows and 64 intersecting ranges. A wider view returns to sample counts. Previewing does not change the interval for the next model run.
+
 - **Calendar** shows a month at a time. Select a day or jump to a date.
 - **Daily rows** aligns up to 14 days in 15-minute bins. Drag across one or several rows to include an overnight interval.
 - **Curve** adjusts the bin width as you zoom. Use +, − or Ctrl while scrolling. Drag across the curve and choose **Zoom to selection** for a closer look.

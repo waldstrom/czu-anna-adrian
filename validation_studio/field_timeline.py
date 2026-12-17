@@ -163,8 +163,8 @@ def time_ranges(folder, entries, interval):
     return result
 
 
-def recording_profile(folder, entries, start, stop, step, vedba_source):
-    """Binned coverage, including signals when every part has been prepared."""
+def recording_profile(folder, entries, start, stop, step, vedba_source, *, preview_signal=False):
+    """Binned coverage with opt-in, bounded signal previews for indexed files."""
     from .field_jobs import ID, MAX_BATCH_RANGES
     length = (stop - start + step - 1) // step
     if not 1 <= length <= MAX_BINS or not 1 <= len(entries) <= MAX_BATCH_RANGES:
@@ -172,20 +172,31 @@ def recording_profile(folder, entries, start, stop, step, vedba_source):
     counts, labelled, total, peaks = np.zeros((4, length))
     supplied = vedba_source == "ddmt"
     deferred = False
-    for entry in entries:
-        if not ID.fullmatch(entry.source):
+    if preview_signal:
+        # Crop by the original logger clock before decoding any sensor values.
+        # A time cap alone would be unbounded with many overlapping animals.
+        if stop - start > 60 * MINUTE:
+            raise ValueError("Zoom to one hour or less before previewing VeDBA.")
+        requested = time_ranges(folder, [e.model_dump() for e in entries], {"start": start, "stop": stop})
+        if sum(r["last"] - r["first"] + 1 for r in requested) > 200_000 or len(requested) > 64:
+            raise ValueError("Zoom in or select fewer files to preview up to 200,000 samples in 64 ranges.")
+    else:
+        requested = (e.model_dump() for e in entries)
+    for item in requested:
+        source = item["source"]
+        if not ID.fullmatch(source):
             raise ValueError("Invalid recording reference.")
-        directory = folder / entry.source
+        directory = folder / source
         info = read_json(directory / "source.json")
         if not info or not info.get("clock_sha256"):
             raise ValueError("Re-import this recording to build its time index.")
-        first, last = entry.first, entry.last or info["source_rows"]
+        first, last = item["first"], item["last"] or info["source_rows"]
         if not 1 <= first <= last <= info["source_rows"]:
             raise ValueError("Invalid preview row selection.")
-        deferred |= bool(info.get("deferred"))
+        deferred |= bool(info.get("deferred")) and not preview_signal
         if info["clock_start"] >= stop or info["clock_end"] < start:
             continue
-        if info.get("deferred"):
+        if info.get("deferred") and not preview_signal:
             if first == 1 and last == info["source_rows"] and not (start % MINUTE or step % MINUTE or stop % MINUTE):
                 t, n, marked = np.load(directory / "minutes.npy", mmap_mode="r", allow_pickle=False).T
             else:
@@ -198,10 +209,10 @@ def recording_profile(folder, entries, start, stop, step, vedba_source):
             continue
         if supplied and not info.get("ddmt_available"):
             raise ValueError("This recording does not have a usable VeDBA column.")
-        if first != 1 or last != info["source_rows"]:
+        if info.get("deferred") or first != 1 or last != info["source_rows"]:
             # Match the same raw-row and resampling policy as a partial job.
             from .field_jobs import frames
-            subset = [{**entry.model_dump(), "last": last, "input": info}]
+            subset = [{**item, "last": last, "input": info}]
             frame = next(frames(folder, subset, lambda _: None, inference=True))
         elif not (start % MINUTE or step % MINUTE or stop % MINUTE):
             minute = np.load(directory / "minutes.npy", mmap_mode="r", allow_pickle=False)
@@ -219,6 +230,8 @@ def recording_profile(folder, entries, start, stop, step, vedba_source):
             frame = pd.read_parquet(directory / "samples.parquet", columns=columns,
                                     filters=[("timestamp", ">=", pd.Timestamp(start, unit="ms")),
                                              ("timestamp", "<", pd.Timestamp(stop, unit="ms"))])
+        if supplied and "vedba_ddmt" not in frame:
+            raise ValueError("Missing or invalid DDMT VeDBA in this interval. Inspect the source or recalculate VeDBA.")
         ms, calc, original, marked = _samples(frame)
         mask = (ms >= start) & (ms < stop)
         ix = (ms[mask] - start) // step

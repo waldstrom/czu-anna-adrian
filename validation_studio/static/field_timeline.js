@@ -69,6 +69,7 @@ class RecordingNavigator {
       this.right = Math.max(...this.sessions.map(s => localClock(s.start) + Math.ceil(s.seconds*1000)));
     }
     this.focus = this.left;
+    this.preview = false;
     this.mode = !this.predictions ? "calendar" : this.right - this.left > DAY_MS ? "rows" : "curve";
     this.metric = this.predictions ? "dominant" : "duration";
     this.fullCurve();
@@ -146,6 +147,8 @@ class RecordingNavigator {
     const raw = Math.max(1000, Math.ceil((this.b - this.a) / 550));
     const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400];
     const step = 1000 * (steps.find(s => s * 1000 >= raw) || Math.ceil(raw / DAY_MS) * 86400);
+    // A requested signal preview must never decode rows just outside the crop.
+    if (this.preview) return [this.a, this.b, step];
     // Keep the prediction grid aligned with a fractional session start at
     // maximum zoom. Large views align to the minute and five-minute indexes.
     if (step === 1000) {
@@ -166,19 +169,28 @@ class RecordingNavigator {
           this.metric = this.deferred ? "samples" : "mean";
       }
       const [start, stop, step] = this.geometry();
+      this.preview = this.preview && this.mode === "curve" && stop - start <= HOUR_MS;
+      if (this.deferred && !this.preview && ["mean","peak"].includes(this.metric)) this.metric = "samples";
       const params = { start, stop, step };
       if (this.session !== "") params.session = this.session;
       const report = this.predictions
         ? await api(`field/jobs/${this.id}/profile?${new URLSearchParams(params)}`)
         : this.mode === "calendar" ? this.calendarReport(start, stop)
-        : await api("field/timeline", "POST", { start, stop, step, ranges: state.ranges, vedba_source: this.source });
+        : await api("field/timeline", "POST", { start, stop, step, ranges: state.ranges,
+            vedba_source: this.source, preview_signal: this.preview });
       if (seq !== this.seq || !root.isConnected) return;
       Object.assign(this, { report, start, stop, step, loading: false });
       this.bins = new Map(report.bins.map(row => [row[0], row]));
       this.draw();
     } catch (e) {
-      if (root.isConnected && seq === this.seq)
-        root.innerHTML = `<p role="alert">${esc(e.message)}</p>`;
+      if (root.isConnected && seq === this.seq) {
+        if (this.preview) {
+          this.preview = false;
+          this.metric = "samples";
+          await this.load();
+          if (root.isConnected) error(e);
+        } else root.innerHTML = `<p role="alert">${esc(e.message)}</p>`;
+      }
     } finally {
       if (seq === this.seq) root.removeAttribute("aria-busy");
     }
@@ -187,7 +199,7 @@ class RecordingNavigator {
     if (!this.predictions)
       return [...(this.mode === "calendar" ? [["duration","Recorded time"]] : []),
         ["samples","Sample count"],
-        ...(this.deferred ? [] : [["mean", "Mean VeDBA · g"], ["peak", "Peak VeDBA · g"]]),
+        ...(this.deferred && !this.preview ? [] : [["mean", "Mean VeDBA · g"], ["peak", "Peak VeDBA · g"]]),
         ["labels", "Embedded label coverage"]];
     return [["dominant", "Dominant behaviour"], ["confidence", "Mean confidence"], ["matched", "Observation coverage"],
       ["disagree", "Disagreement rate"], ...Object.keys(state.view.result.counts).sort().map(l => ["class:" + l, l + " · share"])];
@@ -312,7 +324,7 @@ class RecordingNavigator {
          <span>${esc(this.scale)}</span>`;
     const text = this.predictions
       ? `${fmt(r.windows)} predicted seconds · ${fmt(r.matched)} comparable · ${fmt(r.disagree)} disagreements`
-      : `${cal ? "This month · " : ""}${fmt(r.samples)} samples · ${fmt(r.labelled)} with embedded labels · ${this.deferred ? "Clock index · sensor values checked at inference" : (this.source === "ddmt" ? "DDMT" : "calculated") + " VeDBA"}`;
+      : `${cal ? "This month · " : ""}${fmt(r.samples)} samples · ${fmt(r.labelled)} with embedded labels · ${this.deferred && !this.preview ? "Clock index · sensor values checked at inference" : (this.source === "ddmt" ? "DDMT" : "calculated") + " VeDBA"}`;
     this.root.innerHTML = `<div class="row"><div><h2>${planning ? fmt(this.coverage.days.length) + " recorded day" + (this.coverage.days.length === 1 ? "" : "s") : "Time explorer"}</h2>
       <small>${clockLabel(this.left)} – ${clockLabel(this.right)} · ${spanText(this.right-this.left)} elapsed</small></div>
       <div class="nav-segment">${views.map(([key,label]) => button(key,label,false,key === this.mode)).join("")}</div></div>
@@ -357,10 +369,12 @@ class RecordingNavigator {
       <div class="nav-fields">${field("start","Start · logger time",start)}${field("stop","End · excluded",stop)}
         <div class="nav-selection"></div></div>
       <div class="nav-presets">${preset("zoom","Zoom to selection")}
+        ${this.deferred && !this.predictions ? preset("preview","Preview VeDBA") : ""}
         ${this.output ? preset("inspect",this.sessions.length > 1 && this.session === "" ? "Inspect first matching session" : "Inspect predictions") : ""}
         ${this.indexed && this.output ? '<button class="primary" type="button" data-navigate="run">'+icon("play")+'Run inference</button>' : ""}
         <small>${this.indexed ? "Applies to all selected rows across recordings. Only complete seconds are predicted." :
            "Re-import for inference by time."}</small></div>
+      ${this.deferred && !this.predictions ? '<small>Preview reads up to the first 15 min of the selection. Zoom out beyond one hour to return to sample counts.</small>' : ""}
       ${!this.output ? '<div class="nav-matches" aria-live="polite"></div><button type="button" data-navigate="model">Continue to model settings ↓</button>' : ""}`;
     box.querySelectorAll("input").forEach(el => {
       el.oninput = () => {
@@ -400,7 +414,7 @@ class RecordingNavigator {
     if (runButton && batchGroups().length === 1) {
       runButton.innerHTML = icon("play") + label;
     }
-    this.root.querySelectorAll('[data-navigate="run"],[data-navigate="inspect"],[data-navigate="zoom"]').forEach(b => {
+    this.root.querySelectorAll('[data-navigate="run"],[data-navigate="inspect"],[data-navigate="preview"],[data-navigate="zoom"]').forEach(b => {
       b.disabled = invalid;
       if (b.dataset.navigate === "run") b.innerHTML = icon("play") + label;
     });
@@ -472,7 +486,7 @@ class RecordingNavigator {
       : ["samples","mean_vedba_g","peak_vedba_g","labelled_samples",...(this.mode === "calendar" ? ["recorded_seconds","files"] : [])])];
     const rows = this.report.bins.map(([i,...values]) => {
       const t = this.start+i*this.step;
-      return [isoClock(t),isoClock(t+this.step),this.source,...(this.predictions
+      return [isoClock(t),isoClock(Math.min(this.stop,t+this.step)),this.source,...(this.predictions
         ? [this.id,session ? this.session : "all",session?.animal,session?.session,...values.slice(0,6),
            ...labels.map(l => values[6][l] || 0)] : values)];
     });
@@ -518,6 +532,10 @@ class RecordingNavigator {
         this.anchor = null;
         state.interval = null;
         return this.rangeControls();
+      case "preview":
+        this.preview = true;
+        this.metric = "mean";
+        return this.fit(start, Math.min(15 * 60000, stop - start));
       case "zoom":
         if (stop <= this.left || start >= this.right) throw Error("Switch to input signals to zoom outside this run.");
         return this.fit(Math.max(start,this.left),Math.min(stop,this.right)-Math.max(start,this.left));
@@ -544,6 +562,10 @@ class RecordingNavigator {
     };
     $("#nav-metric").onchange = e => {
       this.metric = e.target.value;
+      if (this.preview && !["mean","peak"].includes(this.metric)) {
+        this.preview = false;
+        return this.load();
+      }
       this.draw();
     };
     if ($("#nav-layer")) $("#nav-layer").onchange = e => {

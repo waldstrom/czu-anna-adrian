@@ -57,6 +57,7 @@ class TimeInterval(BaseModel):
 
 class Overview(TimeInterval):
     ranges: list[Range]
+    preview_signal: bool = False
     step: int = Field(ge=1000, le=31_536_000_000)
     vedba_source: Literal["calculated", "ddmt"] = "calculated"
 
@@ -430,7 +431,8 @@ def router(desktop):
     def source_timeline(spec: Overview):
         from .field_timeline import recording_profile
         try:
-            return recording_profile(sources, spec.ranges, spec.start, spec.stop, spec.step, spec.vedba_source)
+            return recording_profile(sources, spec.ranges, spec.start, spec.stop, spec.step, spec.vedba_source,
+                                     preview_signal=spec.preview_signal)
         except (ValueError, OSError) as exc:
             raise HTTPException(422, str(exc)) from exc
 

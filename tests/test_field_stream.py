@@ -55,6 +55,15 @@ def test_manual_ranges_use_raw_clocks_and_labels_without_preparing_ignored_rows(
     start = info["clock_start"]
     applied, = time_ranges(folder, [full[0].model_dump()], {"start": start + 1000, "stop": start + 3000})
     assert (applied["first"], applied["last"]) == (21, 60)
+    preview = recording_profile(folder, full, start + 1000, start + 3000, 1000, "calculated", preview_signal=True)
+    assert preview["samples"] == 20
+    assert all(mean == peak == 0 for _, _, mean, peak, _ in preview["bins"])
+    with pytest.raises(ValueError, match="Invalid or missing acc_x"):
+        recording_profile(folder, full, start, start + 3000, 1000, "calculated", preview_signal=True)
+    with pytest.raises(ValueError, match="one hour"):
+        recording_profile(folder, full, start, start + DAY, DAY, "calculated", preview_signal=True)
+    with pytest.raises(ValueError, match="200,000 samples"):
+        recording_profile(folder, full * 65, start, start + 3000, 1000, "calculated", preview_signal=True)
     (folder / info["id"] / "upload.csv").unlink()
     report = recording_calendar(folder, selected)
     day, = report["days"]

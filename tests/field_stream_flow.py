@@ -61,6 +61,11 @@ def check_stream(page, url):
     q(".nav-curve").wait_for()
     q("#vedba-source").select_option("ddmt")
     q(".nav-month").wait_for()
+    q("[data-navigate=preview]").click()
+    q(".nav-curve").wait_for()
+    assert q("#nav-metric").input_value() == "mean"
+    assert page.evaluate("state.navigator.report.samples") == 9000
+    assert abs(page.evaluate("state.navigator.report.bins[0][2]") - 0.00390625) < 1e-6
     q("[data-navigate=model]").click()
     q("[data-action=run]").click()
     q(".inference-stage").wait_for()
