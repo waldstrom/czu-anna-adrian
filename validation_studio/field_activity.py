@@ -2,10 +2,12 @@
 
 One WAL transaction publishes windows, bouts and signal samples together. The
 browser reads snapshots and never needs to open partially written export files.
-All times stay in integer nanoseconds until the final, session-relative response.
+The curve uses elapsed seconds. Calendar boundaries use integer milliseconds
+on the original logger clock. SQL comparisons stay in integer nanoseconds.
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import closing, contextmanager
 import csv
 import io
@@ -24,6 +26,9 @@ DATABASE = "activity.sqlite3"
 CHANNELS = ["acc_x", "acc_y", "acc_z", "vedba"]
 SAMPLE = np.dtype([("ns", "<i8"), ("values", "<f4", 4)])
 BLOCK = 64  # seconds per summary used only for very wide timeline views
+MILLISECOND = 1_000_000
+PROFILE_NS = 300 * SECOND  # five minutes on the wall clock, independent of session/batch start
+MAX_CLOCK_MS = (2**63 - 1) // MILLISECOND
 
 _SCHEMA = """
 CREATE TABLE sessions (
@@ -38,6 +43,10 @@ CREATE TABLE summaries (
     sid INTEGER, bin INTEGER, start_ns INTEGER, end_ns INTEGER, label TEXT, prediction TEXT,
     confidence REAL, observed TEXT, observation_status TEXT, n INTEGER, PRIMARY KEY (sid, bin)
 ) WITHOUT ROWID;
+CREATE TABLE calendar (
+    sid INTEGER, cell INTEGER, label TEXT, n INTEGER, confidence_sum REAL,
+    matched INTEGER, disagree INTEGER, PRIMARY KEY (sid, cell, label)
+) WITHOUT ROWID;
 CREATE TABLE bouts (
     sid INTEGER, start_ns INTEGER, end_ns INTEGER, label TEXT, confidence REAL,
     PRIMARY KEY (sid, start_ns)
@@ -50,6 +59,24 @@ CREATE TABLE signal (
 ) WITHOUT ROWID;
 CREATE TABLE progress (revision INTEGER);
 INSERT INTO progress VALUES (0);
+"""
+
+# Count the displayed label (including Uncertain). As in the activity lanes,
+# disagreement compares the raw top class to an unambiguous observation.
+_PROFILE_VALUES = """
+    label, COUNT(*), SUM(confidence), SUM(observation_status='matched'),
+    SUM(observation_status='matched' AND observed<>prediction)
+"""
+# SQLite integer division truncates toward zero. Subtract one for a partial
+# cell before the epoch to agree with floor division on the Python side.
+_ADD_PROFILE = f"""
+    INSERT INTO calendar
+    SELECT sid, start_ns/{PROFILE_NS} - (start_ns%{PROFILE_NS}<0) AS cell, {_PROFILE_VALUES}
+    FROM windows WHERE sid=? AND start_ns>=?
+    GROUP BY cell, label
+    ON CONFLICT(sid,cell,label) DO UPDATE SET
+        n=n+excluded.n, confidence_sum=confidence_sum+excluded.confidence_sum,
+        matched=matched+excluded.matched, disagree=disagree+excluded.disagree
 """
 
 # Missing targets (e.g. a gap in a training fold) must never become labelled
@@ -169,6 +196,9 @@ class ActivityStore:
             FROM (SELECT *, 1 AS n FROM windows WHERE sid=? AND start_ns>=?)
             GROUP BY bin
         """, (origin, width, sid, left))
+        # Only rows from this append. A cell straddling a batch boundary
+        # accumulates its new seconds in the same transaction as the windows.
+        self.db.execute(_ADD_PROFILE, (sid, first))
         self.db.execute("""
             INSERT INTO budgets
             SELECT sid, label, COUNT(*) FROM windows WHERE sid=? AND start_ns>=?
@@ -239,6 +269,83 @@ def overview(job):
         return None
 
 
+def _profile_rows(db, sid, left, right, indexed):
+    """Read whole five-minute cells once and count any cut edges exactly."""
+    first = -(-left // PROFILE_NS)
+    after = right // PROFILE_NS
+    if indexed and first < after:
+        yield from db.execute("""
+            SELECT label, SUM(n), SUM(confidence_sum), SUM(matched), SUM(disagree)
+            FROM calendar WHERE sid=? AND cell>=? AND cell<? GROUP BY label
+        """, (sid, first, after))
+        edges = ((left, first * PROFILE_NS), (after * PROFILE_NS, right))
+    else:
+        edges = ((left, right),)
+    for a, b in edges:
+        if a < b:
+            yield from db.execute(f"""
+                SELECT {_PROFILE_VALUES} FROM windows
+                WHERE sid=? AND start_ns>=? AND start_ns<? GROUP BY label
+            """, (sid, a, b))
+
+
+def profile(job, session: int | None, start: int, stop: int, step: int):
+    """Summarise [start, stop) in step-sized bins, all in logger epoch ms.
+
+    Count each one-second prediction by its start. A bin contains its zero-based
+    index, predicted seconds, most frequent displayed label (alphabetical tie
+    break), that label's share, mean confidence, matched seconds, disagreements
+    and seconds by displayed label. Omit empty bins so gaps stay distinguishable.
+    Combining sessions sums their independent seconds even if clocks overlap.
+    """
+    if not -MAX_CLOCK_MS <= start < stop <= MAX_CLOCK_MS or step < 1000:
+        raise ValueError("Choose a valid logger interval and bins of at least one second.")
+    if stop - start > step * MAX_TRACKS:
+        raise ValueError(f"Choose at most {MAX_TRACKS:,} time bins.")
+    if session is not None and not 0 <= session < 2**63:
+        raise ValueError("Unknown activity session.")
+    left, right, width = start * MILLISECOND, stop * MILLISECOND, step * MILLISECOND
+    bins, counts = {}, Counter()
+    with reader(job) as db:
+        revision = _revision(db)
+        # Earlier jobs have a windows table but no calendar index. Their
+        # exact predictions remain usable without migrating the recording.
+        indexed = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='calendar'").fetchone()
+        if session is None:
+            sessions = db.execute("SELECT id,start_ns,end_ns FROM sessions WHERE start_ns<? AND end_ns>?",
+                                  (right, left))
+        else:
+            row = db.execute("SELECT id,start_ns,end_ns FROM sessions WHERE id=?", (session,)).fetchone()
+            if row is None:
+                raise ValueError("Unknown activity session.")
+            sessions = [row]
+        for sid, origin, end in sessions:
+            first = max(0, (origin - left) // width)
+            last = (min(end, right) - 1 - left) // width
+            for i in range(first, last + 1):
+                a = left + i * width
+                b = min(a + width, right)
+                for label, n, score, matched, disagree in _profile_rows(db, sid, a, b, indexed):
+                    if i not in bins:
+                        bins[i] = [i, 0, None, None, 0., 0, 0, Counter()]
+                    cell = bins[i]
+                    cell[1] += n
+                    cell[4] += score
+                    cell[5] += matched
+                    cell[6] += disagree
+                    cell[7][label] += n
+                    counts[label] += n
+    ordered = [bins[i] for i in sorted(bins)]
+    for cell in ordered:
+        histogram = cell[7]
+        top = min(histogram, key=lambda k: (-histogram[k], k))
+        cell[2], cell[3] = top, histogram[top] / cell[1]
+        cell[4] /= cell[1]
+    return dict(session=session, start=start, stop=stop, step=step, revision=revision,
+                bins=ordered, counts=counts, windows=sum(counts.values()),
+                matched=sum(cell[5] for cell in ordered), disagree=sum(cell[6] for cell in ordered))
+
+
 def bounds(db, session, start=0, stop=None):
     """Return the session and the half-open visible interval in nanoseconds."""
     if not 0 <= session <= 2**63-1:
@@ -258,6 +365,46 @@ def bounds(db, session, start=0, stop=None):
     return s, left, right
 
 
+def _time_extrema(samples, left, right):
+    """Keep real per-channel minima and maxima within fixed display columns.
+
+    The column boundaries depend only on the viewport. This lets successive
+    blocks be reduced again without dropping earlier extrema or moving peaks.
+    """
+    if len(samples) <= SIGNAL_BINS * 8:
+        return samples
+    width = (right - left + SIGNAL_BINS - 1) // SIGNAL_BINS
+    cells = (samples["ns"] - left) // width
+    cuts = np.flatnonzero(np.diff(cells)) + 1
+    indices = [0, len(samples)-1]
+    start = 0
+    for stop in np.append(cuts, len(samples)):
+        values = samples["values"][start:stop]
+        indices.extend(start + values.argmin(axis=0))
+        indices.extend(start + values.argmax(axis=0))
+        start = stop
+    return samples[np.unique(indices)]
+
+
+def _trace_samples(rows, left, right):
+    blocks = []
+    n = 0
+    for row in rows:
+        data = np.frombuffer(row[0], dtype=SAMPLE)
+        data = data[data["ns"].searchsorted(left):data["ns"].searchsorted(right)]
+        if not len(data):
+            continue
+        blocks.append(data)
+        n += len(data)
+        if n >= 65536:
+            # The coarsest stored scale can still contain millions of points.
+            blocks = [_time_extrema(np.concatenate(blocks), left, right)]
+            n = len(blocks[0])
+    if not blocks:
+        return np.empty(0, dtype=SAMPLE)
+    return _time_extrema(np.concatenate(blocks), left, right)
+
+
 def _trace(db, session, left, right):
     origin = session["start_ns"]
     span = (right - left) / SECOND
@@ -268,10 +415,7 @@ def _trace(db, session, left, right):
                                 WHERE sid=:sid AND scale=:scale AND start_ns<=:left), :left)
         ORDER BY start_ns
     """, dict(sid=session["id"], scale=scale, left=left, right=right))
-    blocks = [np.frombuffer(row[0], dtype=SAMPLE) for row in rows]
-    samples = np.concatenate(blocks) if blocks else np.empty(0, dtype=SAMPLE)
-    samples = samples[(samples["ns"] >= left) & (samples["ns"] < right)]
-    samples = _extrema(samples, math.ceil(len(samples) / SIGNAL_BINS))
+    samples = _trace_samples(rows, left, right)
     return dict(id=session["animal"], session=session["session"], start=_iso(origin),
                 seconds=(session["end_ns"] - origin) / SECOND,
                 offsets=((samples["ns"] - origin) / SECOND).tolist(),
