@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -161,6 +162,8 @@ def _rows(frame, cfg, inference):
     if not set(sensors) <= set(frame) or not np.isfinite(frame[sensors].to_numpy(float)).all():
         raise ValueError("Every sample needs finite values on all selected axes. Check acceleration "
                          "and choose a model without magnetometry if magnetic axes are incomplete.")
+    if cfg["features"].get("vedba_source") == "ddmt":
+        sensors.append("vedba_ddmt")
     columns = {"animal_id": "_animal", "session": "_session", "timestamp": "_timestamp"}
     rows = frame[[*columns, *sensors]].rename(columns=columns)
     if rows[list(columns.values())].isna().any().any():
@@ -441,7 +444,7 @@ def _training_batch(parts):
 
 def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, device="auto",
               rounds=80, depth=5, learning_rate=.1, loao=True, threshold=0., log=print, job=None,
-              annotations=None):
+              annotations=None, vedba_source="calculated", interval=None):
     """Read a single frame or a bounded stream of recording sections.
 
     Inference consumes one section at a time. Training retains only labelled
@@ -467,6 +470,12 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
     if (out / "model.ubj").exists() or (out / "analysis.json").exists():
         raise ValueError("Choose a fresh job directory to preserve previous results.")
     training = mode != "inference"
+    if vedba_source not in ("calculated", "ddmt") or (training and vedba_source != "calculated"):
+        raise ValueError("Choose calculated VeDBA for training or calculated or DDMT VeDBA for inference.")
+    if interval is not None and (training or not isinstance(interval, dict)
+            or any(type(interval.get(k)) is not int for k in ("start", "stop"))
+            or interval["stop"] <= interval["start"]):
+        raise ValueError("Choose an increasing inference interval in epoch milliseconds.")
     warnings, skipped = [], []
 
     def warn(message):
@@ -476,6 +485,13 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
     stream = [Section(frame)] if isinstance(frame, pd.DataFrame) else frame
     base = None if mode == "training" else _load(model_dir)
     cfg = _config(base, use_mag, 1)
+    ddmt = vedba_source == "ddmt"
+    if ddmt:
+        if not effective_sensor_flags(cfg)["include_vedba"] or cfg["timestamp_policy"] != "exact_elapsed":
+            raise ValueError("This model does not support the DDMT VeDBA option.")
+        cfg["features"]["vedba_source"] = vedba_source
+        warn("Using supplied DDMT VeDBA for local and multitemporal VeDBA features. "
+             "The model was trained on recalculated VeDBA. Verify transfer on labelled data.")
     selected = "cpu"
     if device != "cpu" and not (device == "auto" and os.environ.get("DEER_STUDIO_PROFILE") == "cpu"):
         log("Checking the available device in a separate process")
@@ -520,6 +536,15 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
     with Exports(out, job) as exports:
         activity = exports.enter_context(ActivityStore(job)) if job and (not training or (mode == "training" and loao)) else None
         for section in stream:
+            if ddmt:
+                if "vedba_ddmt" not in section.data:
+                    raise ValueError("Missing supplied DDMT VeDBA. Re-import a recording with a VeDBA column.")
+                values = section.data["vedba_ddmt"].to_numpy(dtype=float)
+                if not np.isfinite(values).all() or (values < 0).any():
+                    raise ValueError("DDMT VeDBA requires finite, non-negative values throughout the interval.")
+                # Point the live index and sampled trace at the chosen channel
+                # without mutating the prepared data or the shared batch halo.
+                section = replace(section, data=section.data.assign(vedba=values))
             core = section.core()
             if section.resampled_seam and not warned_seam:
                 warn("Parts of a long recording were resampled separately. Interpolation and filtering "
@@ -552,6 +577,13 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
                     intervals = rows[["_animal", "_session", "_time_ns", "_sample_end_ns", "_row_id"]]
                 del rows
                 section.trim(batch)
+                if interval is not None and not batch.X.empty:
+                    # A median final-sample interval can extend over the requested
+                    # stop. Never score or export a partial one-second target.
+                    keep = (batch.meta.window_start_ns.ge(interval["start"] * 1_000_000)
+                            & batch.meta.window_end_ns.le(interval["stop"] * 1_000_000))
+                    batch = FeatureBatch(batch.X.loc[keep].reset_index(drop=True), batch.y[keep.to_numpy()],
+                                         batch.meta.loc[keep].reset_index(drop=True), batch.diagnostics)
                 if training and not batch.X.empty:
                     if annotations is not None:
                         keep = annotations.complete_targets(batch.meta)
@@ -660,14 +692,17 @@ def run_field(frame, out, *, mode="inference", model_dir=None, use_mag=False, de
             warn("No complete seconds matched the attached labels. Check animal IDs, clock and class names.")
     pd.DataFrame(feature_spec(cfg)).to_csv(out / "feature_definitions.csv", index=False)
     files = sorted([p.name for p in out.iterdir() if p.is_file()] + ["analysis.json"])
-    summary = dict(mode=mode, windows=total, classes=classes, device=params["device"],
+    summary = dict(mode=mode, windows=total, classes=classes, device=params["device"], vedba_source=vedba_source,
                    elapsed_s=round(perf_counter()-started, 3), warnings=warnings, metrics=metrics,
                    files=files, threshold=threshold, charts=charts, rows=rows_seen, batches=batches,
                    skipped=skipped, **result)
-    if batches > 1:
+    if interval is not None:
+        summary["interval"] = interval
+    if batches > 1 or interval is not None:
         diagnostics = {"scope": "All emitted targets, excluding repeated context",
                        "raw_rows": rows_seen, "windows": total, "sample_count_histogram": dict(histogram),
-                       "timestamp_policy": cfg["timestamp_policy"], "supplied_vedba_used": False}
+                       "timestamp_policy": cfg["timestamp_policy"], "supplied_vedba_used": ddmt,
+                       "vedba_computed": effective_sensor_flags(cfg)["include_vedba"] and not ddmt}
     _write_json(out / "analysis.json", dict(summary, parent=parent, studio_version=__version__,
                 xgboost_version=xgb.__version__, estimated_memory_bytes=peak,
                 device_requested=device, features=cfg["features"], diagnostics=diagnostics,

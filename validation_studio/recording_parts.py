@@ -280,6 +280,12 @@ def prepare_parts(path, name, sources, rate, paper, start, stop, thumb, prepare,
                 infos[0]["source_stop"] = stop
 
         for item in infos:
+            if item.get("file_slice"):
+                origin = item["file_slice"]["offset"]
+                item["raw_offset"] += origin
+                item["source_start"] += origin
+                item["source_stop"] = item["source_start"] + item["source_rows"]
+                item["original_bytes"] = item["file_slice"]["original_bytes"]
             item["part_count"] = len(infos)
             write_json(staging / item["id"] / "source.json", item)
         try:
@@ -317,7 +323,7 @@ def bridge_samples(left_df, right_df, left_info, right_info):
     result = left_df.iloc[np.full(len(steps), len(left_df) - 1)].reset_index(drop=True)
     result["timestamp"] = left.timestamp + pd.to_timedelta(steps, unit="ns")
     weight = steps / elapsed
-    for key in rec.ACC + rec.MAG + ["vedba"]:
+    for key in rec.ACC + rec.MAG + ["vedba", "vedba_ddmt"]:
         if key in left and key in right:
             result[key] = left[key] + weight * (right[key] - left[key])
     # The row copies above retain the left-hand annotation (or gap) until

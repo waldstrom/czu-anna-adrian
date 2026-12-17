@@ -91,7 +91,16 @@ def feature_spec(config: dict) -> list[dict]:
     errors = context_config_errors(config)
     if errors:
         raise ValueError("; ".join(errors))
-    return _local_feature_spec(config) + context_feature_spec(config) + motion_feature_spec(config)
+    spec = _local_feature_spec(config) + context_feature_spec(config) + motion_feature_spec(config)
+    if config["features"].get("vedba_source") == "ddmt":
+        for item in spec:
+            if item["family"] != "VeDBA":
+                continue
+            item.update(formula=item["formula"].replace("baseline-derived VeDBA", "supplied DDMT VeDBA"),
+                        derivation="Supplied DDMT VeDBA on the prepared clock. Source processing is external.",
+                        smoothing_samples=1, smoothing_polyorder=0, static_samples=0, static_window_seconds=0,
+                        smoothing_time_basis="No additional Studio SG smoothing applied to the supplied scalar.")
+    return spec
 
 
 def context_description(config, *, describe_weighting=True):
@@ -505,6 +514,7 @@ def count_reconstructed_windows(rows, config):
 def _extract_reconstructed_features(rows, config, check_cancel=None, *, training=False, bounds=None, workers=1):
     f = config["features"]
     flags = effective_sensor_flags(config)
+    ddmt = f.get("vedba_source") == "ddmt"
     static_used = flags["include_vedba"] or bool(f.get("include_pose"))
     local_spec = _local_feature_spec(config)
     spec = local_spec + context_feature_spec(config) + motion_feature_spec(config)
@@ -513,8 +523,8 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
     names = [item["feature"] for item in spec]
     diagnostic = {"raw_rows": len(rows), "windows": 0, "transition_windows_dropped": 0,
         "tie_windows_dropped": 0, "short_runs": 0, "runs": 0, "empty_time_windows_dropped": 0, "unlabelled_windows_dropped": 0,
-        "supplied_vedba_used": False, "effective_sensor_flags": flags,
-        "static_acceleration_computed": static_used, "vedba_computed": flags["include_vedba"],
+        "supplied_vedba_used": ddmt, "effective_sensor_flags": flags,
+        "static_acceleration_computed": static_used, "vedba_computed": flags["include_vedba"] and not ddmt,
         "timestamp_policy": config.get("timestamp_policy"), "sample_count_histogram": {},
         "decimation": "optional original-ordinal row thinning by nominal sampling_hz/target_hz; no resampling, interpolation or verified physical target rate",
         "processing_scope": "New processing remains within each assigned continuous run. Windows and static means use assumed reconstructed elapsed time; sample-index SG has variable physical support. Source repeats are retained and flagged, never removed solely for repetition."}
@@ -544,7 +554,10 @@ def _extract_reconstructed_features(rows, config, check_cancel=None, *, training
             prefix = np.vstack([np.zeros((1,3)), np.cumsum(acc, axis=0)])
             static = (prefix[static_right]-prefix[static_left]) / (static_right-static_left)[:, None]
         if flags["include_vedba"]:
-            signal["vedba"] = np.linalg.norm(acc-static, axis=1)
+            # Local statistics and all duration-weighted contexts share this
+            # scalar. Motion and posture still require the measured XYZ vectors.
+            signal["vedba"] = (vals["vedba_ddmt"].to_numpy(dtype=float) if ddmt else
+                               np.linalg.norm(acc-static, axis=1))
         if f["feature_set"] == "invariant":
             signal.update(acc_magnitude=np.linalg.norm(acc, axis=1),
                           acc_change=np.r_[0.0, np.linalg.norm(np.diff(acc, axis=0), axis=1)])

@@ -1,0 +1,211 @@
+/* The active mapping always belongs to one recording part. */
+#modal:has(.mapping-audit) {
+  max-width: min(880px, 94vw);
+}
+#modal:has(.mapping-audit) .actions {
+  flex-wrap: wrap;
+}
+.mapping-audit {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  margin: 12px 0;
+  background: white;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.mapping-audit > summary {
+  padding: 11px 15px;
+}
+.mapping-audit > summary small {
+  color: var(--muted);
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+}
+.mapping-audit[open] > summary {
+  background: #f1f7f3;
+  border-radius: 10px 10px 0 0;
+}
+.mapping-tools,
+.mapping-meta,
+.index-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.mapping-tools {
+  margin: 12px 15px 6px;
+  font-size: 13px;
+  align-items: end;
+}
+.mapping-tools > * {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.mapping-tools > strong {
+  align-self: center;
+}
+.mapping-tools .mapping-parts:empty {
+  display: none;
+}
+.mapping-tools label {
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 12px;
+}
+.mapping-tools select {
+  width: 100%;
+  min-height: 32px;
+  font-size: 13px;
+  padding-block: 6px;
+  text-overflow: ellipsis;
+}
+.mapping-content {
+  font-size: 13px;
+  margin: 8px 15px 14px;
+  color: var(--muted);
+}
+.mapping-meta {
+  gap: 5px 8px;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.mapping-meta span {
+  padding: 3px 7px;
+  background: #eff4f0;
+  color: var(--deep);
+  border-radius: 5px;
+}
+.mapping-scroll {
+  max-height: min(43vh, 425px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #aec5b7 #f5f8f5;
+}
+#mapping-preview .mapping-scroll {
+  max-height: min(27vh, 230px);
+}
+.mapping-scroll table {
+  color: var(--ink);
+  table-layout: fixed;
+  min-width: 590px;
+  font-size: 12px;
+}
+.mapping-scroll :is(th, td) {
+  text-align: left;
+  white-space: normal;
+  padding: 8px 7px;
+  vertical-align: top;
+  line-height: 1.45;
+}
+.mapping-scroll th {
+  background: #f4f7f5;
+}
+.mapping-scroll th:nth-child(1) { width: 40px; }
+.mapping-scroll th:nth-child(2) { width: 21%; }
+.mapping-scroll th:nth-child(3) { width: 20%; }
+.mapping-scroll th:nth-child(4) { width: 11%; }
+.mapping-scroll td:first-child,
+.mapping-scroll .mapping-ignored {
+  color: var(--muted);
+}
+.mapping-scroll code {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--deep);
+  background: #e9f3eb;
+  padding: 1px 5px;
+  white-space: normal;
+}
+.mapping-scroll tbody tr:hover {
+  background: #f4f8f5;
+}
+.mapping-use,
+.mapping-skip {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+.mapping-use {
+  background: var(--green);
+  color: white;
+  margin-left: 4px;
+}
+.mapping-skip {
+  background: #f1f2f1;
+}
+.mapping-note {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.index-prompt {
+  background: var(--soft);
+  border-radius: 11px;
+  padding: 12px 15px;
+}
+.index-prompt strong,
+.index-prompt small {
+  display: block;
+  color: var(--deep);
+  font-size: 13px;
+}
+@media (min-width: 1120px) {
+  #modal:has(#mapping-preview .mapping-audit) {
+    max-width: min(1110px, 96vw);
+  }
+  .import-layout:has(.mapping-audit) {
+    display: grid;
+    grid-template-columns: minmax(0, 37%) minmax(0, 1fr);
+    gap: 22px;
+    align-items: start;
+  }
+  #mapping-preview .mapping-scroll {
+    max-height: min(34vh, 310px);
+  }
+  #mapping-preview .mapping-scroll table {
+    min-width: 0;
+  }
+}
+@media (max-width: 620px) {
+  .mapping-audit > summary small {
+    display: block;
+    margin: 3px 0 0 12px;
+  }
+  .mapping-tools,
+  .mapping-content {
+    margin-inline: 10px;
+  }
+  .mapping-tools select {
+    font-size: 16px;
+  }
+  .mapping-scroll table {
+    min-width: 0;
+  }
+  .mapping-scroll thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .mapping-scroll tr {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1fr);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 0;
+  }
+  .mapping-scroll td {
+    max-width: none;
+    padding: 2px 3px;
+    border: none;
+  }
+  .mapping-scroll td:nth-child(2) { font-weight: 600; }
+  .mapping-scroll td:nth-child(4) { grid-column: 3; }
+  .mapping-scroll td:last-child {
+    grid-column: 2 / -1;
+    color: var(--muted);
+  }
+}

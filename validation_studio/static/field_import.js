@@ -5,6 +5,104 @@ const partName = (src) =>
 const sizeText = (bytes) =>
   bytes >= 1024 ** 3 ? fmt(bytes / 1024 ** 3) + " GiB" : fmt(bytes / 1024 ** 2) + " MiB";
 const filePath = (f) => f.webkitRelativePath || f.name;
+
+// Preview the chosen file with the same reader that prepares the samples.
+// Only send the first text line or a bounded binary prefix, even for a folder.
+async function readColumnMapping(file) {
+  const params = new URLSearchParams({ name: file.name, paper: $("#paperCodes").checked, thumb: $("#thumb").checked });
+  if ($("#rate").value && $("#rate").validity.valid) params.set("rate", $("#rate").value);
+  const bytes = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+  const binary = /\.(raw|bin)$/i.test(file.name) || bytes.subarray(0, 1024).includes(0);
+  const newline = bytes.indexOf(10);
+  if (!binary && newline < 0 && file.size > bytes.length) throw Error("The header exceeds 64 KiB.");
+  const limit = binary ? 1024 : newline < 0 ? bytes.length : newline + 1;
+  return api("field/column-mapping?" + params, "POST", file.slice(0, limit), true);
+}
+
+function mappingTable(src, context) {
+  if (!src.column_mapping?.length)
+    return '<p class="mapping-note">This import predates the column audit. Import the recording again to verify the exact source fields.</p>';
+  const ignored = src.ignored_columns || [];
+  const rows = [...src.column_mapping, ...ignored].sort((a, b) => (a.index ?? Infinity) - (b.index ?? Infinity));
+  const fields = rows.map((entry) => {
+    const { index, source, target, unit, note } = entry;
+    const selected = context === "selection" && (target === "vedba" || target === "vedba_ddmt")
+      && (state.page === "training" || state.vedbaSource !== "ddmt" ? target === "vedba" : target === "vedba_ddmt");
+    const name = target ? `<code>${esc(target)}</code>` : '<span class="mapping-skip">Ignored</span>';
+    return `<tr class="${target ? "" : "mapping-ignored"}">
+      <td>${index == null ? "–" : esc(index)}</td><td>${esc(source || "Derived")}</td>
+      <td>${name}${selected ? '<span class="mapping-use">Selected</span>' : ""}</td>
+      <td>${esc(unit || "–")}</td><td>${esc(note)}</td></tr>`;
+  });
+  const delimiter = { "\t": "Tab", ",": "Comma", ";": "Semicolon" }[src.separator];
+  const count = new Set(rows.map((r) => r.index).filter((i) => i != null)).size;
+  const detail = [src.format, delimiter, src.rate_hz ? rates(src) : "",
+    count ? fmt(count) + " source columns" : "", fmt(ignored.length) + " ignored"];
+  if (src.needs_thumb) detail.push("Confirm Thumb hardware");
+  if (src.supplied_vedba)
+    detail.push(src.ddmt_available == null ? "DDMT VeDBA detected · values unchecked"
+      : src.ddmt_available ? "DDMT VeDBA available" : "DDMT VeDBA unusable");
+  if (src.needs_id) detail.push("Confirm the animal ID");
+  return `<div class="mapping-meta">${detail.filter(Boolean).map((s) => `<span>${esc(s)}</span>`).join("")}</div>
+    <div class="mapping-scroll" tabindex="0" role="region" aria-label="Source fields and transformations">
+      <table><thead><tr><th scope="col">#</th><th scope="col">Source field</th><th scope="col">Studio field</th>
+      <th scope="col">Unit</th><th scope="col">Interpretation</th></tr></thead><tbody>${fields.join("")}</tbody></table>
+    </div>
+    ${context === "selection" && state.labels ? `<div class="mapping-note">Labels from <b>${esc(state.labels.name)}</b> replace embedded labels for this run.</div>` : ""}`;
+}
+
+// Group repeated ranges and split parts before building the selector. Render
+// only one part's table, so the number of DOM rows is bounded by the header.
+const mappingGroups = new Map();
+function mappingAudit(list = sources(), context = "selection") {
+  const groups = new Map();
+  for (const src of list) {
+    if (!src || src.synthetic) continue;
+    const key = src.group_id || src.id || src.name;
+    if (!groups.has(key)) groups.set(key, new Map());
+    groups.get(key).set(src.id || src.part_index, src);
+  }
+  if (!groups.size) return "";
+  const files = Array.from(groups.values(), (group) =>
+    [...group.values()].sort((a, b) => a.part_index - b.part_index));
+  mappingGroups.set(context, files);
+  const picker = files.length > 1
+    ? `<label>Recording<select class="mapping-source">${files.map(([src], i) => option(i, src.name, 0)).join("")}</select></label>`
+    : `<strong>${esc(files[0][0].name)}</strong>`;
+  return `<details class="mapping-audit" data-mapping="${esc(context)}" ${context === "report" ? "open" : ""}>
+    <summary>Column mappings <small>${fmt(files.length)} recording${files.length === 1 ? "" : "s"} · source fields, units and exclusions</small></summary>
+    <div class="mapping-tools">${picker}<div class="mapping-parts">${mappingParts(files[0])}</div></div>
+    <div class="mapping-content">${mappingTable(files[0][0], context)}</div>
+  </details>`;
+}
+function mappingParts(parts) {
+  if (parts.length === 1 && !(parts[0].part_count > 1)) return "";
+  return `<label>Recording part<select class="mapping-part">${parts.map((src, i) =>
+    option(i, `Part ${src.part_index} · rows ${fmt(src.source_start + 1)}–${fmt(src.source_start + src.source_rows)}`, 0)).join("")}</select></label>`;
+}
+document.addEventListener("change", (e) => {
+  const audit = e.target.closest(".mapping-audit[data-mapping]");
+  if (!audit) return;
+  const context = audit.dataset.mapping;
+  const parts = mappingGroups.get(context)[audit.querySelector(".mapping-source")?.value || 0];
+  if (e.target.matches(".mapping-source")) audit.querySelector(".mapping-parts").innerHTML = mappingParts(parts);
+  const src = parts[audit.querySelector(".mapping-part")?.value || 0];
+  audit.querySelector(".mapping-content").innerHTML = mappingTable(src, context);
+});
+
+// Retain distinct mapping decisions once per file, with the affected part
+// numbers. Value checks can change the accepted channels between parts.
+function mappingProfiles(parts) {
+  const profiles = new Map();
+  for (const { format, column_mapping, ignored_columns, supplied_vedba, ddmt_available, part_index } of parts) {
+    const profile = { format, column_mapping, ignored_columns, supplied_vedba, ddmt_available };
+    const key = JSON.stringify(profile);
+    if (!profiles.has(key)) profiles.set(key, { ...profile, parts: [] });
+    profiles.get(key).parts.push(part_index || 1);
+  }
+  return [...profiles.values()];
+}
+
 function selectedSummary(list) {
   const files = new Set(list.map((s) => s.group_id || s.id));
   const rows = state.ranges.reduce((n, r) => n + r.last - r.first + 1, 0);
@@ -23,9 +121,12 @@ function importNote() {
    ${button("report", "Import report", "file", "text")}</div>`;
 }
 function importReport() {
+  const sourcesById = new Map(state.history.sources.map((s) => [s.id, s]));
+  const imported = state.lastImport.flatMap((r) => (r.source_ids || []).map((id) => sourcesById.get(id)));
   dialog(
     "Import report",
     `<p>Only successfully prepared recordings were added. Reopen saved files from Run history. Check animal IDs before training.</p>
+    ${mappingAudit(imported, "report")}
     <div class="report-list">${state.lastImport
       .map(
         (r) => `<div><strong>${esc(r.path)}</strong>
@@ -49,6 +150,7 @@ function uploadPanel(testModel = null) {
   dialog(
     testModel ? "Test a local model" : "Import recordings",
     `<p>${testModel ? `Choose recordings from independent animals for model ${esc(testModel.slice(0, 7))}. These files replace the current selection. Add a new label CSV afterwards if needed.` : "Choose individual files or a folder with subfolders. Your recordings stay on this computer."}</p>
+  <div class="import-layout"><div class="import-inputs">
   <div class="drop" id="drop">
     <b>Drop files here or select a folder</b>
     <span>DDMT CSV, TXT, TSV, COL or supported Wildbyte binary</span>
@@ -69,13 +171,65 @@ function uploadPanel(testModel = null) {
       <label>First data row<input type="number" id="from" min="1" value="1"></label>
       <label>Last data row<input id="to" type="number" placeholder="End" min="1"></label>
     </div>
-    <p>Settings apply to each file. Enter the rate for data without timestamps. Measured rates of 9–11 Hz are retained. Studio derives VeDBA and features from raw axes.</p>
+    <p>Settings apply to each file. Enter the rate for data without timestamps. Measured rates of 9–11 Hz are retained. Studio calculates VeDBA from the original axes for training and by default for inference.</p>
     <label class="check"><input type="checkbox" id="thumb"> I confirm Thumb hardware for SPA binary data</label>
     <p>Binary support is experimental. Use RS .raw, DDMT acceleration exports or Thumb SPA 32 GB.</p>
   </details>
+  </div><div id="mapping-preview" hidden></div></div>
+  <div id="index-choice" hidden>
+    <div class="index-prompt"><button type="button" id="index-file" data-action="index-file">${icon("clock")}Choose time range first</button>
+      <div><strong hidden>Recommended for large files</strong><small>Prepare only the interval you need for inference.</small></div>
+    </div>
+    <div id="index-picker"></div>
+  </div>
   <div class="actions">${button("import", "Import files", "up", "primary run")}${state.scope === "study" ? button("sample", "Use paper example") : ""}</div>`,
   );
   $("#drop").testModel = testModel;
+  const preview = $("#mapping-preview");
+  let pending = 0;
+  function setIndexChoice(enabled, size) {
+    const large = enabled && size > 128 * 1024 ** 2;
+    $("#index-choice").hidden = !enabled;
+    $("#index-choice strong").hidden = !large;
+    $("#index-file").classList.toggle("primary", large);
+    const submit = $('#modal [data-action="import"]');
+    submit.classList.toggle("primary", !large);
+    submit.innerHTML = icon("up") + (enabled ? "Import without time filter" : "Import files");
+  }
+  async function inspectHeader() {
+    const request = ++pending;
+    const file = $("#drop")?.selection?.allowed[preview.querySelector("select")?.value || 0];
+    const body = preview.querySelector(".mapping-content");
+    if (!file || !body) return;
+    body.textContent = "Reading source fields…";
+    try {
+      const info = await readColumnMapping(file);
+      if (request !== pending || !body.isConnected) return;
+      body.innerHTML = mappingTable(info, "preview");
+      if (!info.fields) setIndexChoice(false, file.size);
+    } catch (err) {
+      if (request === pending && body.isConnected) body.textContent = err.message;
+    }
+  }
+  function previewMappings(files) {
+    preview.hidden = !files.length;
+    preview.replaceChildren();
+    if (!files.length) return;
+    preview.innerHTML = `<details class="mapping-audit" open>
+      <summary>Column mapping preview <small>Studio checks sample values during import</small></summary>
+      <div class="mapping-tools">${files.length > 1
+        ? `<label>Recording<select>${files.map((file, i) => option(i, filePath(file), 0)).join("")}</select></label>`
+        : `<strong>${esc(filePath(files[0]))}</strong>`}</div>
+      <div class="mapping-content" role="status"></div></details>`;
+    preview.onchange = inspectHeader;
+    inspectHeader();
+  }
+  for (const el of $$("#import-options input, #paperCodes")) {
+    el.oninput = () => resetFileTime();
+    el.onchange = () => {
+      if (["paperCodes", "rate", "thumb"].includes(el.id)) inspectHeader();
+    };
+  }
   const accept = (files) => {
     if (!files.length) return;
     const allowed = files.filter(
@@ -91,12 +245,17 @@ function uploadPanel(testModel = null) {
         ? "Select at most 1,024 supported files per import."
         : "";
     $("#chosen").textContent =
-      `${fmt(allowed.length)} files · ${sizeText(total)}${files.length === allowed.length ? "" : ` · ${fmt(files.length - allowed.length)} other files skipped`} ${message}`;
+      `${fmt(allowed.length)} file${allowed.length === 1 ? "" : "s"} · ${sizeText(total)}${files.length === allowed.length ? "" : ` · ${fmt(files.length - allowed.length)} other files skipped`} ${message}`;
     $(".error").hidden = true;
     $("#folder-choice").hidden = !allowed.some((f) => filePath(f).split("/").length > 2);
     $("#folder-ids").checked = false;
     $("#import-options").open = allowed.some((f) => /\.(bin|col|raw)$/i.test(f.name));
+    resetFileTime();
     $("#drop").selection = { files, allowed, total, message };
+    const canIndex = (testModel || ["inference", "predict"].includes(state.page))
+      && allowed.length === 1 && /\.(csv|txt|tsv|col)$/i.test(allowed[0].name);
+    setIndexChoice(canIndex, total);
+    previewMappings(message ? [] : allowed);
   };
   for (const [selector, input] of [
     ["#pick-files", "#upload"],
@@ -239,6 +398,7 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
           detail,
           source_ids: parts.map((s) => s.id),
           sha256: parts[0].sha256,
+          column_profiles: mappingProfiles(parts),
         });
         log(`${path} · ${parts.length} parts · ${fmt(rows)} prepared rows · ${detail}`);
       } catch (err) {

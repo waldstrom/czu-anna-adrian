@@ -26,7 +26,7 @@ def selections(folder, ranges, *, inference=False):
     """Validate 1-based inclusive source row ranges before loading any tables."""
     if not 1 <= len(ranges) <= MAX_RANGES:
         raise ValueError(f"Select 1–{MAX_RANGES:,} recording ranges.")
-    seen, result, total = {}, [], 0
+    seen, origins, result, total = {}, {}, [], 0
     for entry in ranges:
         key = entry["source"]
         if not ID.fullmatch(key):
@@ -40,9 +40,18 @@ def selections(folder, ranges, *, inference=False):
         start_abs = info["source_start"] + start
         stop_abs = info["source_start"] + stop
         previous = seen.setdefault(info["sha256"], [])
-        if any(right >= start_abs and left <= stop_abs for left, right in previous):
+        # A browser slice hashes only the transferred bytes. Match the
+        # original name and size too when one of the inputs is a slice.
+        # Only two slices can also be distinguished by modification time.
+        part = info.get("file_slice")
+        related = origins.setdefault((info["name"], info.get("original_bytes")), [])
+        if (any(right >= start_abs and left <= stop_abs for left, right in previous)
+                or any(right >= start_abs and left <= stop_abs and (part or other)
+                       and (not part or not other or part["modified_ms"] == other["modified_ms"])
+                       for left, right, other in related)):
             raise ValueError("Two ranges overlap in the same recording. Keep each sample in one animal only.")
         previous.append((start_abs, stop_abs))
+        related.append((start_abs, stop_abs, part))
         total += int((stop - start + 1) * info["rows"] / info["source_rows"])
         result.append({**entry, "last": stop, "input": info})
     if not inference and total > MAX_ROWS:
@@ -81,10 +90,17 @@ def frames(folder, ranges, log, training_labels=None, *, inference=False):
                 raw = next(path.parent.glob("upload.*"))
                 if digest(raw) != info.get("raw_sha256", info["sha256"]):
                     raise ValueError("The original recording has changed. Import it again.")
+                clock = None
+                if info.get("clock_sha256"):
+                    from .field_timeline import read_clock
+                    times, breaks = read_clock(path.parent, info)
+                    a, b = item["first"] - 1, item["last"]
+                    clock = times[a:b], breaks[(breaks > a) & (breaks < b)] - a, info["median_hz"]
                 frame, audit = load_recording(raw, rate_hz=info["declared_rate"],
                     start_row=info.get("local_start", info["source_start"]) + item["first"] - 1,
                     stop_row=info.get("local_start", info["source_start"]) + item["last"],
-                    source_offset=info.get("raw_offset", 0),
+                    source_offset=info.get("raw_offset", 0), indexed_clock=clock,
+                    event_used=info.get("event_used"),
                     paper_codes=info["study_codes"], thumb=info["thumb"])
                 if info.get("needs_id"):
                     frame["animal_id"] = info["animals"][0]
@@ -107,7 +123,8 @@ def frames(folder, ranges, log, training_labels=None, *, inference=False):
             log(f"{info['name']} · range {index:,}/{len(ranges):,} · source rows {start:,}–{end:,} · "
                 f"{total:,} prepared samples read · "
                 f"{frame.animal_id.nunique()} animal(s) · {frame.session.nunique()} session(s)")
-            frame.attrs["source"] = {**info, "full_part": item["first"] == 1 and item["last"] == info["source_rows"]}
+            frame.attrs["source"] = {**info, "starts_part": item["first"] == 1,
+                                     "ends_part": item["last"] == info["source_rows"]}
             yield frame
             del frame
         except (ValueError, OSError, StopIteration) as exc:

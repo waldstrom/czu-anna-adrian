@@ -1,0 +1,27 @@
+#index-picker:not(:empty) {
+  padding: 16px;
+  border: 1px solid #bad3c8;
+  border-radius: 12px;
+  background: #f5faf7;
+  font-size: 13px;
+}
+#index-picker .row { gap: 8px; flex-wrap: wrap; margin: 0 0 8px; }
+#index-picker progress { display: block; width: 100%; margin: 8px 0; accent-color: var(--green); }
+#index-picker small { display: block; font-size: 12px; line-height: 1.5; }
+.slice-bounds { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin: 14px 0 5px; font-size: 12px; }
+.slice-track { position: relative; height: 11px; background: #dae7df; border-radius: 4px; overflow: hidden; }
+.slice-track div { position: absolute; top: 0; min-width: 3px; height: 100%; background: var(--green); border-radius: 4px; }
+.slice-move { display: flex; gap: 14px; align-items: center; margin: 5px 0 10px; font-size: 12px; }
+.slice-move input { min-width: 0; flex: 1; padding: 0; }
+.slice-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 286px), 1fr)); gap: 10px; }
+.slice-fields label { min-width: 0; margin: 0; }
+.slice-fields input { width: 100%; font-size: 13px; padding: 8px 5px; }
+#index-picker .slice-presets { gap: 6px; margin: 12px 0 8px; flex-wrap: wrap; }
+.slice-presets button { font-size: 12px; padding: 4px 10px; min-height: 31px; }
+#index-picker .slice-apply { margin: 13px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
+@media (max-width: 540px) {
+  #index-picker:not(:empty) { padding: 10px; }
+  .slice-bounds { font-size: 11px; }
+  .slice-apply button { width: 100%; }
+  .slice-fields input { font-size: 12px; }
+}

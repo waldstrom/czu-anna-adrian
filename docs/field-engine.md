@@ -4,10 +4,70 @@ The browser app runs locally. Start with [installation](install.md) and [recordi
 
 ## Apply a model
 
-1. Choose **Pre-trained → Apply model** or **Custom model → Inference**. Choose **Files or folder**. Import one recording or a whole folder and inspect the animal, clock, source rate, sensor axes and derived VeDBA. Match the units, collar placement and orientation used to train the model. Use a relative-posture model if any recording lacks a complete magnetometer triplet.
+1. Choose **Pre-trained → Apply model** or **Custom model → Inference**. Open **Files or folder**. Import a recording, a folder or [just a time interval](recordings.md#import-a-time-interval). Check the animal, clock, source rate and [column mappings](recordings.md#columns). Match the units, collar placement and orientation used to train the model. Use a relative-posture model if any recording lacks a complete magnetometer triplet.
 2. Choose six classes for a combined **Fast locomotion** category or seven to separate Running and Trotting. A local model uses the label set and sensors saved by its training job.
-3. Choose **Run inference**. Check the time series, changes in behaviour and confidence before exporting. The model assigns a known class to every complete window. An unfamiliar behaviour can still receive a high probability.
-4. Optionally set a confidence threshold. If the largest class probability falls below it, the displayed label becomes **Uncertain**. The original prediction and every class probability remain available. This is a review aid. Check calibration on local annotations before using a threshold as evidence of reliability.
+3. Check **VeDBA for inference** and optionally set a confidence threshold. If the largest class probability falls below it, the displayed label becomes **Uncertain**. The original prediction and every class probability remain available. Check calibration on local annotations before using a threshold as evidence of reliability.
+4. Choose **Run inference** for all selected rows or select a time range and choose **Run interval**. Check the time series, changes in behaviour and confidence before exporting. An unfamiliar behaviour can still receive a high probability.
+
+### Choose the VeDBA signal
+
+**Calculate new VeDBA (for compatibility with pre-trained models)** is the default. Training and continuation always use this calculation. **Use VeDBA from DDMT** requires an original VeDBA column in g with finite, non-negative values throughout every selected part. Check **Column mappings** if this option is unavailable.
+
+The DDMT choice changes the signal used for both local and contextual VeDBA predictors and the displayed trace. [Resampling](recordings.md#how-studio-handles-sampling) also applies to the supplied trace. Motion and posture features still need the original acceleration axes. Differences in preprocessing can affect predictions. Compare both settings on the same labelled interval before interpreting a change in behaviour.
+
+### Time explorer
+
+For the bundled example, choose **Explore by time**. For imported recordings, start with **Input signals**. Compare mean or peak VeDBA in g or **Embedded label coverage**, the fraction of prepared samples with a label in the recording. This preview excludes separate observation CSVs. A bin can contain gaps. Check the sample count and the VeDBA scale, which adjusts to the view.
+
+- **Calendar** shows a month at a time. Select a day or jump to a date.
+- **Daily rows** aligns up to 14 days in 15-minute bins. Drag across one or several rows to include an overnight interval.
+- **Curve** adjusts the bin width as you zoom. Use +, − or Ctrl while scrolling. Drag across the curve and choose **Zoom to selection** for a closer look.
+
+Under **Next inference**, check the start (inclusive) and end (exclusive) on the logger clock. Enter exact times, apply a preset or choose **Use view**. The interval applies to **all** selected recordings, including animals with overlapping dates. Use **Review data & ranges** to restrict the recordings first. **All selected rows** clears the time filter.
+
+**Run interval** intersects the interval with the selected original rows. Only complete one-second windows inside the interval produce predictions. A cut can change the grid origin and the context at the edges, so the result can differ from cropping a full run. To examine existing results without rerunning, choose **Inspect predictions**. This opens the first overlapping session in **Activity explorer**. Choose **Use visible interval** to copy a detailed view back to the time selection.
+
+After inference, switch between **Input signals** and **Predictions**. Choose a session or combine them. Each prediction counts in the bin containing its start time. Overlapping sessions contribute separately, so predicted seconds can exceed elapsed time.
+
+| Prediction measure | Interpretation in each bin |
+|---|---|
+| Dominant behaviour | Most frequent displayed label, breaking ties alphabetically. Colour intensity shows its share. The curve shows mean confidence above the behaviour band. |
+| Behaviour share | Fraction of predicted seconds assigned the displayed label, including **Uncertain** when present. |
+| Mean confidence | Mean of each second’s largest class probability. |
+| Observation coverage | Fraction of predicted seconds with a [comparable observation](#compare-observations). |
+| Disagreement rate | Fraction of comparable seconds where the raw top class differs from the observation. Grey means no comparison. |
+
+**Bins CSV** downloads the non-empty bins in the displayed view with their time bounds and VeDBA source. Signal bins contain sample counts, mean, peak and labelled counts. Prediction bins include seconds by displayed label and counts for comparisons and disagreements. Changing the view leaves saved run files unchanged.
+
+### Batch inference
+
+1. In **Pre-trained → Apply model** or **Custom model → Inference**, choose **Files or folder** and import two or more recordings. Check **Import report** for skipped files and **Column mappings** for signal availability.
+2. Set the model, threshold, device, VeDBA source and optional label file. A time filter applies the same logger dates to every recording. Choose **All selected rows** for deployments on different dates.
+3. Open **Review batch**, check the files and settings, then **Start batch**. Each file gets a separate run including its selected parts in recording order. For a single analysis spanning files, keep using **Run inference** or **Run interval**.
+
+Studio processes one file at a time. Keep the local server running. You can close the browser, reopen **Run history** and inspect completed results during the batch. **Pause after file** finishes the current file. **Resume** continues with the waiting files. **Cancel remaining** keeps all finished outputs. An open batch reserves the analysis slot even while paused.
+
+After a server restart, unfinished work waits for **Resume**. Studio checks for a worker still finishing its recording. If the recording was interrupted before it could save a result, Studio starts that file from the beginning. Completed files keep their original run IDs.
+
+If a recording fails, the queue records the reason and continues. Use **Show only failed files** to review errors. Once processing ends, **Retry** repeats one file and **Retry failed files** repeats all failures with the same settings. To change the interval, model or input, make a new selection.
+
+**DDMT ZIP** and **CSVs ZIP** collect completed runs at download time. The first contains a bookmark CSV per session. The second contains predictions, bouts and time budgets for each recording. Each archive includes `manifest.json` with the source names, job IDs, file status and any omissions, including unsupported DDMT labels. Allow local disk space for the temporary ZIP.
+
+### Reopen an inference run
+
+Choose a completed run from **Inference history** above **Recording & model**. Each workspace lists its own runs, newest first. The date, source, model and short run ID distinguish repeated analyses. New runs also show the confidence threshold. Selection restores the recordings, ranges, time interval, VeDBA choice, labels, model settings and results without running the model again.
+
+The history stays in your local Studio data directory across restarts. **All runs** also lists training jobs and interrupted or failed attempts. If you remove an import, opening a saved run still gives you its exports. Earlier inference runs with a complete bout table and summary can also produce DDMT files.
+
+### Load predictions in DDMT
+
+1. Under **Full run**, choose **DDMT ethogram CSV**. For multiple sessions, **DDMT ethograms ZIP** contains a separate CSV for each animal and continuous recording segment. Alternatively, select a session in **Activity explorer** and choose **DDMT · this recording** for that entire session.
+2. Open the corresponding logger recording in DDMT. Check that the clocks match, including any time offset. Studio converts explicit offsets to UTC and keeps timezone-free timestamps unchanged. Recordings without dates use a synthetic clock beginning on 1 January 1970 and need time alignment.
+3. In DDMT, choose **Bookmarks → Load bookmarks → Do action**, select the behaviour ethogram CSV file type and open the extracted CSV. Check the first bout against the original clock. For the DT1 example it starts on 14 March 2019 at 14:35:03.300.
+
+The export uses the saved prediction threshold and the full `bouts.csv`. Zooming, filtering scores or paging through bouts leaves the file unchanged. The 14 code rows and event columns follow the [DDMT manual, chapter 6](https://github.com/DDMT-Software/DDMT/blob/main/DDMT%20User%20Manual%2002%20May%202024.pdf) and the [updated ethogram example](https://github.com/DDMT-Software/DDMT/blob/26883b5fed9254863d793f7f8994a88b746717d8/DDMT04112026.zip). The `decimal` column holds the fraction of the start second. Duration is in seconds and `events width` is zero. Gaps remain empty.
+
+Study labels keep their original codes 1–8. Studio assigns **9** to **Fast locomotion** and **10** to **Uncertain** when present. A pooled prediction cannot distinguish Running from Trotting. Custom labels use free slots, preserving numeric event IDs from 1 to 14 where available. Check the mapping at the top of the CSV. If more than 14 labels occur in a run, Studio offers the ordinary CSVs and explains the DDMT limit.
 
 ### Activity explorer
 
@@ -51,7 +111,7 @@ Continuation keeps the original feature order, class mapping, imputation medians
 
 - For each continuous recording near the reference rate (9–11 Hz), Studio preserves measured times. For example, 10.4 Hz stays at 10.4 Hz on average. More distant rates are converted during [import](recordings.md). A reconstructed or resampled clock is an approximation.
 - Each segment starts its own one-second grid. The app uses observed elapsed intervals and the median within-segment interval for the last sample. A gap over 150 ms on the prepared clock starts another segment. An incomplete final second produces no prediction. Counts in `predictions.csv` can vary across seconds.
-- Filtering, signal context and features stay within each animal, session and selected range. The extractor applies a five-sample quadratic Savitzky–Golay filter, estimates static acceleration with a centred two-second mean and computes VeDBA as the length of the remaining three-axis acceleration vector. It recomputes this for each range even when DDMT includes VeDBA. Centred context up to 30 seconds requires future observations, so these are offline predictions.
+- Filtering, signal context and features stay within each animal, session and selected range. For calculated VeDBA the extractor applies a five-sample quadratic Savitzky–Golay filter, estimates static acceleration with a centred two-second mean and computes the length of the remaining three-axis acceleration vector. Centred context up to 30 seconds requires future observations, so these are offline predictions.
 - Training with magnetometry uses motion features. Without magnetometry it also uses relative posture. Each fitted model stores its exact schema. Undefined derived features, such as skewness of a constant signal, use the training partition’s median. Entirely undefined columns in that partition are dropped. Raw axes must be finite. Inference uses annotations only after generating the predictions.
 
 ## Explore the scores
@@ -74,6 +134,7 @@ The horizontal axis of a precision–recall curve shows how many observed positi
 
 | File | Contents |
 | --- | --- |
+| `ddmt-*.csv`, `ddmt-*.zip` | DDMT ethograms generated from saved inference bouts on download. Each CSV covers one session. |
 | `predictions.csv` | Inference or held-out predictions for complete seconds, input sample count, raw prediction, displayed label, confidence and numbered probability columns. |
 | `bouts.csv` | Every predicted bout across the complete run. |
 | `observed_predictions.csv` | Inference seconds with observed class, status (`matched`, `gap`, `mixed`, `unknown`), raw prediction, confidence and displayed label. Matched means the reference can be compared, even for an incorrect prediction. |
@@ -82,7 +143,7 @@ The horizontal axis of a precision–recall curve shows how many observed positi
 | `time_budgets.csv` | Predicted seconds, bout counts and fraction of eligible predictions per animal and displayed label across sessions. |
 | `reference_time_budgets.csv` | Training reference seconds and fractions by animal and class. |
 | `skipped.csv` | Sections without a complete eligible window, when present. For training, check labels on those sections. |
-| `analysis.json` | Probability column map, software versions, device, warnings, timing and extraction diagnostics. |
+| `analysis.json` | VeDBA source, requested time interval when set (epoch milliseconds), probability column map, software versions, device, warnings, timing and extraction diagnostics. |
 | `features.csv.gz`, `feature_definitions.csv` | Compressed features before imputation and the definitions for this run. Empty numeric cells indicate undefined features. |
 | `performance.json`, `folds.csv` | Held-out summary, class support, confusion matrix and per-animal results when validation ran. |
 | `precision_recall.csv` | One-versus-rest precision and recall at each distinct held-out score threshold. The endpoint has no threshold. The browser displays a reduced set of points. |

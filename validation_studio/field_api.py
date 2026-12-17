@@ -1,6 +1,7 @@
 """Local desktop API. Uploads are recordings only, never executable model archives."""
 from __future__ import annotations
 
+import csv
 import errno
 import hashlib
 import json
@@ -14,14 +15,17 @@ import tempfile
 import threading
 from typing import Literal
 import uuid
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .field_jobs import ID, selections, trace
+from .field_queue import BatchQueue
 from .recording_parts import DISK_RESERVE, MAX_UPLOAD_BYTES as LIMIT, InsufficientSpace, prepare_parts
 from .runtime import digest, now, read_json, write_json
 from .study_models import MODEL_IDS, ROOT as MODELS
@@ -42,6 +46,19 @@ class Range(BaseModel):
     last: int | None = Field(default=None, ge=1)
 
 
+class TimeInterval(BaseModel):
+    # Wall clock represented as integer milliseconds. The browser and server
+    # both avoid applying a local time zone or daylight-saving conversion.
+    start: int = Field(ge=-9_223_372_036_854, le=9_223_372_036_854)
+    stop: int = Field(ge=-9_223_372_036_854, le=9_223_372_036_854)
+
+
+class Overview(TimeInterval):
+    ranges: list[Range]
+    step: int = Field(ge=1000, le=31_536_000_000)
+    vedba_source: Literal["calculated", "ddmt"] = "calculated"
+
+
 class Analysis(BaseModel):
     ranges: list[Range]
     labels: str | None = None
@@ -53,20 +70,26 @@ class Analysis(BaseModel):
     learning_rate: float = Field(default=.1, ge=.001, le=1)
     depth: int = Field(default=5, ge=1, le=10)
     threshold: float = Field(default=0, ge=0, le=1)
+    vedba_source: Literal["calculated", "ddmt"] = "calculated"
+    interval: TimeInterval | None = None
     loao: bool = True
 
 
 def prepare(path, name, directory, rate, paper, start, stop, thumb, *, source_offset=0):
+    from .field_timeline import index_part
     from .recordings import load_recording
+    clock = []
     frame, audit = load_recording(path, rate_hz=rate, paper_codes=paper, start_row=start,
-                                  stop_row=stop, thumb=thumb, source_offset=source_offset)
+                                  stop_row=stop, thumb=thumb, source_offset=source_offset,
+                                  clock_sink=lambda times, edges: clock.extend((times, edges)))
+    audit.update(index_part(directory, frame, *clock))
     if audit["needs_id"]:
         # Keep identically named files in separate folders distinct during inference.
         provisional = name.rsplit(".", 1)[0]
         frame["animal_id"] = provisional
         audit["animals"] = [provisional]
     table = directory / "samples.parquet"
-    frame.to_parquet(table, index=False)
+    frame.to_parquet(table, index=False, row_group_size=64_000)
     frame.to_csv(directory / "samples.csv.gz", index=False,
                  compression={"method": "gzip", "compresslevel": 1})
     write_json(directory / "trace.json", trace(frame))
@@ -87,6 +110,51 @@ def _send(root, name, allowed):
     if name not in allowed or not (root / name).is_file() or (root / name).is_symlink():
         raise HTTPException(404, "Unknown file or incomplete analysis.")
     return FileResponse(root / name, filename=name)
+
+
+def _batch_zip(stream, jobs, batch, kind):
+    """Archive complete outputs from one snapshot, including a record of omissions."""
+    from .field_ethogram import codebook, write_ethograms
+    # The queue returns detached records. No lock is held while compressing.
+    with ZipFile(stream, "w", ZIP_DEFLATED, compresslevel=1) as archive:
+        for index, item in enumerate(batch["items"], 1):
+            status = item.pop("run", None) or {}
+            if item["status"] != "completed":
+                continue
+            key = item["job"]
+            if (not key or not ID.fullmatch(key) or status.get("batch_id") != batch["id"]
+                    or status.get("status") != "completed"):
+                raise ValueError("A saved batch result is unavailable. Check Run history.")
+            job = jobs / key
+            result = read_json(job / "result.json") or {}
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(item["name"]).stem).strip("-")[:60]
+            folder = f"{index:04d}-{slug}-{key[:8]}/"
+            files = ("predictions.csv", "bouts.csv", "time_budgets.csv") if kind == "csv" else ("bouts.csv",)
+            for filename in files:
+                path = job / "outputs" / filename
+                if (filename not in result.get("files", []) or path.is_symlink() or not path.is_file()
+                        or job.is_symlink() or path.parent.is_symlink()):
+                    raise ValueError(f"Missing {filename} for batch file {index}.")
+                if kind == "csv":
+                    archive.write(path, folder + filename)
+                else:
+                    try:
+                        codebook(result)
+                    except ValueError as exc:
+                        item["export_error"] = str(exc)
+                        continue
+                    write_ethograms(archive, path, result, key, folder=folder)
+                item["folder"] = folder
+        archive.writestr("manifest.json", json.dumps(batch, indent=2, ensure_ascii=False))
+
+
+def _stream_export(stream, filename):
+    length = stream.tell()
+    stream.seek(0)
+    return StreamingResponse(iter(lambda: stream.read(64 * 1024), b""),
+        media_type="application/zip" if filename.endswith(".zip") else "text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(length)},
+        background=BackgroundTask(stream.close))
 
 
 def _study_recording(stem):
@@ -119,6 +187,7 @@ class Desktop:
         self.lock = threading.RLock()
         self.importing = threading.Lock()
         self.import_status = {}
+        self.queue = BatchQueue(self, Analysis)
 
     def check(self):
         with self.lock:
@@ -150,8 +219,31 @@ class Desktop:
                     write_json(path, {**status, "status": "stopped", "updated": now()})
                 self.process = None
 
-    def launch(self, spec):
+    def references(self, spec):
+        model = None if spec.mode == "training" else spec.model
+        synthetic = False
+        if spec.mode == "finetune" and model in MODEL_IDS:
+            raise HTTPException(422, "Study models are read only. Continue a completed local fit.")
+        if spec.mode != "training" and model not in MODEL_IDS:
+            if not model:
+                raise HTTPException(422, "Choose a fitted model.")
+            previous = _find(self.jobs, model)
+            parent = read_json(previous / "status.json", {})
+            if parent.get("status") != "completed" or not (previous / "outputs/model.ubj").exists():
+                raise HTTPException(422, "Choose a completed training run.")
+            synthetic = parent.get("synthetic", False)
+        if spec.mode == "finetune" and spec.loao:
+            raise HTTPException(422, "A base model can include held-out animals. Disable validation for fine-tuning.")
+        labels = None
+        if spec.labels:
+            labels = read_json(_find(self.labels, spec.labels) / "info.json")
+            if not labels or labels.get("id") != spec.labels:
+                raise HTTPException(422, "Attach the original label CSV again.")
+        return model, synthetic, labels
+
+    def launch(self, spec, *, batch_id=None, job_id=None):
         with self.lock:
+            self.queue.require_owner(batch_id)
             if self.check() and read_json(self.current / "status.json")["status"] == "completed":
                 # Results are committed before interpreter shutdown has finished.
                 try:
@@ -160,44 +252,41 @@ class Desktop:
                     pass
             if self.check():
                 raise HTTPException(409, "Another analysis is running. Wait or stop it in Run history.")
+            if spec.mode != "inference" and (spec.interval or spec.vedba_source != "calculated"):
+                raise HTTPException(422, "Time selection and DDMT VeDBA are inference options only.")
+            selection = [r.model_dump() for r in spec.ranges]
             try:
-                ranges = selections(self.sources, [r.model_dump() for r in spec.ranges],
-                                    inference=spec.mode == "inference")
-            except ValueError as exc:
+                from .field_timeline import time_ranges
+                requested = time_ranges(self.sources, selection, spec.interval.model_dump()) if spec.interval else selection
+                ranges = selections(self.sources, requested, inference=spec.mode == "inference")
+            except (ValueError, OSError) as exc:
                 raise HTTPException(422, str(exc)) from exc
+            if spec.vedba_source == "ddmt" and any(not r["input"].get("ddmt_available") for r in ranges):
+                raise HTTPException(422, "Each selected recording needs valid original DDMT VeDBA. "
+                                    "Choose calculated VeDBA or re-import the original data.")
             if spec.mode == "training" and spec.loao and any(
                     item["input"].get("needs_id") and not item["animal"].strip() for item in ranges):
                 raise HTTPException(422, "Set a biological animal ID for each recording without a source ID.")
-            model = None if spec.mode == "training" else spec.model
+            model, fitted_synthetic, labels = self.references(spec)
             synthetic = any(item["input"].get("synthetic", False) for item in ranges)
             if synthetic and not all(item["input"].get("synthetic") for item in ranges):
                 raise HTTPException(422, "Keep the synthetic example separate from recorded animals.")
-            if spec.mode == "finetune" and model in MODEL_IDS:
-                raise HTTPException(422, "Study models are read only. Continue a completed local fit.")
-            if spec.mode != "training" and model not in MODEL_IDS:
-                if not model:
-                    raise HTTPException(422, "Choose a fitted model.")
-                previous = _find(self.jobs, model)
-                parent = read_json(previous / "status.json", {})
-                if parent.get("status") != "completed" or not (previous / "outputs/model.ubj").exists():
-                    raise HTTPException(422, "Choose a completed training run.")
-                synthetic = synthetic or parent.get("synthetic", False)
-            if spec.mode == "finetune" and spec.loao:
-                raise HTTPException(422, "A base model can include held-out animals. Disable validation for fine-tuning.")
-            labels = None
-            if spec.labels:
-                labels = read_json(_find(self.labels, spec.labels) / "info.json")
-                if not labels or labels.get("id") != spec.labels:
-                    raise HTTPException(422, "Attach the original label CSV again.")
+            synthetic = synthetic or fitted_synthetic
             if shutil.disk_usage(self.jobs).free < 1024**3:
                 raise HTTPException(507, "Free at least 1 GiB of disk space before running.")
-            job = self.jobs / uuid.uuid4().hex
+            job = self.jobs / (job_id or uuid.uuid4().hex)
             job.mkdir()
             status = {"id": job.name, "created": now(), "status": "queued", "mode": spec.mode,
                       "model": model, "source": ranges[0]["input"]["name"], "ranges": len(ranges),
                       "synthetic": synthetic, "validated": spec.mode == "training" and spec.loao}
+            if batch_id:
+                status["batch_id"] = batch_id
+            if spec.mode == "inference":
+                status.update(threshold=spec.threshold, vedba_source=spec.vedba_source,
+                              interval=spec.interval.model_dump() if spec.interval else None)
             write_json(job / "status.json", status)
             write_json(job / "request.json", {"version": __version__, "model": model, "ranges": ranges,
+                                             "selection": selection if spec.interval else None,
                                              "labels": labels,
                                              "options": spec.model_dump(exclude={"model", "ranges", "labels"})})
             self.current = job
@@ -245,6 +334,14 @@ def router(desktop):
 
     @api.get("/study/{name}")
     def study(name: str):
+        if name == "preview.json" and SAMPLE.is_file():
+            from .recordings import preview_mapping
+            preview = read_json(EXAMPLES / name)
+            audit = preview["audit"]
+            audit.update(preview_mapping(SAMPLE, paper_codes=True))
+            audit["ddmt_available"] = audit["supplied_vedba"]
+            audit["warnings"] = [s for s in audit.get("warnings", []) if "VeDBA ignored" not in s]
+            return preview
         if name == "paper_example.png":
             return FileResponse(MODELS / name, media_type="image/png")
         if name.endswith(".txt"):
@@ -289,10 +386,50 @@ def router(desktop):
         write_json(destination / "info.json", info)
         return info
 
+    @api.post("/column-mapping")
+    async def column_mapping(request: Request, name: str, paper: bool = False, thumb: bool = False):
+        from .recordings import preview_mapping
+        suffix = Path(name).suffix.lower()
+        if suffix not in {".csv", ".txt", ".tsv", ".col", ".bin", ".raw"}:
+            raise HTTPException(422, "Unsupported recording type.")
+        prefix = bytearray()
+        async for block in request.stream():
+            if len(prefix) + len(block) > 65536:
+                raise HTTPException(413, "Send only the first 64 KiB for column mapping.")
+            prefix.extend(block)
+        with tempfile.TemporaryDirectory(prefix="mapping-", dir=sources.parent) as temp:
+            path = Path(temp) / ("header" + suffix)
+            path.write_bytes(prefix)
+            try:
+                return preview_mapping(path, paper_codes=paper, thumb=thumb)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
+    @api.post("/timeline/bounds")
+    def source_bounds(ranges: list[Range]):
+        from .field_timeline import recording_bounds
+        try:
+            return recording_bounds(sources, ranges)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @api.post("/timeline")
+    def source_timeline(spec: Overview):
+        from .field_timeline import recording_profile
+        try:
+            return recording_profile(sources, spec.ranges, spec.start, spec.stop, spec.step, spec.vedba_source)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @api.post("/sources")
     async def upload(request: Request, name: str = "", sample: bool = False, rate: float | None = None,
                      paper: bool = False, thumb: bool = False, start: int = 0, stop: int | None = None,
-                     collection: str = "", folder_ids: bool = False, study_id: str | None = None):
+                     collection: str = "", folder_ids: bool = False, study_id: str | None = None,
+                     slice_offset: int | None = Query(None, ge=0, le=10**12),
+                     slice_size: int | None = Query(None, ge=1, le=2**53 - 1),
+                     slice_modified: int = Query(0, ge=0, le=2**53 - 1)):
+        if slice_offset is not None and (sample or study_id or start or stop is not None or not slice_size):
+            raise HTTPException(422, "Select a single original file and one time interval.")
         if collection and not ID.fullmatch(collection):
             raise HTTPException(422, "Invalid import identifier.")
         if study_id is not None:
@@ -356,10 +493,17 @@ def router(desktop):
                         raise HTTPException(422, "Empty file. Select a recording with sensor observations.")
                     if declared and size != declared:
                         raise HTTPException(422, "The upload was incomplete. Choose the original file and retry.")
+                    if slice_offset is not None and size > slice_size:
+                        raise HTTPException(422, "The selected slice exceeds the original file size.")
                     source_sha256 = checksum.hexdigest()
 
                 def report(source_path, *args, **kwargs):
+                    if slice_offset is not None:
+                        kwargs["source_offset"] = kwargs.get("source_offset", 0) + slice_offset
                     info = prepare(source_path, *args, **kwargs)
+                    if slice_offset is not None:
+                        info["file_slice"] = dict(offset=slice_offset, original_bytes=slice_size,
+                                                  modified_ms=slice_modified, transferred_bytes=size)
                     if source_path == path and info["sha256"] != source_sha256:
                         raise HTTPException(409, "Recording changed during import. Restore the source and retry.")
                     if study_id is not None:
@@ -397,6 +541,7 @@ def router(desktop):
     @api.delete("/sources/{key}")
     def remove_source(key: str):
         with desktop.lock:
+            desktop.queue.protect_source(key)
             if desktop.check():
                 raise HTTPException(409, "Wait until the active job has finished.")
             shutil.rmtree(_find(sources, key))
@@ -404,7 +549,8 @@ def router(desktop):
 
     def snapshot(path):
         record = read_json(path)
-        if record and record["status"] in ("running", "queued") and path.parent != desktop.current:
+        if (record and record["status"] in ("running", "queued") and
+                path.parent != desktop.current and not desktop.queue.reader):
             record.update(status="interrupted", error="A previous Studio closed. Start a new analysis.")
         return record
 
@@ -417,9 +563,39 @@ def router(desktop):
             if not status:
                 continue
             records.append(status)
-        return {"jobs": sorted(records, key=lambda j: j["created"], reverse=True),
+        batches = desktop.queue.history()
+        return {**({"batches": batches} if batches else {}),
+                "jobs": sorted(records, key=lambda j: j["created"], reverse=True),
                 "sources": sorted((read_json(path) for path in sources.glob("*/source.json")),
                                   key=lambda s: s["created"], reverse=True)}
+
+    @api.post("/batches")
+    def queue(spec: Analysis):
+        return desktop.queue.create(spec)
+
+    @api.get("/batches/{key}")
+    def batch(key: str):
+        return desktop.queue.get(key)
+
+    @api.get("/batches/{key}/export/{kind}")
+    def batch_export(key: str, kind: Literal["csv", "ddmt"]):
+        snapshot = desktop.queue.get(key)
+        if not any(i["status"] == "completed" for i in snapshot["items"]):
+            raise HTTPException(409, "Wait for the first completed recording.")
+        stream = tempfile.SpooledTemporaryFile(max_size=2**20, dir=jobs)
+        try:
+            _batch_zip(stream, jobs, snapshot, kind)
+            return _stream_export(stream, f"batch-{key[:8]}-{kind}.zip")
+        except (ValueError, KeyError, TypeError, OverflowError, csv.Error, OSError) as exc:
+            stream.close()
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                raise HTTPException(507, "Free disk space for the batch archive.") from exc
+            detail = str(exc) if isinstance(exc, ValueError) else "Cannot read the saved batch outputs."
+            raise HTTPException(422, detail) from exc
+
+    @api.post("/batches/{key}/{action}")
+    def change_batch(key: str, action: Literal["pause", "resume", "retry", "cancel"], item: int | None = None):
+        return desktop.queue.change(key, action, item)
 
     @api.post("/jobs")
     def run(spec: Analysis):
@@ -432,6 +608,13 @@ def router(desktop):
         status = snapshot(job / "status.json")
         if status["status"] == "completed":
             status["result"] = read_json(job / "result.json")
+            if (status.get("mode") == "inference" and status["result"]
+                    and "bouts.csv" in status["result"].get("files", [])):
+                from .field_ethogram import codebook
+                try:
+                    status["ddmt_codes"] = codebook(status["result"])
+                except ValueError as exc:
+                    status["ddmt_error"] = str(exc)
         elif status["status"] == "running" and status["mode"] == "inference":
             status["activity"] = read_json(job / "activity.json")
         if (job / "console.log").exists():
@@ -459,6 +642,17 @@ def router(desktop):
             raise HTTPException(404, "Activity unavailable. Check the run and local storage.")
         return {**info, **view}
 
+    @api.get("/jobs/{key}/profile")
+    def job_profile(key: str, start: int, stop: int, step: int, session: int | None = None):
+        from .field_activity import profile
+        job, _, record = activity_job(key)
+        if record["status"] != "completed" or record["mode"] != "inference":
+            raise HTTPException(409, "Choose a completed inference for the behaviour overview.")
+        try:
+            return profile(job, session, start, stop, step)
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @api.get("/jobs/{key}/activity/{session}")
     def activity_view(key: str, session: int, start: float = 0, stop: float | None = None,
                       offset: int = Query(0, ge=0, le=2**63-1), limit: int = Query(300, ge=1, le=5000),
@@ -482,6 +676,32 @@ def router(desktop):
             raise HTTPException(422, str(exc)) from exc
         return StreamingResponse(stream, media_type="text/csv",
             headers={"Content-Disposition": f'attachment; filename="windows-{key[:7]}-{session + 1}.csv"'})
+
+    @api.get("/jobs/{key}/ethogram")
+    def ethogram(key: str, session: int | None = Query(None, ge=0)):
+        from .field_ethogram import write_ethograms
+        job = _find(jobs, key)
+        record = snapshot(job / "status.json")
+        if not record or record.get("mode") != "inference" or record["status"] != "completed":
+            raise HTTPException(409, "Choose a completed inference run for DDMT export.")
+        result = read_json(job / "result.json") or {}
+        path = job / "outputs/bouts.csv"
+        if "bouts.csv" not in result.get("files", []) or not path.is_file() or path.is_symlink():
+            raise HTTPException(404, "The full bout table is unavailable for this run.")
+        if session is not None and session >= (len(result.get("sessions") or []) or 1):
+            raise HTTPException(404, "Unknown recording.")
+        # Validate before sending headers. Large exports spill to disk, outside the
+        # saved outputs, and concurrent downloads never share a temporary file.
+        stream = tempfile.SpooledTemporaryFile(max_size=2**20, dir=job)
+        try:
+            filename = write_ethograms(stream, path, result, key, session)
+            return _stream_export(stream, filename)
+        except (ValueError, KeyError, TypeError, OverflowError, csv.Error, OSError) as exc:
+            stream.close()
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                raise HTTPException(507, "Free disk space before exporting DDMT files.") from exc
+            detail = str(exc) if isinstance(exc, ValueError) else "Cannot read the saved bout table."
+            raise HTTPException(422, detail) from exc
 
     @api.get("/jobs/{key}/comparison")
     def comparison(key: str, session: int | None = None, animal: str | None = None,

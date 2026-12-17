@@ -110,6 +110,23 @@ const exportGroups = [
     },
   ],
 ];
+function ethogramLink(job, session = null) {
+  if (!job?.ddmt_codes || !job.result.files.includes("bouts.csv")) return "";
+  const multi = job.result.sessions?.length > 1;
+  const label = session != null ? "DDMT · this recording" : multi ? "DDMT ethograms ZIP" : "DDMT ethogram CSV";
+  const url = "/api/field/jobs/" + job.id + "/ethogram" + (session == null ? "" : "?session=" + session);
+  return `<a class="download ddmt" href="${url}" download>${icon("down")}${label}</a>`;
+}
+function inferenceDownloads(job) {
+  const links = [["predictions.csv", "Predictions"], ["bouts.csv", "Bouts"], ["time_budgets.csv", "Time budgets"]]
+    .filter(([file]) => job.result.files.includes(file))
+    .map(([file, title]) =>
+      `<a class="download" href="/api/field/jobs/${job.id}/files/${file}" download>${icon("down")}${title} CSV</a>`,
+    );
+  return `<div class="downloads run-downloads" role="group" aria-label="Complete run downloads">
+    <strong>Full run</strong>${ethogramLink(job)}${links.join("")}
+  </div>${job.ddmt_error ? `<p class="note">${esc(job.ddmt_error)}</p>` : ""}`;
+}
 function fileLinks(job, compact = false) {
   const files = new Set([...job.result.files, "console.log", "request.json"]);
   const link = (
@@ -126,7 +143,14 @@ function fileLinks(job, compact = false) {
   });
   if (compact)
     return `<section class="panel exports"><div class="row"><div><h2>Download results</h2><small>Complete run · all animals and sessions</small></div>${button("export", "All files", "down")}</div>${cards[0].replace(/<h3>.*?<\/h3>/, "")}</section>`;
-  return `<div class="exports">${cards.join("")}<div class="export-grid">${[...files].map((f) => link(f, [f, "Additional run output."])).join("")}</div></div>`;
+  const ddmt = ethogramLink(job);
+  const description = ddmt
+    ? `<div class="downloads">${ddmt}<small>Predicted bouts · one CSV per session · import with DDMT Bookmarks</small></div>
+       <details><summary>DDMT behaviour codes</summary>
+       <div class="legend">${Object.entries(job.ddmt_codes).sort((a, b) => a[1] - b[1])
+         .map(([label, code]) => `<span>${code} · ${esc(label)}</span>`).join("")}</div></details>`
+    : job.ddmt_error ? `<p>${esc(job.ddmt_error)}</p>` : "";
+  return `<div class="exports">${description}${cards.join("")}<div class="export-grid">${[...files].map((f) => link(f, [f, "Additional run output."])).join("")}</div></div>`;
 }
 function confusionView(m, mode) {
   return table(

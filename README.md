@@ -10,7 +10,7 @@ Apply red deer behaviour models to collar recordings, train a classifier for you
 
 1. Download the project using **Code → Download ZIP**. Extract the entire ZIP into a writable folder. Connect to the internet for the first launch.
 2. On **Windows**, double-click `launch_validation_studio.bat`. The launcher checks for Python 3.12 x64 and tries to install it for your account if needed. On **Linux or macOS**, install 64-bit Python 3.12 with pip and venv, then run `bash launch_validation_studio.sh` in the extracted folder. Leave the terminal open. See [setup and troubleshooting](docs/install.md) if a step fails.
-3. Choose **Apply model** under **Pre-trained**, then **Run inference** on the preselected [TXT recording](example_data/revision-dataset/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Select **Export results** for the predictions, probabilities, bouts and feature tables.
+3. Choose **Apply model** under **Pre-trained**, then **Run inference** on the preselected [TXT recording](example_data/revision-dataset/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Download the [DDMT ethogram](docs/field-engine.md#load-predictions-in-ddmt), predictions, bouts or time budgets directly. **Inference history** reopens completed runs. **Export results** includes the feature tables and settings.
 4. Drag across the **Activity explorer** to zoom. Choose **Visible time range** under **Observed vs predicted**. The [example](docs/field-engine.md#compare-observations) has 2,376 comparable seconds, 2,371 seconds with label gaps and two transitions. DT1 contributed to the packaged model’s training. For an independent test on DT1, open **Paper Example**.
 5. Choose **Train your own model** for an empty workspace or **Try synthetic data** for a practice run. Custom **Inference** and **Evaluation** unlock after a local fit. The pre-trained models and their settings stay read only.
 
@@ -47,11 +47,17 @@ The highest accuracy and highest macro F1 favour different models. Accuracy give
 
 **Timing matters.** The importer keeps the measured clock when a continuous recording averages **9–11 Hz**, including normal Wildbyte jitter. Only more distant rates are resampled to 10 Hz. The original 15 recordings averaged 10.388 Hz across observed intervals. Using native times reproduced every held-out class decision from all four model variants. A forced 10 Hz grid changed about 2.3–2.5% of decisions. [Sampling check](models/sampling.csv)
 
-Original acceleration axes are required. Magnetometry and supplied VeDBA are optional. The app derives VeDBA and the ordered model features within recording boundaries. Binary support is experimental and limited to tested layouts. Compare a short interval with a calibrated DDMT export first.
+Original acceleration axes are required. Magnetometry and supplied VeDBA are optional. Check the [column mappings](docs/recordings.md#columns) for units, transformations and ignored fields. Studio calculates VeDBA by default to match model training. For inference you can [use VeDBA from DDMT](docs/field-engine.md#choose-the-vedba-signal) and compare predictions against your observations. Binary support is experimental and limited to tested layouts. Compare a short interval with a calibrated DDMT export first.
+
+### Explore a long recording
+
+For a single text file, choose **Files or folder → Choose files → Choose time range first**. The browser [scans the clock locally](docs/recordings.md#import-a-time-interval) so you can import just the hours you need. For data already imported, use the [Time explorer](docs/field-engine.md#time-explorer) to compare days in a calendar, line up daily activity patterns and zoom into a curve. Select a period and choose **Run interval**. Afterwards, inspect behaviour shares, confidence and disagreements across time or download the time bins as CSV.
 
 ### Process a folder
 
-Choose **Files or folder → Choose folder** in **Apply model** or **Training**. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report**, review IDs and start a single analysis. **Run history → Saved imports** reopens the group.
+Choose **Files or folder → Choose folder** in **Apply model** or **Training**. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report** and review IDs. **Run history → Saved imports** reopens the group.
+
+For [batch inference](docs/field-engine.md#batch-inference), choose **Review batch** and select the files. Studio processes one recording at a time. Pause after a file, resume from **Run history**, retry individual failures or download all completed DDMT ethograms and analysis CSVs as ZIPs.
 
 Select up to 1,024 recordings per import. Files larger than 2 GiB are split automatically as storage permits. Inference streams consecutive parts. The 50 million prepared-sample limit applies to training only. [Import guide and limits](docs/recordings.md#oversized-recordings)
 

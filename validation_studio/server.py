@@ -92,6 +92,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     static = Path(__file__).parent / "static"
     required_assets = ("field.html", "field.css", "field.js", "field_import.js", "field_paper.js", "field_activity.js", "field_results.js", "landscape.svg", "index.html", "startup.js", "app.js", "styles.css",
+                       "field_mapping.css", "field_slice.css", "field_slice.js", "field_slice_worker.js",
+                       "field_timeline.css", "field_timeline.js",
+                       "field_queue.css", "field_queue.js",
                        "overnight.html", "overnight.js", "overnight.css", "workbench.js", "workbench.css")
     missing = [name for name in required_assets if not (static / name).is_file()]
     if missing:
@@ -328,9 +331,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         service_stopping.clear()
         queue_thread = threading.Thread(target=start_queued, name="overnight-queue", daemon=True)
         queue_thread.start()
-        yield
-        service_stopping.set()
-        desktop.stop()
+        with desktop.queue.service():
+            yield
+            service_stopping.set()
         queue_thread.join(timeout=2)
         for thread in list(preparation_threads.values()):
             thread.join(timeout=2)

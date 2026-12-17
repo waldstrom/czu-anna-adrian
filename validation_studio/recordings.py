@@ -94,6 +94,131 @@ def _text_layout(path):
     return encoding, sep, ACC if col else header, col
 
 
+def _mapped(target, source, index=None, note=""):
+    unit = ("g" if target in ACC or target.startswith("vedba") else
+            "gauss" if target in MAG else "")
+    return dict(target=target, source=source, index=index, unit=unit, note=note)
+
+
+def _derived_columns(mapping, *, filename_id=False):
+    """Document fallback channels as well as the actual source columns."""
+    targets = {item["target"] for item in mapping}
+    if "timestamp" not in targets:
+        mapping.append(_mapped("timestamp", "Source Hz", note="Synthetic clock starting at 1970-01-01."))
+    if "animal_id" not in targets:
+        if filename_id:
+            session = next(item for item in mapping if item["target"] == "session")
+            mapping.append(_mapped("animal_id", session["source"], session["index"],
+                                   "Extract DT ID from study filenames, e.g. 032_DT1 → DT1."))
+        else:
+            mapping.append(_mapped("animal_id", "File name", note="Provisional ID, check the range assignment."))
+    if "session" not in targets:
+        mapping.append(_mapped("session", "File name", note="Split at gaps, clock resets and animal changes."))
+    mapping.append(_mapped("vedba", "Acc X, Y, Z", note="Default. Five-sample quadratic SG, "
+                           "centred 2 s static mean, then norm of dynamic acceleration."))
+
+
+def header_mapping(header, *, paper_codes=False, col=False, frame=None):
+    """Describe the parser's actual aliases and precedence. Display positions start at one."""
+    fields = _mapping(header)
+    mapping, ignored = [], []
+    event_used = frame.attrs.get("event_used") if frame is not None else None
+    names = {i: name for name, i in fields.items()}
+    for i, source in enumerate(header):
+        name = names.get(i)
+        reason = None
+        if name is None:
+            reason = ("Smoothed channel excluded." if _key(source).endswith(("sm", "smoothed"))
+                      else "No matching field or a higher-priority alias was selected.")
+        elif name in MAG and frame is not None and name not in frame:
+            reason = "Magnetic axes were empty or all zero."
+        elif name in {"date", "time"} and "timestamp" in fields:
+            reason = "Full timestamp takes precedence."
+        elif name == "event" and event_used is False:
+            reason = "Text labels take precedence."
+        elif name == "label" and event_used:
+            reason = "Empty text labels replaced by event codes."
+        elif name == "vedba" and frame is not None and "vedba_ddmt" not in frame:
+            reason = "VeDBA must be finite and non-negative throughout the selected data."
+        if reason:
+            ignored.append(dict(source=source, index=i + 1, note=reason))
+            continue
+        target, note = name, ""
+        if name in ACC + MAG:
+            note = "Headerless XYZ order." if col else "Original axis. Check input units, no scaling applied."
+        elif name == "event":
+            target = "label"
+            note = ("Study codes 1–6 and 8. Codes 0 and 7 are unlabelled." if paper_codes
+                    else "Nonzero event codes kept as labels.")
+            if event_used is None and "label" in fields:
+                note = "Only if the text label column is empty. " + note
+        elif name == "label":
+            note = "Reference annotations only during inference."
+        elif name == "vedba":
+            target, note = "vedba_ddmt", "Optional supplied VeDBA. Uses the same time grid as the axes."
+        elif name in {"date", "time"}:
+            target, note = "timestamp", "Combine day-first date and time."
+        elif name == "timestamp":
+            note = "Explicit offsets converted to UTC. Other times retain the logger clock."
+        elif name == "session":
+            note = "Split at gaps, clock resets and animal changes."
+        mapping.append(_mapped(target, f"Column {i + 1}" if col else source, i + 1, note))
+    filename = "session" in fields and _key(header[fields["session"]]) == "filename"
+    _derived_columns(mapping, filename_id=filename and (frame is None or "animal_id" in frame))
+    return dict(format="DDMT COL" if col else "delimited text", column_mapping=mapping,
+                ignored_columns=ignored, supplied_vedba="vedba" in fields,
+                ddmt_available=None if frame is None and "vedba" in fields else
+                frame is not None and "vedba_ddmt" in frame)
+
+
+def _binary_mapping(kind, has_mag=True):
+    mapping, ignored = [], []
+    spa = kind == "Wildbyte Daily Diary Thumb SPA"
+    rs = kind == "DDMT RAW RS"
+    for i, name in enumerate(ACC + MAG):
+        if spa:
+            source = ("ACC" if i < 3 else "MAG") + " word " + "YXZYXZ"[i]
+            note = ("−scale", "−scale", "+scale", "÷ −2200", "÷ 2200", "÷ 2200")[i]
+            note += " (Thumb calibration, truncated to 1/4096)."
+        else:
+            source = ("RS int32 channel " if rs else "Float32 channel ") + str(i + 1)
+            note = "Fixed point ÷ 4096." if rs else "Read as stored. May already be processed."
+        if name in MAG and not has_mag:
+            ignored.append(dict(source=source, index=None, note="All magnetic axes were zero."))
+        else:
+            mapping.append(_mapped(name, source, note=note))
+    if spa or rs:
+        mapping.append(_mapped("timestamp", "Sector calendar + sample second" if spa else "RS calendar fields",
+                               note="Logger clock, whole-second fractions reconstructed when needed."))
+    if not spa:
+        ignored.append(dict(source="Channels 7–10", index=None, note="Outside the six-axis input profile."))
+    _derived_columns(mapping)
+    return dict(format=kind, column_mapping=mapping, ignored_columns=ignored,
+                supplied_vedba=False, ddmt_available=False)
+
+
+def preview_mapping(path, *, paper_codes=False, thumb=False):
+    """Inspect only the header. The complete import still checks samples and binary layout."""
+    path = Path(path)
+    with path.open("rb") as stream:
+        prefix = stream.read(1024)
+    if prefix[1006:1009] == b"SPA":
+        return {**_binary_mapping("Wildbyte Daily Diary Thumb SPA"), "needs_thumb": not thumb}
+    if prefix[:2] == b"RS" and (path.suffix.lower() == ".raw" or b"\0" in prefix):
+        return _binary_mapping("DDMT RAW RS")
+    if prefix[4:8] == b"\x0a\0\0\0":
+        return _binary_mapping("DDMT accel binary")
+    if path.suffix.lower() in {".bin", ".raw", ".ddmt"} or b"\0" in prefix:
+        raise ValueError(BINARY_HELP)
+    try:
+        encoding, sep, header, col = _text_layout(path)
+    except (UnicodeError, csv.Error) as exc:
+        raise ValueError("Cannot read the recording header. Check its encoding and delimiter.") from exc
+    # The byte-range picker uses zero-based positions for direct array indexing.
+    return {**header_mapping(header, paper_codes=paper_codes, col=col), "fields": _mapping(header),
+            "separator": sep, "encoding": encoding, "has_header": not col, "header": header}
+
+
 def _lines(stream):
     """Cap a physical row before the CSV reader allocates a list of fields."""
     while line := stream.readline(65537):
@@ -102,7 +227,7 @@ def _lines(stream):
         yield line
 
 
-def _text_data(path, start, stop, paper_codes, notes):
+def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_used=None):
     encoding, sep, header, col = _text_layout(path)
     fields = _mapping(header)
     rows = []
@@ -161,7 +286,12 @@ def _text_data(path, start, stop, paper_codes, notes):
         if len(bad):
             raise ValueError(f"Invalid or missing {name} at data row {start + int(bad[0]) + 1}. "
                              "Repair the measurement or split around it.")
-    if "event" in fields and ("label" not in frame or frame.label.eq("").all()):
+    # A crop with no annotations must not activate event codes that the
+    # original import explicitly ignored in favour of the text labels.
+    if event_used is None:
+        event_used = "event" in fields and ("label" not in frame or bool(frame.label.eq("").all()))
+    frame.attrs["event_used"] = event_used
+    if event_used:
         event = frame["event"]
         if paper_codes:
             code = pd.to_numeric(event.str.replace(",", ".", regex=False), errors="coerce")
@@ -203,7 +333,18 @@ def _text_data(path, start, stop, paper_codes, notes):
             raise ValueError(f"Invalid timestamp at data row {start + int(bad[0]) + 1}. "
                              "Use ISO 8601 or DD/MM/YYYY and HH:MM:SS.sss.")
         frame["timestamp"] = times.dt.tz_localize(None).astype("datetime64[ns]")
-    return frame, "DDMT COL" if col else "delimited text"
+    if "vedba" in fields:
+        values = frame.pop("vedba")
+        if sep != ",":
+            values = values.str.replace(",", ".", regex=False)
+        values = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
+        bad = np.flatnonzero(~np.isfinite(values) | (values < 0))
+        if len(bad):
+            notes.append(f"DDMT VeDBA unavailable. {len(bad):,} invalid values in this selection, "
+                         f"first at data row {source_offset + start + int(bad[0]) + 1:,}. Studio can calculate VeDBA.")
+        else:
+            frame["vedba_ddmt"] = values
+    return frame, header, col
 
 
 def _take(count, start, stop, context=False):
@@ -307,8 +448,22 @@ def _binary_data(path, prefix, start, stop, thumb, notes):
     return frame, kind
 
 
-def _clock(frame, rate_hz, start, notes):
+def _clock(frame, rate_hz, start, notes, indexed_clock=None):
     """Return integer nanoseconds, segment boundaries and descriptive source Hz."""
+    if indexed_clock is not None:
+        # The verified import clock preserves fractional positions even
+        # when a crop of whole-second DDMT data is too short to infer Hz.
+        times, breaks, part_hz = indexed_clock
+        if len(times) != len(frame):
+            raise ValueError("Recording clock length mismatch. Re-import the source.")
+        # Retain the original split points. An interval bounded by a few
+        # samples near a gap can have a misleading median time step.
+        edges = np.r_[0, breaks, len(frame)]
+        intervals = np.delete(np.diff(times), breaks - 1)
+        if not len(intervals):
+            notes.append("Isolated samples only. Reporting the source part's median Hz.")
+            return times, edges, part_hz, part_hz
+        return times, edges, float(1e9 / intervals.mean()), float(1e9 / np.median(intervals))
     if "timestamp" not in frame:
         if rate_hz is None:
             raise ValueError("No timestamps. Enter the source sampling rate in Hz or export date and time.")
@@ -396,10 +551,12 @@ def _grid(frame, times, boundaries, force_10hz, notes):
     if (convert & (rates > 10.5)).any():
         notes.append("Applied a zero-phase 4.5 Hz low-pass filter before downsampling.")
     channels = ACC + (MAG if "mag_x" in frame else [])
+    if "vedba_ddmt" in frame:
+        channels.append("vedba_ddmt")
     values = frame[channels].to_numpy(dtype=float)
     labels = frame["label"].to_numpy()
     parts = []
-    mixed_count = 0
+    mixed_count = clipped_vedba = 0
     for i, (a, b) in enumerate(zip(boundaries, boundaries[1:])):
         source = times[a:b] - times[a]
         data, targets = values[a:b], labels[a:b]
@@ -412,6 +569,10 @@ def _grid(frame, times, boundaries, force_10hz, notes):
                 lowpass = butter(4, 4.5, fs=rates[i], output="sos")
                 data = sosfiltfilt(lowpass, data, axis=0, padlen=min(len(data) - 1, 15))
             data = np.column_stack([np.interp(grid, source, col) for col in data.T])
+            if "vedba_ddmt" in frame:
+                # Zero-phase anti-aliasing can undershoot at sharp DDMT peaks.
+                clipped_vedba += int((data[:, -1] < 0).sum())
+                data[:, -1] = np.maximum(0., data[:, -1])
             # A nearest-sample lookup could silently skip a short label gap.
             targets, mixed = resample_labels(source, targets, grid, TARGET_NS)
         else:
@@ -437,6 +598,8 @@ def _grid(frame, times, boundaries, force_10hz, notes):
         parts.append(part)
     action = "native" if not convert.any() else "resampled" if convert.all() else "mixed"
     result = pd.concat(parts, ignore_index=True)
+    if clipped_vedba:
+        notes.append(f"Clipped {clipped_vedba:,} negative filter undershoots in resampled DDMT VeDBA to zero.")
     if mixed_count:
         result["label_mixed"] = result["label_mixed"].eq(True)
         notes.append(f"Excluded {mixed_count:,} resampled intervals with conflicting labels from scoring and training.")
@@ -444,7 +607,8 @@ def _grid(frame, times, boundaries, force_10hz, notes):
 
 
 def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_codes=False,
-                   thumb=False, force_10hz=False, source_offset=0):
+                   thumb=False, force_10hz=False, source_offset=0, clock_sink=None, indexed_clock=None,
+                   event_used=None):
     """Load a half-open, zero-based range of original rows, returning frame and audit."""
     path = Path(path)
     if path.stat().st_size > MAX_FILE_BYTES:
@@ -462,9 +626,14 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
         frame, kind = _binary_data(path, prefix, start_row, stop_row, thumb, notes)
     else:
         try:
-            frame, kind = _text_data(path, start_row, stop_row, paper_codes, notes)
+            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes, source_offset, event_used)
         except (UnicodeError, csv.Error) as exc:
             raise ValueError("Cannot read delimited text. Use UTF-8, check quoting or export with DDMT.") from exc
+    if "mag_x" in frame and not frame[MAG].to_numpy().any():
+        frame = frame.drop(columns=MAG)
+        notes.append("All magnetometer values are zero. Treated as absent.")
+    mapping = (_binary_mapping(kind, "mag_x" in frame) if binary else
+               header_mapping(header, paper_codes=paper_codes, col=col, frame=frame))
     needs_id = "animal_id" not in frame
     if needs_id:
         frame["animal_id"] = path.stem
@@ -475,23 +644,21 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
         frame["label"] = ""
     if (frame["animal_id"] == "").any() or (frame["session"] == "").any():
         raise ValueError("Blank animal or recording identifiers. Fill them in before importing.")
-    if "vedba" in frame:
-        notes.append("Supplied VeDBA ignored. The model derives it from acceleration.")
-    if "mag_x" in frame and not frame[MAG].to_numpy().any():
-        frame = frame.drop(columns=MAG)
-        notes.append("All magnetometer values are zero. Treated as absent.")
     first = source_offset + start_row
-    times, boundaries, hz, median = _clock(frame, rate_hz, first, notes)
+    times, boundaries, hz, median = _clock(frame, rate_hz, first, notes, indexed_clock)
+    if clock_sink is not None:
+        clock_sink(times, boundaries)
     result, action, converted = _grid(frame, times, boundaries, force_10hz, notes)
     return result, {
-        "format": kind, "source_rows": len(frame), "rows": len(result),
+        **mapping, "source_rows": len(frame), "rows": len(result),
         "animals": result["animal_id"].unique().tolist(), "needs_id": needs_id,
         "sessions": len(boundaries) - 1,
         "start": result.timestamp.min().isoformat(), "end": result.timestamp.max().isoformat(),
         "rate_hz": round(hz, 6), "median_hz": round(median, 6), "target_hz": 10,
         "sampling": action, "resampled": bool(converted), "resampled_sessions": converted,
         "forced_grid": force_10hz, "has_mag": "mag_x" in frame,
-        "supplied_vedba": "vedba" in frame, "labelled_rows": int((result.label != "").sum()),
+        "labelled_rows": int((result.label != "").sum()),
+        "event_used": frame.attrs.get("event_used"),
         "paper_codes": paper_codes, "start_row": first, "stop_row": first + len(frame),
         "raw_start": pd.Timestamp(times[0]).isoformat(), "raw_end": pd.Timestamp(times[-1]).isoformat(),
         "warnings": notes,

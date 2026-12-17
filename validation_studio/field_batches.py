@@ -66,7 +66,8 @@ def _contiguous(left, right, previous, current, previous_session):
     if a.animal_id != b.animal_id:
         return False, None
     same_part = current is previous and previous_session == b.session
-    split = (previous.get("group_id") and previous.get("full_part") and current.get("full_part")
+    split = (previous.get("group_id") and previous.get("ends_part", previous.get("full_part"))
+             and current.get("starts_part", current.get("full_part"))
              and previous["group_id"] == current.get("group_id")
              and previous["sha256"] == current["sha256"]
              and previous["part_index"] + 1 == current["part_index"]
