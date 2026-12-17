@@ -18,6 +18,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
@@ -434,6 +435,12 @@ def router(desktop):
         status = snapshot(job / "status.json")
         if status["status"] == "completed":
             status["result"] = read_json(job / "result.json")
+            if status.get("mode") == "inference" and status["result"]:
+                from .field_ethogram import codebook
+                try:
+                    status["ddmt_codes"] = codebook(status["result"])
+                except ValueError as exc:
+                    status["ddmt_error"] = str(exc)
         elif status["status"] == "running" and status["mode"] == "inference":
             status["activity"] = read_json(job / "activity.json")
         if (job / "console.log").exists():
@@ -484,6 +491,37 @@ def router(desktop):
             raise HTTPException(422, str(exc)) from exc
         return StreamingResponse(stream, media_type="text/csv",
             headers={"Content-Disposition": f'attachment; filename="windows-{key[:7]}-{session + 1}.csv"'})
+
+    @api.get("/jobs/{key}/ethogram")
+    def ethogram(key: str, session: int | None = Query(None, ge=0)):
+        from .field_ethogram import write_ethograms
+        job = _find(jobs, key)
+        record = snapshot(job / "status.json")
+        if not record or record.get("mode") != "inference" or record["status"] != "completed":
+            raise HTTPException(409, "Choose a completed inference run for DDMT export.")
+        result = read_json(job / "result.json") or {}
+        path = job / "outputs/bouts.csv"
+        if "bouts.csv" not in result.get("files", []) or not path.is_file() or path.is_symlink():
+            raise HTTPException(404, "The full bout table is unavailable for this run.")
+        if session is not None and session >= (len(result.get("sessions") or []) or 1):
+            raise HTTPException(404, "Unknown recording.")
+        # Validate before sending headers. Large exports spill to disk, outside the
+        # saved outputs, and concurrent downloads never share a temporary file.
+        stream = tempfile.SpooledTemporaryFile(max_size=2**20, dir=job)
+        try:
+            filename = write_ethograms(stream, path, result, key, session)
+            length = stream.tell()
+            stream.seek(0)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            stream.close()
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                raise HTTPException(507, "Free disk space before exporting DDMT files.") from exc
+            detail = str(exc) if isinstance(exc, ValueError) else "Cannot read the saved bout table."
+            raise HTTPException(422, detail) from exc
+        return StreamingResponse(iter(lambda: stream.read(64 * 1024), b""),
+            media_type="application/zip" if filename.endswith(".zip") else "text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(length)},
+            background=BackgroundTask(stream.close))
 
     @api.get("/jobs/{key}/comparison")
     def comparison(key: str, session: int | None = None, animal: str | None = None,
