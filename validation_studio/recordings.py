@@ -128,7 +128,7 @@ def header_mapping(header, *, paper_codes=False, col=False, frame=None):
         name = names.get(i)
         reason = None
         if name is None:
-            reason = ("Smoothed channel excluded." if "sm" in _key(source)
+            reason = ("Smoothed channel excluded." if _key(source).endswith(("sm", "smoothed"))
                       else "No matching field or a higher-priority alias was selected.")
         elif name in MAG and frame is not None and name not in frame:
             reason = "Magnetic axes were empty or all zero."
@@ -227,7 +227,7 @@ def _lines(stream):
         yield line
 
 
-def _text_data(path, start, stop, paper_codes, notes):
+def _text_data(path, start, stop, paper_codes, notes, source_offset=0):
     encoding, sep, header, col = _text_layout(path)
     fields = _mapping(header)
     rows = []
@@ -286,7 +286,7 @@ def _text_data(path, start, stop, paper_codes, notes):
         if len(bad):
             raise ValueError(f"Invalid or missing {name} at data row {start + int(bad[0]) + 1}. "
                              "Repair the measurement or split around it.")
-    frame.attrs["event_used"] = "event" in fields and ("label" not in frame or frame.label.eq("").all())
+    frame.attrs["event_used"] = "event" in fields and ("label" not in frame or bool(frame.label.eq("").all()))
     if frame.attrs["event_used"]:
         event = frame["event"]
         if paper_codes:
@@ -337,7 +337,7 @@ def _text_data(path, start, stop, paper_codes, notes):
         bad = np.flatnonzero(~np.isfinite(values) | (values < 0))
         if len(bad):
             notes.append(f"DDMT VeDBA unavailable. {len(bad):,} invalid values in this selection, "
-                         f"first at data row {start + int(bad[0]) + 1:,}. Studio can calculate VeDBA.")
+                         f"first at data row {source_offset + start + int(bad[0]) + 1:,}. Studio can calculate VeDBA.")
         else:
             frame["vedba_ddmt"] = values
     return frame, header, col
@@ -607,7 +607,7 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
         frame, kind = _binary_data(path, prefix, start_row, stop_row, thumb, notes)
     else:
         try:
-            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes)
+            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes, source_offset)
         except (UnicodeError, csv.Error) as exc:
             raise ValueError("Cannot read delimited text. Use UTF-8, check quoting or export with DDMT.") from exc
     if "mag_x" in frame and not frame[MAG].to_numpy().any():
