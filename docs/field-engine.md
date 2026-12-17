@@ -9,6 +9,22 @@ The browser app runs locally. Start with [installation](install.md) and [recordi
 3. Choose **Run inference**. Check the time series, changes in behaviour and confidence before exporting. The model assigns a known class to every complete window. An unfamiliar behaviour can still receive a high probability.
 4. Optionally set a confidence threshold. If the largest class probability falls below it, the displayed label becomes **Uncertain**. The original prediction and every class probability remain available. This is a review aid. Check calibration on local annotations before using a threshold as evidence of reliability.
 
+### Reopen an inference run
+
+Choose a completed run from **Inference history** above **Recording & model**. Each workspace lists its own runs, newest first. The date, source, model and short run ID distinguish repeated analyses. New runs also show the confidence threshold. Selection restores the recordings, ranges, labels, model settings and results without running the model again.
+
+The history stays in your local Studio data directory across restarts. **All runs** also lists training jobs and interrupted or failed attempts. If you remove an import, opening a saved run still gives you its exports. Earlier inference runs with a complete bout table and summary can also produce DDMT files.
+
+### Load predictions in DDMT
+
+1. Under **Full run**, choose **DDMT ethogram CSV**. For multiple sessions, **DDMT ethograms ZIP** contains a separate CSV for each animal and continuous recording segment. Alternatively, select a session in **Activity explorer** and choose **DDMT · this recording** for that entire session.
+2. Open the corresponding logger recording in DDMT. Check that the clocks match, including any time offset. Studio converts explicit offsets to UTC and keeps timezone-free timestamps unchanged. Recordings without dates use a synthetic clock beginning on 1 January 1970 and need time alignment.
+3. In DDMT, choose **Bookmarks → Load bookmarks → Do action**, select the behaviour ethogram CSV file type and open the extracted CSV. Check the first bout against the original clock. For the DT1 example it starts on 14 March 2019 at 14:35:03.300.
+
+The export uses the saved prediction threshold and the full `bouts.csv`. Zooming, filtering scores or paging through bouts leaves the file unchanged. The 14 code rows and event columns follow the [DDMT manual, chapter 6](https://github.com/DDMT-Software/DDMT/blob/main/DDMT%20User%20Manual%2002%20May%202024.pdf) and the [updated ethogram example](https://github.com/DDMT-Software/DDMT/blob/26883b5fed9254863d793f7f8994a88b746717d8/DDMT04112026.zip). The `decimal` column holds the fraction of the start second. Duration is in seconds and `events width` is zero. Gaps remain empty.
+
+Study labels keep their original codes 1–8. Studio assigns **9** to **Fast locomotion** and **10** to **Uncertain** when present. A pooled prediction cannot distinguish Running from Trotting. Custom labels use free slots, preserving numeric event IDs from 1 to 14 where available. Check the mapping at the top of the CSV. If more than 14 labels occur in a run, Studio offers the ordinary CSVs and explains the DDMT limit.
+
 ### Activity explorer
 
 The first available batch appears while later sections are processing. **Follow latest** switches to newly available recordings. Select a recording or zoom to stay with a particular interval. Predictions are provisional until completion. A bout can continue into the next batch. This is offline processing of recorded data.
@@ -74,6 +90,7 @@ The horizontal axis of a precision–recall curve shows how many observed positi
 
 | File | Contents |
 | --- | --- |
+| `ddmt-*.csv`, `ddmt-*.zip` | DDMT ethograms generated from saved inference bouts on download. Each CSV covers one session. |
 | `predictions.csv` | Inference or held-out predictions for complete seconds, input sample count, raw prediction, displayed label, confidence and numbered probability columns. |
 | `bouts.csv` | Every predicted bout across the complete run. |
 | `observed_predictions.csv` | Inference seconds with observed class, status (`matched`, `gap`, `mixed`, `unknown`), raw prediction, confidence and displayed label. Matched means the reference can be compared, even for an incorrect prediction. |

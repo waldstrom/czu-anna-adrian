@@ -2,6 +2,10 @@
 
 Versions identify software in the source tree. A version entry alone does not establish a tagged GitHub release or a deposited dataset.
 
+## Unreleased
+
+- Reopen pre-trained and custom runs from **Inference history**. Download [DDMT ethograms](docs/field-engine.md#load-predictions-in-ddmt), predictions, bouts and time budgets directly from completed inference results.
+
 ## v2.3.0 · 14 December 2026
 
 - Choose between read-only study fits and a custom workspace with synthetic practice data, local continuation, inference and evaluation.
