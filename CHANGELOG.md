@@ -5,7 +5,9 @@ Versions identify software in the source tree. A version entry alone does not es
 ## Unreleased
 
 - Queue [batch inference](docs/field-engine.md#batch-inference) for a folder or a selection of recordings. Pause after a file, resume after a restart, retry failed files and download completed results in bulk.
-- [Choose a time range before import](docs/recordings.md#import-a-time-interval) for a long text recording. Inspect column mappings, units and exclusions. Inference can use a supplied DDMT VeDBA column or the default calculation used for training.
+- [Choose dates before import](docs/recordings.md#import-a-time-interval) across text recordings. The calendar opens automatically for multiple files or at least 32 MiB. Large inference imports index clocks first and prepare the selected sensor data in blocks on demand.
+- Review column mappings, units and exclusions. Inference can use supplied DDMT VeDBA or the default calculation used for training. [Whole-second clocks](docs/recordings.md#how-studio-handles-sampling) now retain isolated dense seconds within supported rates and flag possible bookmark overlaps with original row numbers.
+- Run a [workflow benchmark](docs/field-engine.md#workflow-benchmark) in **Setup & hardware**. Measure data preparation, feature extraction, inference, the CPU workflow and a 200-round fit. Compare CPU and available CUDA timings and download the results as JSON.
 - Select the interval to classify in the [Time explorer](docs/field-engine.md#time-explorer). Compare input signals and predictions by calendar day, daily row or zoomable curve. Download time bins as CSV.
 - Reopen pre-trained and custom runs from **Inference history**. Download [DDMT ethograms](docs/field-engine.md#load-predictions-in-ddmt), predictions, bouts and time budgets directly from completed inference results.
 
