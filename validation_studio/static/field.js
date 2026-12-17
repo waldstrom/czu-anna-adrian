@@ -289,7 +289,7 @@ function configPanel() {
   return `<section class="panel picker">
     ${sourcePanel()}${modelPanel()}<div class="actions">
       ${button("settings", "", "settings", "gear")}
-      ${button("run", "Run inference", "play", "primary run")}
+      ${button("run", state.interval ? "Run interval" : "Run inference", "play", "primary run")}
     </div></section>`;
 }
 function settingsPanel() {
@@ -396,7 +396,9 @@ function inferenceHistory() {
   const choices = runs.map((j) => {
     const source = j.source + (j.ranges > 1 ? " · " + fmt(j.ranges) + " ranges" : "");
     const threshold = j.threshold == null ? "" : " · confidence ≥ " + fmt(100 * j.threshold) + "%";
-    const label = `${date(j.created)} · ${j.id.slice(0, 7)} · ${source} · ${runModel(j)}${threshold} · ${fmt(j.windows)} s`;
+    const interval = j.interval ? ` · ${clockLabel(j.interval.start)} – ${clockLabel(j.interval.stop)}` : "";
+    const signal = j.vedba_source === "ddmt" ? " · DDMT VeDBA" : "";
+    const label = `${date(j.created)} · ${j.id.slice(0, 7)} · ${source}${interval} · ${runModel(j)}${signal}${threshold} · ${fmt(j.windows)} s`;
     return option(j.id, label, state.view?.id);
   });
   return `<div class="inference-history">
@@ -414,16 +416,17 @@ function inference() {
       ${button("upload", "Files or folder", "folder", "primary")}</section>`;
   const live = state.active?.mode === "inference" ? state.active : null;
   const job = live || state.view;
-  const demo = !job && state.scope === "study" && sample() && state.model === "motion-6" && !state.threshold && !state.labels;
+  const demo = !job && state.scope === "study" && sample() && state.model === "motion-6" &&
+    !state.threshold && !state.labels && !state.interval && state.vedbaSource === "calculated";
   const result = job?.result;
   const indexed = live || result?.activity;
   const data = demo ? state.preview.result : job?.segment || result;
   const trace = job?.segment?.trace || job?.trace || state.sourceTrace || state.preview.trace;
   return `${inferenceHistory()}<div class="row intro"><h2>Recording &amp; model</h2><div class="actions">
     ${result ? button("export", "Export results", "down") : ""}${button("upload", "Files or folder", "folder")}</div></div>
-    ${importNote()}${configPanel()}${referenceInput()}${mappingAudit()}
+    ${importNote()}${configPanel()}${signalChoice()}${referenceInput()}${mappingAudit()}
     ${state.scope === "custom" ? `<div class="row note">${button("test-selected", "Replace with independent recordings", "folder", "text")}${button("clear-ranges", "Clear selection", "x", "text")}</div>` :
-      `<p class="micro"><a href="#method">Training details</a> · <a href="#paper" data-model="${state.model}">Held-out evaluation</a> · Model weights and preprocessing are fixed.</p>`}
+      `<p class="micro"><a href="#method">Training details</a> · <a href="#paper" data-model="${state.model}">Held-out evaluation</a> · Pre-trained weights are fixed.</p>`}
     ${reusingTraining() ? '<p class="import-note attention">This selection includes data from the last training run. Use independent animals to measure transfer. Importing new recordings here replaces the training selection and its labels.</p>' : ""}
     ${syntheticNote(sources().some((s) => s.synthetic) || fitted().some((j) => j.id === state.model && j.synthetic))}
     ${
@@ -440,7 +443,8 @@ function inference() {
     ${!indexed && result?.sessions?.length ? `<label class="session">Recording shown below<select id="session">${result.sessions.map((s, i) => option(i, s.animal + " · " + s.session + " · " + time(s.windows), job.position)).join("")}</select></label>` : ""}
     ${result ? skippedSections(result) : ""}
     ${(result?.warnings || []).map((w) => `<p class="note">${esc(w)}</p>`).join("")}
-    ${indexed ? explorer(job) : explorer(job, trace, data)}
+    ${timeExplorer(job)}
+    ${indexed ? explorer(job) : !job && state.vedbaSource === "ddmt" ? "" : explorer(job, trace, data)}
     ${result ? fileLinks(job, true) : ""}`;
 }
 function syntheticNote(used = sources().some((s) => s.synthetic)) {
@@ -669,8 +673,22 @@ function showJob(job) {
     <a class="download" href="/api/field/jobs/${job.id}/files/console.log" download>Log file</a>
     ${active(job) ? button("stop", "Stop run") : job.result ? button("export", "Export", "down") : ""}`;
 }
+async function prepareTime() {
+  if (state.importing || state.active || !sample()) return;
+  state.importing = { starting: true };
+  progress("Indexing the example recording…");
+  render();
+  try {
+    await materialize();
+  } finally {
+    state.importing = null;
+    progress();
+    render();
+  }
+}
 async function run() {
   if (state.active || state.importing) throw Error("Wait for the current import or analysis to finish.");
+  if ($("#time-panel") && state.navigator?.invalid) throw Error("Check the start and end of the interval.");
   state.importing = { starting: true };
   render();
   try {
@@ -680,7 +698,8 @@ async function run() {
     if (sample()) await materialize();
     const opts = train
       ? { ...state.train }
-      : { mode: "inference", device: state.device, threshold: state.threshold };
+      : { mode: "inference", device: state.device, threshold: state.threshold,
+          interval: state.interval, vedba_source: state.vedbaSource };
     if (opts.mode === "finetune") opts.loao = false;
     state.active = await api("field/jobs", "POST", {
       ...opts,
@@ -688,7 +707,7 @@ async function run() {
       labels: state.labels?.id,
       ranges: state.ranges,
     });
-    if (!train) state.view = null;
+    if (!train) state.view = state.navigator = null;
   } catch (e) {
     progress();
     throw e;
@@ -793,14 +812,19 @@ async function restoreJob(job) {
   }
   // Fetch before replacing the selection so a missing file cannot mix two runs.
   const preview = job.mode === "inference" && !job.result.activity;
+  const available = new Set(state.history.sources.map(s => s.id));
+  const ranges = spec.selection?.every(r => available.has(r.source)) ? spec.selection : spec.ranges;
   const [sourceTrace, trace, segment] = await Promise.all([
-    api("field/sources/" + spec.ranges[0].source + "/trace.json"),
+    api("field/sources/" + ranges[0].source + "/trace.json"),
     preview ? api("field/jobs/" + id + "/files/trace.json") : null,
     preview && job.result.sessions?.length ? api("field/jobs/" + id + "/sessions/0") : null,
   ]);
   selectWorkspace(scopeFor(jobPage(job)));
   state.lastImport = null;
-  state.ranges = spec.ranges.map(({ source, first, last, animal }) => ({ source, first, last, animal }));
+  state.ranges = ranges.map(({ source, first, last, animal }) => ({ source, first, last, animal }));
+  state.navigator = null;
+  state.interval = spec.options.interval || null;
+  state.vedbaSource = spec.options.vedba_source || "calculated";
   state.labels = spec.labels || null;
   state.sourceTrace = sourceTrace;
   state.view = null;
@@ -865,6 +889,7 @@ function render() {
     $$(
       '#step-content [data-action="synthetic"],#step-content #mode,#step-content [data-action="test-selected"],#step-content [data-action="use-model"],#step-content .reference-input button,#step-content .gear,#step-content [data-action="test-local"],#step-content [data-action="run"],#step-content [data-action="upload"],#step-content [data-action="ranges"],#step-content .assignment button,#step-content input:not(#pan),#step-content #model,#step-content [data-train],#step-content [data-action^="add-"],#step-content [data-action^="collection-"],#step-content [data-action^="open-"],#step-content [data-action^="delete-"],#step-content [data-action="clear-ranges"],#step-content [data-action="study-files"],#step-content [data-action="sample"]',
     ).forEach((el) => (el.disabled = true));
+  if ($("#time-panel")) state.navigator.mount();
   if ($("#explorer")) state.explorer.load(!state.explorer.preview).catch(error);
 }
 async function click(action) {
@@ -887,6 +912,7 @@ async function click(action) {
     return uploadPanel(state.localEval.mode === "inference" ? state.localEval.model : state.localEval.id);
   }
   if (action === "upload") return uploadPanel(reusingTraining() ? state.model : null);
+  if (action === "prepare-time") return prepareTime();
   if (action === "study-files") return studySources();
   if (action === "report") return importReport();
   if (action === "download-report") return downloadReport();
@@ -1051,6 +1077,13 @@ async function change(e) {
   const el = e.target;
   if (handlePaperChange(el)) return;
   if (el.id === "inference-run" && el.value) return openRun(el.value);
+  if (el.id === "vedba-source") {
+    state.vedbaSource = el.value;
+    state.view = state.navigator = state.explorer = null;
+    if (sample() && el.value === "ddmt") return prepareTime();
+    render();
+    return;
+  }
   if (el.id === "study-model") {
     setStudyModel(el.value);
     render();
@@ -1137,7 +1170,9 @@ async function init() {
     const page = jobPage(state.active);
     selectWorkspace(scopeFor(page));
     location.hash = page;
-    state.ranges = config.ranges.map(({ source, first, last, animal }) => ({ source, first, last, animal }));
+    state.ranges = (config.selection || config.ranges).map(({ source, first, last, animal }) => ({ source, first, last, animal }));
+    state.interval = config.options.interval || null;
+    state.vedbaSource = config.options.vedba_source || "calculated";
     state.labels = config.labels || null;
     if (state.active.mode === "inference") {
       state.model = config.model;

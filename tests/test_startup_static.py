@@ -128,6 +128,8 @@ def test_status_identifies_exact_build_and_instance_without_a_session_token(clie
     assert status["source_directory"] == str(Path(service.__file__).resolve().parent.parent)
     assert status["data_directory"] == str(client.app.state.data_dir)
     assert set(status["assets"]) == {"field.html", "field.js", "field_import.js", "field_paper.js", "field_activity.js", "field_results.js", "field.css", "landscape.svg", "index.html", "startup.js", "app.js", "styles.css",
+                                     "field_mapping.css", "field_slice.css", "field_slice.js", "field_slice_worker.js",
+                                     "field_timeline.css", "field_timeline.js",
                                      "overnight.html", "overnight.js", "overnight.css", "workbench.js", "workbench.css"}
     for name, asset in status["assets"].items():
         contents = (Path(service.__file__).parent / "static" / name).read_bytes()
@@ -166,7 +168,12 @@ def test_shell_stamps_identity_and_exact_inline_guard_csp_before_styles(client, 
     assert guard_index < stylesheet_index
     assets = [attrs["src"] for tag, attrs in inspected.elements if tag == "script" and attrs.get("src")]
     assets += [attrs["href"] for tag, attrs in inspected.elements if tag == "link" and attrs.get("rel") == "stylesheet"]
-    expected_assets = {"/static/field.js", "/static/field_import.js", "/static/field_paper.js", "/static/field_activity.js", "/static/field_results.js", "/static/field.css"} if path == "/" else {"/static/app.js", "/static/styles.css"}
+    expected_assets = {
+        "/static/field.js", "/static/field_import.js", "/static/field_paper.js",
+        "/static/field_activity.js", "/static/field_results.js", "/static/field.css",
+        "/static/field_mapping.css", "/static/field_slice.css", "/static/field_slice.js",
+        "/static/field_timeline.css", "/static/field_timeline.js",
+    } if path == "/" else {"/static/app.js", "/static/styles.css"}
     assert {urlsplit(url).path for url in assets} == expected_assets
     assert all(parse_qs(urlsplit(url).query).get("v") == [status["build_id"]] for url in assets)
 

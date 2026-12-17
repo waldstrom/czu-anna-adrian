@@ -214,7 +214,8 @@ class ActivityExplorer {
       </div>
       <div class="row plot-controls"><div class="actions">
         ${this.isTraining ? '<span class="tag">Held-out seconds</span>' : `<select id="channel" aria-label="Sensor channel">${options.map((o, i) => option(i, o, this.channel)).join("")}</select>`}
-        <span class="span-label">${this.clock(this.start)} – ${this.clock(this.stop)} · ${time(Math.round(this.width))}</span>
+        <span class="span-label">${this.clock(this.start,this.duration >= 86400)} – ${this.clock(this.stop,this.duration >= 86400)} · ${time(Math.round(this.width))}</span>
+        ${!this.preview && !this.live && $("#time-panel") && state.navigator.indexed ? '<button id="use-visible">Use visible interval</button>' : ""}
       </div>
       <div class="zoom" role="group" aria-label="Time scale">
         <button data-zoom="out" aria-label="Zoom out" ${disabled}>−</button>
@@ -233,6 +234,12 @@ class ActivityExplorer {
       ${!this.preview && !this.live ? '<div id="compare-panel"><p role="status" class="note">Checking reference labels…</p></div>' : ""}
       ${hasData ? `<div class="two breakdown">${budget(d)}${this.boutTable()}</div>` : ""}`;
     this.bindPlot();
+    if ($("#use-visible")) $("#use-visible").onclick = () => {
+      const origin = localClock(this.session.start);
+      if (!$(".nav-range")) return;
+      state.navigator.pick(origin+Math.round(this.start*1000), origin+Math.round(this.stop*1000));
+      $(".nav-range").scrollIntoView({block: "center"});
+    };
     if (hasData) this.bindTable();
     if (multi)
       $("#session").onchange = (e) => {
@@ -321,7 +328,10 @@ class ActivityExplorer {
           ]),
         )
       : "";
-    const ticks = Array.from({ length: 7 }, (_, i) => this.clock(this.start + (this.width * i) / 6));
+    const ticks = Array.from({ length: 7 }, (_, i) => {
+      const t = this.start + (this.width * i) / 6;
+      return this.width < 86400 ? this.clock(t) : this.clock(t, true).slice(5,16);
+    });
     return `<div class="plot" id="trace" tabindex="0" aria-label="Activity, use plus and minus to zoom and left or right to pan">
       ${
         this.isTraining
