@@ -231,9 +231,7 @@ def _lines(stream):
         yield line
 
 
-def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_used=None):
-    encoding, sep, header, col = _text_layout(path)
-    fields = _mapping(header)
+def _strict_rows(path, start, stop, source_offset, encoding, sep, header, col, fields):
     rows = []
     # Preserve each row's position in a whole-second clock when selecting a
     # partial range. Only the neighboring time and group keys are compared.
@@ -289,7 +287,49 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_use
     frame.attrs["edge_counts"] = len(prior), len(following)
     if "bookmark" in fields:
         frame.attrs["edge_bookmarks"] = prior, following
-    del rows
+    return frame
+
+
+def _indexed_rows(path, start, stop, encoding, sep, header, col, fields):
+    """Fast projection for plain rows with an already verified sample clock.
+
+    The C parser can silently pad or discard fields when projecting columns.
+    Check widths first, allowing DDMT's trailing separator. Leave quotes and
+    unusual rows to the strict reader for exact parsing and row diagnostics.
+    """
+    if stop is None or stop - start > psutil.virtual_memory().available * .6 / 1400:
+        return None
+    skip = start + int(not col)
+    width = len(header)
+    with path.open(encoding=encoding, newline="") as source:
+        for i, line in enumerate(itertools.islice(_lines(source), stop + int(not col))):
+            if '"' in line or "\0" in line:
+                return None
+            if i >= skip:
+                count = line.count(sep)
+                if count != width - 1 and not (count == width and line.rstrip("\r\n").endswith(sep)):
+                    return None
+    selected = {pos: key for key, pos in fields.items() if key not in {"timestamp", "date", "time", "bookmark"}}
+    try:
+        frame = pd.read_csv(path, sep=sep, encoding=encoding, header=None, index_col=False,
+                            usecols=sorted(selected), skiprows=skip, nrows=stop - start, dtype=str,
+                            na_filter=False, skip_blank_lines=False)
+    except (UnicodeError, ValueError):
+        return None
+    if len(frame) != stop - start:
+        return None
+    frame.rename(columns=selected, inplace=True)
+    for name in frame:
+        frame[name] = frame[name].str.strip()
+    return frame
+
+
+def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_used=None, *, indexed=False):
+    encoding, sep, header, col = _text_layout(path)
+    fields = _mapping(header)
+    frame = _indexed_rows(path, start, stop, encoding, sep, header, col, fields) if indexed else None
+    if frame is None:
+        frame = _strict_rows(path, start, stop, source_offset, encoding, sep, header, col, fields)
     if "mag_x" in frame and all(frame[channel].eq("").all() for channel in MAG):
         frame = frame.drop(columns=MAG)
         notes.append("All magnetic axes were empty. Treated as absent.")
@@ -302,7 +342,8 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_use
         if len(bad):
             raise ValueError(f"Invalid or missing {name} at data row {source_offset + start + int(bad[0]) + 1}. "
                              "Repair the measurement or split around it.")
-    _text_annotations(frame, header, fields, paper_codes, notes, source_offset, start, event_used)
+    _text_annotations(frame, header, fields, paper_codes, notes, source_offset, start, event_used,
+                      parse_clock=not indexed)
     if "vedba" in fields:
         values = frame.pop("vedba")
         if sep != ",":
@@ -317,7 +358,8 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_use
     return frame, header, col
 
 
-def _text_annotations(frame, header, fields, paper_codes, notes, source_offset, start, event_used=None):
+def _text_annotations(frame, header, fields, paper_codes, notes, source_offset, start, event_used=None,
+                      *, parse_clock=True):
     """Interpret labels, recording IDs and timestamps identically during scans and imports."""
     # A crop with no annotations must not activate event codes that the
     # original import explicitly ignored in favour of the text labels.
@@ -340,6 +382,8 @@ def _text_annotations(frame, header, fields, paper_codes, notes, source_offset, 
         stems = frame["session"].str.replace(r"(?i)\.(?:txt|csv)$", "", regex=True)
         if stems.str.fullmatch(IDENTITY).all():
             frame["animal_id"] = stems.str.extract(IDENTITY)["animal"].str.upper()
+    if not parse_clock:
+        return
     if "timestamp" not in fields and "date" in fields and "time" in fields:
         frame["timestamp"] = frame["date"] + " " + frame["time"]
     elif "timestamp" not in fields and ("date" in fields or "time" in fields):
@@ -718,7 +762,8 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
         frame, kind = _binary_data(path, prefix, start_row, stop_row, thumb, notes)
     else:
         try:
-            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes, source_offset, event_used)
+            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes, source_offset,
+                                            event_used, indexed=indexed_clock is not None)
         except (UnicodeError, csv.Error) as exc:
             raise ValueError("Cannot read delimited text. Use UTF-8, check quoting or export with DDMT.") from exc
     if "mag_x" in frame and not frame[MAG].to_numpy().any():

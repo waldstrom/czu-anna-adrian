@@ -119,3 +119,47 @@ def test_clock_only_calendar_and_timeline_api(client):
     result = client.post(f"{API}/timeline", json=dict(ranges=ranges, start=start, stop=start + 4000, step=1000))
     assert result.status_code == 200, result.text
     assert result.json()["bins"] == [[i, 20, None, None, 0] for i in range(4)]
+
+
+def test_indexed_decode_uses_verified_clock_and_preserves_plain_ddmt_rows(tmp_path, monkeypatch):
+    path = tmp_path / "sensors.csv"
+    path.write_text("Animal_ID;Date;Time;Acc_x;Acc_y;Acc_z;VeDBA;Marked event;\n" +
+                    "".join(f"001;03/08/2026;10:02:{i//10:02};0,1; {i},01;1;0,05;{i%3};\n" for i in range(40)))
+    info = _source(tmp_path / "sources", path, paper=True)
+    times, _ = read_clock(tmp_path / "sources" / info["id"], info)
+    indexed = times[4:36], np.empty(0, dtype="i8"), info["median_hz"]
+    expected, _ = recordings.load_recording(path, start_row=4, stop_row=36, paper_codes=True)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("A plain verified recording need not reparse the clock or read every field")
+
+    monkeypatch.setattr(recordings, "_strict_rows", unexpected)
+    monkeypatch.setattr(pd, "to_datetime", unexpected)
+    actual, audit = recordings.load_recording(path, start_row=4, stop_row=36,
+                                              indexed_clock=indexed, paper_codes=True)
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+    assert audit["animals"] == ["001"] and audit["event_used"]
+
+
+@pytest.mark.parametrize("row,diagnostic", [
+    ("1,2,3", "Row 105 has 3 fields, expected 4"),
+    ("1,2,3,Walk,unexpected", "Row 105 has 5 fields, expected 4"),
+    ('1,2,3,"Walk', "Check quoting"),
+    ('1,2,3,"Walk"junk', "check quoting"),
+    ("1,2,3," + "A" * 65536, "64 KiB"),
+    ("1,nonsense,3,Walk,", "Invalid or missing acc_y at data row 104"),
+])
+def test_indexed_decode_preserves_diagnostics(tmp_path, row, diagnostic):
+    path = tmp_path / "sensor.csv"
+    path.write_text("Acc_x,Acc_y,Acc_z,Category,\n" + "1,2,3,Rest,\n" * 3 + row + "\n" + "1,2,3,Walk,\n" * 16)
+    indexed = np.arange(20) * 100_000_000, np.empty(0, dtype="i8"), 10
+    with pytest.raises(ValueError, match=diagnostic):
+        recordings.load_recording(path, stop_row=20, source_offset=100, indexed_clock=indexed)
+
+
+def test_quoted_label_survives_indexed_decode(tmp_path):
+    path = tmp_path / "labels.csv"
+    path.write_text('Acc_x,Acc_y,Acc_z,Category,\n' + '1,2,3,"Walk, fast",\n' * 20)
+    indexed = np.arange(20) * 100_000_000, np.empty(0, dtype="i8"), 10
+    frame, _ = recordings.load_recording(path, stop_row=20, indexed_clock=indexed)
+    assert frame.label.eq("Walk, fast").all()
