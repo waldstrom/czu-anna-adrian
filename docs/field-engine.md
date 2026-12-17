@@ -39,6 +39,20 @@ After inference, switch between **Input signals** and **Predictions**. Choose a 
 
 **Bins CSV** downloads the non-empty bins in the displayed view with their time bounds and VeDBA source. Signal bins contain sample counts, mean, peak and labelled counts. Prediction bins include seconds by displayed label and counts for comparisons and disagreements. Changing the view leaves saved run files unchanged.
 
+### Batch inference
+
+1. In **Pre-trained → Apply model** or **Custom model → Inference**, choose **Files or folder** and import two or more recordings. Check **Import report** for skipped files and **Column mappings** for signal availability.
+2. Set the model, threshold, device, VeDBA source and optional label file. A time filter applies the same logger dates to every recording. Choose **All selected rows** for deployments on different dates.
+3. Open **Review batch**, check the files and settings, then **Start batch**. Each file gets a separate run including its selected parts in recording order. For a single analysis spanning files, keep using **Run inference** or **Run interval**.
+
+Studio processes one file at a time. Keep the local server running. You can close the browser, reopen **Run history** and inspect completed results during the batch. **Pause after file** finishes the current file. **Resume** continues with the waiting files. **Cancel remaining** keeps all finished outputs. An open batch reserves the analysis slot even while paused.
+
+After a server restart, unfinished work waits for **Resume**. Studio checks for a worker still finishing its recording. If the recording was interrupted before it could save a result, Studio starts that file from the beginning. Completed files keep their original run IDs.
+
+If a recording fails, the queue records the reason and continues. Use **Show only failed files** to review errors. Once processing ends, **Retry** repeats one file and **Retry failed files** repeats all failures with the same settings. To change the interval, model or input, make a new selection.
+
+**DDMT ZIP** and **CSVs ZIP** collect completed runs at download time. The first contains a bookmark CSV per session. The second contains predictions, bouts and time budgets for each recording. Each archive includes `manifest.json` with the source names, job IDs, file status and any omissions, including unsupported DDMT labels. Allow local disk space for the temporary ZIP.
+
 ### Reopen an inference run
 
 Choose a completed run from **Inference history** above **Recording & model**. Each workspace lists its own runs, newest first. The date, source, model and short run ID distinguish repeated analyses. New runs also show the confidence threshold. Selection restores the recordings, ranges, time interval, VeDBA choice, labels, model settings and results without running the model again.

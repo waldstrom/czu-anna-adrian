@@ -4,6 +4,7 @@ Versions identify software in the source tree. A version entry alone does not es
 
 ## Unreleased
 
+- Queue [batch inference](docs/field-engine.md#batch-inference) for a folder or a selection of recordings. Pause after a file, resume after a restart, retry failed files and download completed results in bulk.
 - [Choose a time range before import](docs/recordings.md#import-a-time-interval) for a long text recording. Inspect column mappings, units and exclusions. Inference can use a supplied DDMT VeDBA column or the default calculation used for training.
 - Select the interval to classify in the [Time explorer](docs/field-engine.md#time-explorer). Compare input signals and predictions by calendar day, daily row or zoomable curve. Download time bins as CSV.
 - Reopen pre-trained and custom runs from **Inference history**. Download [DDMT ethograms](docs/field-engine.md#load-predictions-in-ddmt), predictions, bouts and time budgets directly from completed inference results.

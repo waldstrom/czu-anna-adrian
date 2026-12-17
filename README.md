@@ -55,7 +55,9 @@ For a single text file, choose **Files or folder → Choose files → Choose tim
 
 ### Process a folder
 
-Choose **Files or folder → Choose folder** in **Apply model** or **Training**. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report**, review IDs and start a single analysis. **Run history → Saved imports** reopens the group.
+Choose **Files or folder → Choose folder** in **Apply model** or **Training**. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report** and review IDs. **Run history → Saved imports** reopens the group.
+
+For [batch inference](docs/field-engine.md#batch-inference), choose **Review batch** and select the files. Studio processes one recording at a time. Pause after a file, resume from **Run history**, retry individual failures or download all completed DDMT ethograms and analysis CSVs as ZIPs.
 
 Select up to 1,024 recordings per import. Files larger than 2 GiB are split automatically as storage permits. Inference streams consecutive parts. The 50 million prepared-sample limit applies to training only. [Import guide and limits](docs/recordings.md#oversized-recordings)
 
