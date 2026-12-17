@@ -426,7 +426,8 @@ function inference() {
     ${
       result
         ? `<div class="row note"><span>Completed · ${fmt(result.windows)} seconds · ${fmt(result.bout_count)} bouts · ${fmt(result.elapsed_s)} s on ${esc(result.device.toUpperCase())} · ${esc(job.id.slice(0, 7))}</span>
-      ${!currentStudy(job.model) && result.comparison?.matched ? button("eval-" + job.id, "Open in Evaluation", "chart", "text") : button("export", "Download files", "down", "text")}</div>`
+      ${!currentStudy(job.model) && result.comparison?.matched ? button("eval-" + job.id, "Open in Evaluation", "chart", "text") : ""}</div>
+      ${inferenceDownloads(job)}`
         : live
           ? ""
           : demo

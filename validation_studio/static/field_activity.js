@@ -64,8 +64,7 @@ class ActivityExplorer {
     // A pending session/zoom changes the score parameters. No old view
     // should start a score request or export under the new parameters.
     if ($("#compare-panel")) $("#compare-panel").inert = true;
-    const download = $("#explorer a[download]");
-    if (download) download.inert = true;
+    for (const download of $$("#explorer a[download]")) download.inert = true;
     if (!this.info || update) {
       if (this.preview) {
         const { trace, result } = this.preview;
@@ -211,7 +210,7 @@ class ActivityExplorer {
     el.innerHTML = `<section class="panel timeline explorer">
       <div class="row"><div><h2>Activity explorer ${liveBadge}</h2>
         <small>${esc(session.animal)} · ${esc(session.start.slice(0, 10))} · ${time(this.duration)}${hasData ? " · " + fmt(d.bout_count) + " bouts" : ""}</small></div>
-        <div class="actions">${selector}${this.live ? `<button id="follow" aria-pressed="${this.follow}">${this.follow ? "Following latest" : "Follow latest"}</button>` : ""}${viewDownload}</div>
+        <div class="actions">${selector}${this.live ? `<button id="follow" aria-pressed="${this.follow}">${this.follow ? "Following latest" : "Follow latest"}</button>` : ""}${multi ? ethogramLink(this.job, this.position) : ""}${viewDownload}</div>
       </div>
       <div class="row plot-controls"><div class="actions">
         ${this.isTraining ? '<span class="tag">Held-out seconds</span>' : `<select id="channel" aria-label="Sensor channel">${options.map((o, i) => option(i, o, this.channel)).join("")}</select>`}
