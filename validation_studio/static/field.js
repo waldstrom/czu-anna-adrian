@@ -353,10 +353,14 @@ async function rangesPanel() {
     }
     if (state.page !== "inference") return;
   }
+  const before = JSON.stringify(state.ranges);
+  const reloadingRows = $("#modal").open;
   dialog("Recordings & animal IDs", rangeRows() + button("apply-ranges", "Done", null, "primary"));
+  if (reloadingRows) return; // Keep the original comparison across splits and removals.
   $("#modal").onclose = () => {
     $("#modal").onclose = null;
-    refreshInput().catch(error);
+    // Reviewing the imported rows must not clear a saved time selection.
+    if (before !== JSON.stringify(state.ranges)) refreshInput().catch(error);
   };
 }
 async function materialize() {
@@ -989,7 +993,7 @@ async function click(action) {
       state.ranges.splice(i + 1, 0, { ...r, first: mid + 1 });
       r.last = mid;
     } else state.ranges.splice(i, 1);
-    state.view = null;
+    if (!$("#modal").open) state.view = null;
     if (!state.ranges.length) {
       state.labels = null;
       $("#modal").close();
@@ -1047,7 +1051,7 @@ async function click(action) {
     for (const selection of Object.values(workspaces)) {
       if (!selection.ranges.some((r) => r.source === key)) continue;
       selection.ranges = selection.ranges.filter((r) => r.source !== key);
-      selection.view = null;
+      selection.view = selection.navigator = selection.interval = null;
       if (!selection.ranges.length) selection.labels = null;
       selection.sourceTrace = selection.ranges.length
         ? await api("field/sources/" + selection.ranges[0].source + "/trace.json") : null;
@@ -1105,7 +1109,7 @@ async function change(e) {
       el.dataset.key === "animal"
         ? el.value
         : Number(el.value) - sources()[Number(el.dataset.range)].source_start;
-    state.view = null;
+    if (!$("#modal").open) state.view = null;
     return;
   }
   if (el.id === "evaluate") return chooseEval(el.value);

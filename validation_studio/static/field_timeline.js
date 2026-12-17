@@ -387,14 +387,15 @@ class RecordingNavigator {
   }
   csv() {
     const labels = this.predictions ? Object.keys(state.view.result.counts).sort() : [];
+    const session = this.predictions && this.session !== "" ? this.sessions[+this.session] : null;
     const head = ["start_inclusive","end_exclusive","vedba_source",...(this.predictions
-      ? ["run","session","predicted_seconds","dominant_behaviour","dominant_share","mean_confidence",
+      ? ["run","session_index","animal_id","recording","predicted_seconds","dominant_behaviour","dominant_share","mean_confidence",
           "comparable_seconds","disagreements",...labels.map(l => "seconds_"+l)]
       : ["samples","mean_vedba_g","peak_vedba_g","labelled_samples"])];
     const rows = this.report.bins.map(([i,...values]) => {
       const t = this.start+i*this.step;
       return [isoClock(t),isoClock(t+this.step),this.source,...(this.predictions
-        ? [this.id,this.session === "" ? "all" : this.session,...values.slice(0,6),
+        ? [this.id,session ? this.session : "all",session?.animal,session?.session,...values.slice(0,6),
            ...labels.map(l => values[6][l] || 0)] : values)];
     });
     const csv = [head,...rows].map(row => row.map(v =>

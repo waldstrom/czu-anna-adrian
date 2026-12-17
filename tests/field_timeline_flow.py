@@ -101,6 +101,11 @@ def check_timeline(page, url):
     assert locate("#vedba-source").input_value() == "ddmt"
     assert page.evaluate("state.interval") == chosen
     assert page.evaluate("state.ranges[0].last") == 46748
+    locate('[data-action="ranges"]').click()
+    locate('[data-action="apply-ranges"]').click()
+    locate("#modal").wait_for(state="hidden")
+    assert page.evaluate("state.interval") == chosen
+    assert locate("#inference-run").input_value() == run
     page.set_viewport_size({"width": 390, "height": 820})
     for mode in ["calendar", "rows", "curve"]:
         nav(mode)
