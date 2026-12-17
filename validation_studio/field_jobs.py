@@ -39,7 +39,10 @@ def selections(folder, ranges, *, inference=False):
             raise ValueError(f"{info['name']} has rows 1 to {info['source_rows']}. Check the selected range.")
         start_abs = info["source_start"] + start
         stop_abs = info["source_start"] + stop
-        previous = seen.setdefault(info["sha256"], [])
+        identity = info["sha256"]
+        if part := info.get("file_slice"):
+            identity = (info["name"], part["original_bytes"], part["modified_ms"])
+        previous = seen.setdefault(identity, [])
         if any(right >= start_abs and left <= stop_abs for left, right in previous):
             raise ValueError("Two ranges overlap in the same recording. Keep each sample in one animal only.")
         previous.append((start_abs, stop_abs))
@@ -107,7 +110,8 @@ def frames(folder, ranges, log, training_labels=None, *, inference=False):
             log(f"{info['name']} · range {index:,}/{len(ranges):,} · source rows {start:,}–{end:,} · "
                 f"{total:,} prepared samples read · "
                 f"{frame.animal_id.nunique()} animal(s) · {frame.session.nunique()} session(s)")
-            frame.attrs["source"] = {**info, "full_part": item["first"] == 1 and item["last"] == info["source_rows"]}
+            frame.attrs["source"] = {**info, "starts_part": item["first"] == 1,
+                                     "ends_part": item["last"] == info["source_rows"]}
             yield frame
             del frame
         except (ValueError, OSError, StopIteration) as exc:

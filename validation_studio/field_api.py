@@ -44,6 +44,19 @@ class Range(BaseModel):
     last: int | None = Field(default=None, ge=1)
 
 
+class TimeInterval(BaseModel):
+    # Wall clock represented as integer milliseconds. The browser and server
+    # both avoid applying a local time zone or daylight-saving conversion.
+    start: int = Field(ge=-9_223_372_036_854, le=9_223_372_036_854)
+    stop: int = Field(ge=-9_223_372_036_854, le=9_223_372_036_854)
+
+
+class Overview(TimeInterval):
+    ranges: list[Range]
+    step: int = Field(ge=1000, le=31_536_000_000)
+    vedba_source: Literal["calculated", "ddmt"] = "calculated"
+
+
 class Analysis(BaseModel):
     ranges: list[Range]
     labels: str | None = None
@@ -55,20 +68,26 @@ class Analysis(BaseModel):
     learning_rate: float = Field(default=.1, ge=.001, le=1)
     depth: int = Field(default=5, ge=1, le=10)
     threshold: float = Field(default=0, ge=0, le=1)
+    vedba_source: Literal["calculated", "ddmt"] = "calculated"
+    interval: TimeInterval | None = None
     loao: bool = True
 
 
 def prepare(path, name, directory, rate, paper, start, stop, thumb, *, source_offset=0):
+    from .field_timeline import index_part
     from .recordings import load_recording
+    clock = []
     frame, audit = load_recording(path, rate_hz=rate, paper_codes=paper, start_row=start,
-                                  stop_row=stop, thumb=thumb, source_offset=source_offset)
+                                  stop_row=stop, thumb=thumb, source_offset=source_offset,
+                                  clock_sink=lambda times, edges: clock.extend((times, edges)))
+    audit.update(index_part(directory, frame, *clock))
     if audit["needs_id"]:
         # Keep identically named files in separate folders distinct during inference.
         provisional = name.rsplit(".", 1)[0]
         frame["animal_id"] = provisional
         audit["animals"] = [provisional]
     table = directory / "samples.parquet"
-    frame.to_parquet(table, index=False)
+    frame.to_parquet(table, index=False, row_group_size=64_000)
     frame.to_csv(directory / "samples.csv.gz", index=False,
                  compression={"method": "gzip", "compresslevel": 1})
     write_json(directory / "trace.json", trace(frame))
@@ -162,11 +181,18 @@ class Desktop:
                     pass
             if self.check():
                 raise HTTPException(409, "Another analysis is running. Wait or stop it in Run history.")
+            if spec.mode != "inference" and (spec.interval or spec.vedba_source != "calculated"):
+                raise HTTPException(422, "Time selection and DDMT VeDBA are inference options only.")
+            selection = [r.model_dump() for r in spec.ranges]
             try:
-                ranges = selections(self.sources, [r.model_dump() for r in spec.ranges],
-                                    inference=spec.mode == "inference")
-            except ValueError as exc:
+                from .field_timeline import time_ranges
+                requested = time_ranges(self.sources, selection, spec.interval.model_dump()) if spec.interval else selection
+                ranges = selections(self.sources, requested, inference=spec.mode == "inference")
+            except (ValueError, OSError) as exc:
                 raise HTTPException(422, str(exc)) from exc
+            if spec.vedba_source == "ddmt" and any(not r["input"].get("ddmt_available") for r in ranges):
+                raise HTTPException(422, "Each selected recording needs valid original DDMT VeDBA. "
+                                    "Choose calculated VeDBA or re-import the original data.")
             if spec.mode == "training" and spec.loao and any(
                     item["input"].get("needs_id") and not item["animal"].strip() for item in ranges):
                 raise HTTPException(422, "Set a biological animal ID for each recording without a source ID.")
@@ -199,9 +225,11 @@ class Desktop:
                       "model": model, "source": ranges[0]["input"]["name"], "ranges": len(ranges),
                       "synthetic": synthetic, "validated": spec.mode == "training" and spec.loao}
             if spec.mode == "inference":
-                status["threshold"] = spec.threshold
+                status.update(threshold=spec.threshold, vedba_source=spec.vedba_source,
+                              interval=spec.interval.model_dump() if spec.interval else None)
             write_json(job / "status.json", status)
             write_json(job / "request.json", {"version": __version__, "model": model, "ranges": ranges,
+                                             "selection": selection if spec.interval else None,
                                              "labels": labels,
                                              "options": spec.model_dump(exclude={"model", "ranges", "labels"})})
             self.current = job
@@ -249,6 +277,14 @@ def router(desktop):
 
     @api.get("/study/{name}")
     def study(name: str):
+        if name == "preview.json" and SAMPLE.is_file():
+            from .recordings import preview_mapping
+            preview = read_json(EXAMPLES / name)
+            audit = preview["audit"]
+            audit.update(preview_mapping(SAMPLE, paper_codes=True))
+            audit["ddmt_available"] = audit["supplied_vedba"]
+            audit["warnings"] = [s for s in audit.get("warnings", []) if "VeDBA ignored" not in s]
+            return preview
         if name == "paper_example.png":
             return FileResponse(MODELS / name, media_type="image/png")
         if name.endswith(".txt"):
@@ -293,10 +329,42 @@ def router(desktop):
         write_json(destination / "info.json", info)
         return info
 
+    @api.post("/column-mapping")
+    async def column_mapping(request: Request, name: str, paper: bool = False, thumb: bool = False):
+        from .recordings import preview_mapping
+        suffix = Path(name).suffix.lower()
+        if suffix not in {".csv", ".txt", ".tsv", ".col", ".bin", ".raw"}:
+            raise HTTPException(422, "Unsupported recording type.")
+        prefix = bytearray()
+        async for block in request.stream():
+            if len(prefix) + len(block) > 65536:
+                raise HTTPException(413, "Send only the first 64 KiB for column mapping.")
+            prefix.extend(block)
+        with tempfile.TemporaryDirectory(prefix="mapping-", dir=sources.parent) as temp:
+            path = Path(temp) / ("header" + suffix)
+            path.write_bytes(prefix)
+            try:
+                return preview_mapping(path, paper_codes=paper, thumb=thumb)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
+    @api.post("/timeline")
+    def source_timeline(spec: Overview):
+        from .field_timeline import recording_profile
+        try:
+            return recording_profile(sources, spec.ranges, spec.start, spec.stop, spec.step, spec.vedba_source)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @api.post("/sources")
     async def upload(request: Request, name: str = "", sample: bool = False, rate: float | None = None,
                      paper: bool = False, thumb: bool = False, start: int = 0, stop: int | None = None,
-                     collection: str = "", folder_ids: bool = False, study_id: str | None = None):
+                     collection: str = "", folder_ids: bool = False, study_id: str | None = None,
+                     slice_offset: int | None = Query(None, ge=0, le=10**12),
+                     slice_size: int | None = Query(None, ge=1, le=2**53 - 1),
+                     slice_modified: int = Query(0, ge=0, le=2**53 - 1)):
+        if slice_offset is not None and (sample or study_id or start or stop is not None or not slice_size):
+            raise HTTPException(422, "Select a single original file and one time interval.")
         if collection and not ID.fullmatch(collection):
             raise HTTPException(422, "Invalid import identifier.")
         if study_id is not None:
@@ -360,10 +428,17 @@ def router(desktop):
                         raise HTTPException(422, "Empty file. Select a recording with sensor observations.")
                     if declared and size != declared:
                         raise HTTPException(422, "The upload was incomplete. Choose the original file and retry.")
+                    if slice_offset is not None and size > slice_size:
+                        raise HTTPException(422, "The selected slice exceeds the original file size.")
                     source_sha256 = checksum.hexdigest()
 
                 def report(source_path, *args, **kwargs):
+                    if slice_offset is not None:
+                        kwargs["source_offset"] = kwargs.get("source_offset", 0) + slice_offset
                     info = prepare(source_path, *args, **kwargs)
+                    if slice_offset is not None:
+                        info["file_slice"] = dict(offset=slice_offset, original_bytes=slice_size,
+                                                  modified_ms=slice_modified, transferred_bytes=size)
                     if source_path == path and info["sha256"] != source_sha256:
                         raise HTTPException(409, "Recording changed during import. Restore the source and retry.")
                     if study_id is not None:
@@ -469,6 +544,17 @@ def router(desktop):
         if not view:
             raise HTTPException(404, "Activity unavailable. Check the run and local storage.")
         return {**info, **view}
+
+    @api.get("/jobs/{key}/profile")
+    def job_profile(key: str, start: int, stop: int, step: int, session: int | None = None):
+        from .field_activity import profile
+        job, _, record = activity_job(key)
+        if record["status"] != "completed" or record["mode"] != "inference":
+            raise HTTPException(409, "Choose a completed inference for the behaviour overview.")
+        try:
+            return profile(job, session, start, stop, step)
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @api.get("/jobs/{key}/activity/{session}")
     def activity_view(key: str, session: int, start: float = 0, stop: float | None = None,
