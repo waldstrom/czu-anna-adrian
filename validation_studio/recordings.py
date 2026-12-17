@@ -444,9 +444,18 @@ def _binary_data(path, prefix, start, stop, thumb, notes):
     return frame, kind
 
 
-def _clock(frame, rate_hz, start, notes):
+def _clock(frame, rate_hz, start, notes, indexed_clock=None):
     """Return integer nanoseconds, segment boundaries and descriptive source Hz."""
-    if "timestamp" not in frame:
+    if indexed_clock is not None:
+        # The verified import clock preserves fractional positions even
+        # when a crop of whole-second DDMT data is too short to infer Hz.
+        times, part_hz = indexed_clock
+        if len(times) != len(frame):
+            raise ValueError("Recording clock length mismatch. Re-import the source.")
+        if len(frame) == 1:
+            notes.append("One sample at a part boundary. Reporting the source part's median Hz.")
+            return times, np.array([0, 1]), part_hz, part_hz
+    elif "timestamp" not in frame:
         if rate_hz is None:
             raise ValueError("No timestamps. Enter the source sampling rate in Hz or export date and time.")
         notes.append("Synthetic clock from source Hz, starting at 1970-01-01. Recording gaps are unknown.")
@@ -456,7 +465,7 @@ def _clock(frame, rate_hz, start, notes):
     boundary = (frame["animal_id"].ne(frame["animal_id"].shift()) |
                 frame["session"].ne(frame["session"].shift())).to_numpy()
     delta = np.diff(times, prepend=times[0])
-    if (times % 1_000_000_000 == 0).all() and ((delta == 0) & ~boundary).any():
+    if indexed_clock is None and (times % 1_000_000_000 == 0).all() and ((delta == 0) & ~boundary).any():
         # Whole-second DDMT clocks lack fractional timestamps. Use the
         # observed count per second unless an explicit rate is supplied.
         changes = np.flatnonzero((delta != 0) | boundary)
@@ -589,7 +598,7 @@ def _grid(frame, times, boundaries, force_10hz, notes):
 
 
 def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_codes=False,
-                   thumb=False, force_10hz=False, source_offset=0, clock_sink=None):
+                   thumb=False, force_10hz=False, source_offset=0, clock_sink=None, indexed_clock=None):
     """Load a half-open, zero-based range of original rows, returning frame and audit."""
     path = Path(path)
     if path.stat().st_size > MAX_FILE_BYTES:
@@ -626,7 +635,7 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
     if (frame["animal_id"] == "").any() or (frame["session"] == "").any():
         raise ValueError("Blank animal or recording identifiers. Fill them in before importing.")
     first = source_offset + start_row
-    times, boundaries, hz, median = _clock(frame, rate_hz, first, notes)
+    times, boundaries, hz, median = _clock(frame, rate_hz, first, notes, indexed_clock)
     if clock_sink is not None:
         clock_sink(times, boundaries)
     result, action, converted = _grid(frame, times, boundaries, force_10hz, notes)

@@ -84,10 +84,15 @@ def frames(folder, ranges, log, training_labels=None, *, inference=False):
                 raw = next(path.parent.glob("upload.*"))
                 if digest(raw) != info.get("raw_sha256", info["sha256"]):
                     raise ValueError("The original recording has changed. Import it again.")
+                clock = None
+                if item.get("indexed_clock"):
+                    from .field_timeline import read_clock
+                    times = read_clock(path.parent, info)[item["first"] - 1:item["last"]]
+                    clock = times, info["median_hz"]
                 frame, audit = load_recording(raw, rate_hz=info["declared_rate"],
                     start_row=info.get("local_start", info["source_start"]) + item["first"] - 1,
                     stop_row=info.get("local_start", info["source_start"]) + item["last"],
-                    source_offset=info.get("raw_offset", 0),
+                    source_offset=info.get("raw_offset", 0), indexed_clock=clock,
                     paper_codes=info["study_codes"], thumb=info["thumb"])
                 if info.get("needs_id"):
                     frame["animal_id"] = info["animals"][0]

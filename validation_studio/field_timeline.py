@@ -42,6 +42,13 @@ def index_part(directory, frame, times, edges):
                 clock_segments=len(edges) - 1)
 
 
+def read_clock(directory, info):
+    path = directory / "clock.npy"
+    if not path.is_file() or path.is_symlink() or digest(path) != info["clock_sha256"]:
+        raise ValueError("The recording clock index has changed. Re-import the source.")
+    return np.load(path, mmap_mode="r", allow_pickle=False)
+
+
 def time_ranges(folder, entries, interval):
     """Intersect [start, stop) with the user's row choices before resource checks."""
     from .field_jobs import ID, MAX_RANGES
@@ -50,7 +57,8 @@ def time_ranges(folder, entries, interval):
         raise ValueError("Select at least one complete second of recording time.")
     if not 1 <= len(entries) <= MAX_RANGES:
         raise ValueError(f"Select 1–{MAX_RANGES:,} recording ranges.")
-    result = []
+    result, joined = [], set()
+    previous_edge = None
     for entry in entries:
         key = entry["source"]
         info = read_json(folder / key / "source.json") if ID.fullmatch(key) else None
@@ -61,23 +69,32 @@ def time_ranges(folder, entries, interval):
             raise ValueError("Invalid source rows for this time selection.")
         if info["clock_start"] >= right or info["clock_end"] < left:
             continue
-        if left <= info["clock_start"] and info["clock_end"] < right:
-            result.append(entry)
-            continue
-        path = folder / key / "clock.npy"
-        if not path.is_file() or path.is_symlink() or digest(path) != info["clock_sha256"]:
-            raise ValueError("The recording clock index has changed. Re-import the source.")
-        times = np.load(path, mmap_mode="r", allow_pickle=False)[first:last]
-        if info["clock_sorted"]:
-            bounds = [times.searchsorted([left * MS, right * MS])]
+        if (first == 0 and last == info["source_rows"] and
+                left <= info["clock_start"] and info["clock_end"] < right):
+            bounds = [(0, last - first)]
         else:
-            matches = (times >= left * MS) & (times < right * MS)
-            bounds = np.flatnonzero(np.diff(np.r_[False, matches, False])).reshape(-1, 2)
+            times = read_clock(folder / key, info)[first:last]
+            if info["clock_sorted"]:
+                bounds = [times.searchsorted([left * MS, right * MS])]
+            else:
+                matches = (times >= left * MS) & (times < right * MS)
+                bounds = np.flatnonzero(np.diff(np.r_[False, matches, False])).reshape(-1, 2)
         for begin, end in bounds:
-            if end - begin >= 2:
-                result.append({**entry, "first": first + int(begin) + 1, "last": first + int(end)})
+            if begin == end:
+                continue
+            a, b = first + int(begin), first + int(end)
+            # A single sample at a cut can complete the adjacent part's
+            # window. The worker still checks clocks, IDs and sessions.
+            group = info.get("group_id")
+            if b - a == 1 and a != 0 and b != info["source_rows"]:
+                continue
+            if group and a == 0 and previous_edge == (group, info["part_index"]):
+                joined.update((len(result) - 1, len(result)))
+            previous_edge = (group, info["part_index"] + 1) if group and b == info["source_rows"] else None
+            result.append({**entry, "first": a + 1, "last": b, "indexed_clock": True})
             if len(result) > MAX_RANGES:
                 raise ValueError("This interval crosses too many clock resets. Select fewer recordings.")
+    result = [r for i, r in enumerate(result) if r["last"] > r["first"] or i in joined]
     if not result:
         raise ValueError("No continuous samples in this interval. Check the selected dates and recording gaps.")
     return result
@@ -108,7 +125,7 @@ def recording_profile(folder, entries, start, stop, step, vedba_source):
         if first != 1 or last != info["source_rows"]:
             # Match the same raw-row and resampling policy as a partial job.
             from .field_jobs import frames
-            subset = [{**entry.model_dump(), "last": last, "input": info}]
+            subset = [{**entry.model_dump(), "last": last, "input": info, "indexed_clock": True}]
             frame = next(frames(folder, subset, lambda _: None, inference=True))
         elif not (start % MINUTE or step % MINUTE or stop % MINUTE):
             minute = np.load(directory / "minutes.npy", mmap_mode="r", allow_pickle=False)
