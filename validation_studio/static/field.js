@@ -597,7 +597,7 @@ function studyEvaluation() {
 
 function setup() {
   const h = state.hardware;
-  return `<section class="panel"><div class="row"><h2>Local resources</h2>${button("probe", "Run benchmark", "chip", "primary run")}</div>
+  return `<section class="panel"><h2>Local resources</h2>
     ${
       h
         ? metrics([
@@ -618,10 +618,10 @@ function setup() {
           `${h.setup ? `<div class="import-note"><strong>Startup check</strong> · ${esc(h.setup)}</div>` : ""}
           <p>${esc(h.detail)}</p>
       ${h.gpus.map((g, i) => `<div>GPU ${i} · ${esc(g)}</div>`).join("")}
-      <p>The benchmark times a small XGBoost fit and prediction. In Automatic mode, XGBoost uses verified CUDA. Preparing signals, extracting features and writing exports still use the CPU.</p>
-      ${h.benchmark_ms.cpu ? `<b>CPU ${fmt(h.benchmark_ms.cpu)} ms · CUDA ${h.benchmark_ms.cuda ? fmt(h.benchmark_ms.cuda) + " ms" : "unavailable"}</b>` : ""}`
+      <small>Automatic mode uses verified CUDA for XGBoost. Data preparation, features and exports use the CPU.</small>`
         : "Detecting hardware…"
     }</section>
+    ${benchmarkPanel()}
     <section class="panel help"><h2>Install &amp; start</h2>
       <p>Download the repository ZIP and extract it into a writable folder. Connect to the internet for setup and updates. Keep the console open while you work.</p>
       <h3>Windows</h3><p>Double-click <code>launch_validation_studio.bat</code>. The launcher checks Python 3.12 x64 and tries to install it for your account if needed. If installation is blocked, see <code>docs/install.md</code>. With NVIDIA hardware the launcher then installs and tests CUDA support. For CPU only, use <code>.\\launch_validation_studio.bat --cpu</code>.</p>
@@ -851,11 +851,12 @@ async function restoreJob(job) {
   return true;
 }
 function syncRunButtons() {
-  const busy = !!(queueBusy() || state.active || state.importing);
+  const busy = !!(queueBusy() || state.active || state.importing || benchmarkBusy());
   const invalid = !!($("#time-panel") && state.navigator?.invalid);
   for (const b of $$('#step-content [data-action="run"], #time-panel [data-navigate="run"]')) {
     b.disabled = busy || invalid || (state.page === "training" && sample());
-    b.title = queueBusy() ? "Finish or cancel the current batch in Run history first." : "";
+    b.title = benchmarkBusy() ? "Wait for the benchmark or stop it in Setup & hardware." :
+      queueBusy() ? "Finish or cancel the current batch in Run history first." : "";
   }
   for (const b of $$('#step-content [data-action^="delete-"]')) b.disabled = busy;
 }
@@ -894,6 +895,7 @@ function render() {
     ? '<p>Wait for the current import or analysis to finish before switching workspaces.</p>'
     : { models: startPage, method: studyTraining, inference, predict: inference, training, evaluation, paper, setup, history: historyPage }[page]();
   syncRunButtons();
+  syncBenchmark();
   if ($("#study-model") && (state.active || state.importing)) $("#study-model").disabled = true;
   if ($(".gear")) {
     $(".gear").setAttribute("aria-label", "Inference settings");
@@ -1058,16 +1060,7 @@ async function click(action) {
     }
     return refreshInput();
   }
-  if (action === "probe") {
-    progress("Testing CPU and CUDA fits in isolated processes…");
-    try {
-      state.hardware = await api("field/hardware?probe=true");
-      log(state.hardware.detail);
-    } finally {
-      progress();
-    }
-    updateMachine();
-  }
+  if (action === "probe" && !benchmarkBusy()) return benchmarkRequestStatus("start");
   render();
 }
 function updateMachine() {
@@ -1169,8 +1162,10 @@ async function init() {
   log("Deer Studio " + boot.service.version + " · local session ready");
   render();
   window.StudioStartup.ready();
+  initBenchmark();
   api("field/hardware")
     .then((h) => {
+      if (state.benchmark?.hardware && state.benchmark.status === "completed") return;
       state.hardware = h;
       updateMachine();
       if (state.page === "setup") render();

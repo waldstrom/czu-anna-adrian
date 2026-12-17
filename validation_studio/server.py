@@ -95,6 +95,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                        "field_mapping.css", "field_slice.css", "field_slice.js", "field_slice_worker.js",
                        "field_timeline.css", "field_timeline.js",
                        "field_queue.css", "field_queue.js",
+                       "field_benchmark.css", "field_benchmark.js",
                        "overnight.html", "overnight.js", "overnight.css", "workbench.js", "workbench.css")
     missing = [name for name in required_assets if not (static / name).is_file()]
     if missing:
@@ -248,6 +249,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         return value
 
     def worker_busy() -> bool:
+        if desktop.benchmark.running:
+            return True
         for identifier, process in processes.items():
             if process.poll() is None:
                 status = read_json(runs / identifier / "status.json", {}).get("status")
@@ -332,8 +335,11 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         queue_thread = threading.Thread(target=start_queued, name="overnight-queue", daemon=True)
         queue_thread.start()
         with desktop.queue.service():
-            yield
-            service_stopping.set()
+            try:
+                yield
+            finally:
+                service_stopping.set()
+                desktop.benchmark.stop()
         queue_thread.join(timeout=2)
         for thread in list(preparation_threads.values()):
             thread.join(timeout=2)
@@ -343,6 +349,21 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Red Deer Validation Studio", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.include_router(field_router(desktop))
+
+    @app.post("/api/field/benchmark")
+    def start_benchmark():
+        with job_lock:
+            if worker_busy() or (latest_preparation() or {}).get("status") in {"queued", "running"}:
+                raise HTTPException(409, "Wait for the active analysis, preparation or benchmark to finish.")
+            return desktop.benchmark.start()
+
+    @app.get("/api/field/benchmark")
+    def benchmark_status():
+        return desktop.benchmark.get()
+
+    @app.post("/api/field/benchmark/stop")
+    def stop_benchmark():
+        return desktop.benchmark.stop()
 
     @app.get("/")
     async def field_home(request: Request):
@@ -658,6 +679,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             write_json(directory / "status.json", state)
 
     def begin_preparation(source, *, dataset_id=None, parent_run_id=None, auto_start=False, directory=None, workflow="revision_lab", options=None):
+        desktop.benchmark.require_idle()
         # Called under job_lock: duplicate clicks cannot start duplicate import
         # threads. The long read/hash/preflight happens outside the HTTP request.
         active_preparation = latest_preparation()

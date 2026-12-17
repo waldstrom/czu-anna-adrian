@@ -131,6 +131,7 @@ def test_status_identifies_exact_build_and_instance_without_a_session_token(clie
                                      "field_mapping.css", "field_slice.css", "field_slice.js", "field_slice_worker.js",
                                      "field_timeline.css", "field_timeline.js",
                                      "field_queue.css", "field_queue.js",
+                                     "field_benchmark.css", "field_benchmark.js",
                                      "overnight.html", "overnight.js", "overnight.css", "workbench.js", "workbench.css"}
     for name, asset in status["assets"].items():
         contents = (Path(service.__file__).parent / "static" / name).read_bytes()
@@ -175,6 +176,7 @@ def test_shell_stamps_identity_and_exact_inline_guard_csp_before_styles(client, 
         "/static/field_mapping.css", "/static/field_slice.css", "/static/field_slice.js",
         "/static/field_timeline.css", "/static/field_timeline.js",
         "/static/field_queue.css", "/static/field_queue.js",
+        "/static/field_benchmark.css", "/static/field_benchmark.js",
     } if path == "/" else {"/static/app.js", "/static/styles.css"}
     assert {urlsplit(url).path for url in assets} == expected_assets
     assert all(parse_qs(urlsplit(url).query).get("v") == [status["build_id"]] for url in assets)

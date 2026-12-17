@@ -24,6 +24,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
+from .field_benchmark import Benchmark
 from .field_jobs import ID, selections, trace
 from .field_queue import BatchQueue
 from .recording_parts import DISK_RESERVE, MAX_UPLOAD_BYTES as LIMIT, InsufficientSpace, prepare_parts
@@ -188,6 +189,7 @@ class Desktop:
         self.importing = threading.Lock()
         self.import_status = {}
         self.queue = BatchQueue(self, Analysis)
+        self.benchmark = Benchmark(self)
 
     def check(self):
         with self.lock:
@@ -243,6 +245,7 @@ class Desktop:
 
     def launch(self, spec, *, batch_id=None, job_id=None):
         with self.lock:
+            self.benchmark.require_idle()
             self.queue.require_owner(batch_id)
             if self.check() and read_json(self.current / "status.json")["status"] == "completed":
                 # Results are committed before interpreter shutdown has finished.
@@ -317,6 +320,7 @@ def router(desktop):
         """Run the same preparation and provenance checks as a real local recording."""
         from .demo import create_demo
 
+        desktop.benchmark.require_idle()
         if not desktop.importing.acquire(blocking=False):
             raise HTTPException(409, "Wait for the current import to finish.")
         try:
@@ -459,6 +463,7 @@ def router(desktop):
             raise HTTPException(422, "Select a DDMT CSV, TXT, TSV or supported Wildbyte recording.")
         if not (0 <= start and (stop is None or start < stop)):
             raise HTTPException(422, "Choose a valid source row interval.")
+        desktop.benchmark.require_idle()
         if not desktop.importing.acquire(blocking=False):
             raise HTTPException(409, "Another import is running. Wait for it to finish.")
         try:
@@ -579,7 +584,9 @@ def router(desktop):
 
     @api.post("/batches")
     def queue(spec: Analysis):
-        return desktop.queue.create(spec)
+        with desktop.lock:
+            desktop.benchmark.require_idle()
+            return desktop.queue.create(spec)
 
     @api.get("/batches/{key}")
     def batch(key: str):
@@ -603,7 +610,9 @@ def router(desktop):
 
     @api.post("/batches/{key}/{action}")
     def change_batch(key: str, action: Literal["pause", "resume", "retry", "cancel"], item: int | None = None):
-        return desktop.queue.change(key, action, item)
+        with desktop.lock:
+            desktop.benchmark.require_idle()
+            return desktop.queue.change(key, action, item)
 
     @api.post("/jobs")
     def run(spec: Analysis):

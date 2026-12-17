@@ -41,7 +41,7 @@ function syncQueueSelection() {
   const review = $('[data-queue-action="review"]');
   if (!review) return;
   const invalid = $("#time-panel") && state.navigator?.invalid;
-  review.disabled = !!(invalid || state.active || state.importing || queueBusy());
+  review.disabled = !!(invalid || state.active || state.importing || queueBusy() || benchmarkBusy());
   review.title = invalid ? "Check the start and end of the interval." : "Review the selected recordings and inference settings";
 }
 
@@ -188,6 +188,7 @@ function drawQueue(refreshJobs = false) {
   }
   syncQueueSelection();
   syncRunButtons();
+  syncBenchmark();
 }
 
 function receiveBatch(batch) {
