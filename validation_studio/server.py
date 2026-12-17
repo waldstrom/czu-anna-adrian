@@ -330,9 +330,9 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         service_stopping.clear()
         queue_thread = threading.Thread(target=start_queued, name="overnight-queue", daemon=True)
         queue_thread.start()
-        yield
-        service_stopping.set()
-        desktop.stop()
+        with desktop.queue.service():
+            yield
+            service_stopping.set()
         queue_thread.join(timeout=2)
         for thread in list(preparation_threads.values()):
             thread.join(timeout=2)

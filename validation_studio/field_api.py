@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .field_jobs import ID, selections, trace
+from .field_queue import BatchQueue
 from .recording_parts import DISK_RESERVE, MAX_UPLOAD_BYTES as LIMIT, InsufficientSpace, prepare_parts
 from .runtime import digest, now, read_json, write_json
 from .study_models import MODEL_IDS, ROOT as MODELS
@@ -140,6 +141,7 @@ class Desktop:
         self.lock = threading.RLock()
         self.importing = threading.Lock()
         self.import_status = {}
+        self.queue = BatchQueue(self, Analysis)
 
     def check(self):
         with self.lock:
@@ -171,8 +173,31 @@ class Desktop:
                     write_json(path, {**status, "status": "stopped", "updated": now()})
                 self.process = None
 
-    def launch(self, spec):
+    def references(self, spec):
+        model = None if spec.mode == "training" else spec.model
+        synthetic = False
+        if spec.mode == "finetune" and model in MODEL_IDS:
+            raise HTTPException(422, "Study models are read only. Continue a completed local fit.")
+        if spec.mode != "training" and model not in MODEL_IDS:
+            if not model:
+                raise HTTPException(422, "Choose a fitted model.")
+            previous = _find(self.jobs, model)
+            parent = read_json(previous / "status.json", {})
+            if parent.get("status") != "completed" or not (previous / "outputs/model.ubj").exists():
+                raise HTTPException(422, "Choose a completed training run.")
+            synthetic = parent.get("synthetic", False)
+        if spec.mode == "finetune" and spec.loao:
+            raise HTTPException(422, "A base model can include held-out animals. Disable validation for fine-tuning.")
+        labels = None
+        if spec.labels:
+            labels = read_json(_find(self.labels, spec.labels) / "info.json")
+            if not labels or labels.get("id") != spec.labels:
+                raise HTTPException(422, "Attach the original label CSV again.")
+        return model, synthetic, labels
+
+    def launch(self, spec, *, batch_id=None, job_id=None):
         with self.lock:
+            self.queue.require_owner(batch_id)
             if self.check() and read_json(self.current / "status.json")["status"] == "completed":
                 # Results are committed before interpreter shutdown has finished.
                 try:
@@ -196,34 +221,20 @@ class Desktop:
             if spec.mode == "training" and spec.loao and any(
                     item["input"].get("needs_id") and not item["animal"].strip() for item in ranges):
                 raise HTTPException(422, "Set a biological animal ID for each recording without a source ID.")
-            model = None if spec.mode == "training" else spec.model
+            model, fitted_synthetic, labels = self.references(spec)
             synthetic = any(item["input"].get("synthetic", False) for item in ranges)
             if synthetic and not all(item["input"].get("synthetic") for item in ranges):
                 raise HTTPException(422, "Keep the synthetic example separate from recorded animals.")
-            if spec.mode == "finetune" and model in MODEL_IDS:
-                raise HTTPException(422, "Study models are read only. Continue a completed local fit.")
-            if spec.mode != "training" and model not in MODEL_IDS:
-                if not model:
-                    raise HTTPException(422, "Choose a fitted model.")
-                previous = _find(self.jobs, model)
-                parent = read_json(previous / "status.json", {})
-                if parent.get("status") != "completed" or not (previous / "outputs/model.ubj").exists():
-                    raise HTTPException(422, "Choose a completed training run.")
-                synthetic = synthetic or parent.get("synthetic", False)
-            if spec.mode == "finetune" and spec.loao:
-                raise HTTPException(422, "A base model can include held-out animals. Disable validation for fine-tuning.")
-            labels = None
-            if spec.labels:
-                labels = read_json(_find(self.labels, spec.labels) / "info.json")
-                if not labels or labels.get("id") != spec.labels:
-                    raise HTTPException(422, "Attach the original label CSV again.")
+            synthetic = synthetic or fitted_synthetic
             if shutil.disk_usage(self.jobs).free < 1024**3:
                 raise HTTPException(507, "Free at least 1 GiB of disk space before running.")
-            job = self.jobs / uuid.uuid4().hex
+            job = self.jobs / (job_id or uuid.uuid4().hex)
             job.mkdir()
             status = {"id": job.name, "created": now(), "status": "queued", "mode": spec.mode,
                       "model": model, "source": ranges[0]["input"]["name"], "ranges": len(ranges),
                       "synthetic": synthetic, "validated": spec.mode == "training" and spec.loao}
+            if batch_id:
+                status["batch_id"] = batch_id
             if spec.mode == "inference":
                 status.update(threshold=spec.threshold, vedba_source=spec.vedba_source,
                               interval=spec.interval.model_dump() if spec.interval else None)
@@ -484,6 +495,7 @@ def router(desktop):
     @api.delete("/sources/{key}")
     def remove_source(key: str):
         with desktop.lock:
+            desktop.queue.protect_source(key)
             if desktop.check():
                 raise HTTPException(409, "Wait until the active job has finished.")
             shutil.rmtree(_find(sources, key))
@@ -491,7 +503,8 @@ def router(desktop):
 
     def snapshot(path):
         record = read_json(path)
-        if record and record["status"] in ("running", "queued") and path.parent != desktop.current:
+        if (record and record["status"] in ("running", "queued") and
+                path.parent != desktop.current and not desktop.queue.reader):
             record.update(status="interrupted", error="A previous Studio closed. Start a new analysis.")
         return record
 
@@ -504,9 +517,23 @@ def router(desktop):
             if not status:
                 continue
             records.append(status)
-        return {"jobs": sorted(records, key=lambda j: j["created"], reverse=True),
+        batches = desktop.queue.history()
+        return {**({"batches": batches} if batches else {}),
+                "jobs": sorted(records, key=lambda j: j["created"], reverse=True),
                 "sources": sorted((read_json(path) for path in sources.glob("*/source.json")),
                                   key=lambda s: s["created"], reverse=True)}
+
+    @api.post("/batches")
+    def queue(spec: Analysis):
+        return desktop.queue.create(spec)
+
+    @api.get("/batches/{key}")
+    def batch(key: str):
+        return desktop.queue.get(key)
+
+    @api.post("/batches/{key}/{action}")
+    def change_batch(key: str, action: Literal["pause", "resume", "retry", "cancel"], item: int | None = None):
+        return desktop.queue.change(key, action, item)
 
     @api.post("/jobs")
     def run(spec: Analysis):
