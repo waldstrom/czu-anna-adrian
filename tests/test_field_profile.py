@@ -96,3 +96,31 @@ def test_bounded_curve_preserves_early_and_late_extrema_in_all_channels():
     assert out["ns"][0] == left and out["ns"][-1] == data["ns"][-2]
     np.testing.assert_array_equal(out["values"].max(axis=0), np.arange(100, 104))
     np.testing.assert_array_equal(out["values"].min(axis=0), -np.arange(100, 104))
+
+
+def test_profile_endpoint_exposes_completed_inference_only(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from validation_studio import field_api
+    from validation_studio.runtime import write_json
+
+    desktop = field_api.Desktop(tmp_path)
+    job = desktop.current = desktop.jobs / ("a" * 32)
+    write_json(job / "activity.json", dict(windows=10, classes=["Walk", "Rest"]))
+    with activity.ActivityStore(job) as store:
+        store.append(predictions())
+    app = FastAPI()
+    app.include_router(field_api.router(desktop))
+    url = f"/api/field/jobs/{job.name}/profile"
+    start = ORIGIN.value // 1_000_000
+    params = dict(start=start, stop=start + 10_000, step=5000)
+    with TestClient(app) as client:
+        for mode, status in [("inference", "running"), ("training", "completed")]:
+            write_json(job / "status.json", dict(id=job.name, mode=mode, status=status))
+            assert client.get(url, params=params).status_code == 409
+        write_json(job / "status.json", dict(id=job.name, mode="inference", status="completed"))
+        result = client.get(url, params=params).json()
+        assert result["counts"] == {"Walk": 5, "Rest": 5}
+        assert result["bins"][0][7] == {"Walk": 3, "Rest": 2}
+        assert client.get(url, params=dict(params, session=0)).json()["bins"] == result["bins"]
+        assert client.get(url, params=dict(params, session=1)).status_code == 422
