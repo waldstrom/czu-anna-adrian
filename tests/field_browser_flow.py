@@ -1,4 +1,5 @@
 """Browser acceptance. Run with Playwright and local Chrome in the Studio environment."""
+import csv
 import os
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
@@ -62,6 +64,8 @@ def test_flow(page, url):
     assert "140" in page.locator(".metrics").inner_text()
     navigate("inference")
     page.locator(".bands rect").first.wait_for()
+    assert page.locator("#inference-run").is_disabled()
+    assert not page.locator(".run-downloads").count()
     assert page.locator("#model option").count() == 4
     assert page.locator(".bands rect").count() == 287
     click("zoom-4")
@@ -101,6 +105,25 @@ def test_flow(page, url):
     assert score["scored"] == ((pairs.confidence == 1) & pairs.observation_status.eq("matched")).sum()
     print("PASS observation gaps, visible CSV, confidence filter and scoped comparisons", flush=True)
     print("PASS example inference across reload, 287 exported bouts", flush=True)
+
+    # Zoom and score filters must not trim or relabel the saved run.
+    saved = page.locator("#inference-run").input_value()
+    with page.expect_download() as export:
+        page.locator(".run-downloads .ddmt").click()
+    assert export.value.suggested_filename == f"ddmt-{saved[:8]}.csv"
+    with export.value.path().open(encoding="utf-8", newline="") as f:
+        ethogram = list(csv.reader(f))
+    assert len(ethogram) == 17 + 287 and sum(int(row[2]) for row in ethogram[17:]) == 4749
+    assert ethogram[17][:2] == ["14/03/2019", "14:35:03"] and ethogram[17][4:] == ["0.3", "0"]
+    page.reload(wait_until="networkidle")
+    page.locator("#inference-run").select_option(saved)
+    page.locator("#score-body").wait_for()
+    assert page.evaluate("state.view.id") == saved and page.evaluate("state.history.jobs.length") == 1
+    with page.expect_download() as full:
+        page.locator('.run-downloads a[href$="/predictions.csv"]').click()
+    assert len(pd.read_csv(full.value.path())) == 4749
+    check_complete()
+    print("PASS DDMT, full CSV and saved inference after reload", flush=True)
 
     # A fresh tab has the sample only as an illustration, outside the user's training set.
     page.reload(wait_until="networkidle")
@@ -161,6 +184,15 @@ def test_flow(page, url):
     assert page.evaluate("state.view.result.bout_count") >= 3
     page.locator("#session").select_option("2")
     wait_for("state.view.segment?.trace.id === 'C'")
+    multiple = page.locator("#inference-run").input_value()
+    assert page.locator("#inference-run option").count() == 2
+    with page.expect_download() as archive:
+        page.locator(".run-downloads .ddmt").click()
+    with page.expect_download() as one:
+        page.locator("#explorer .ddmt").click()
+    with ZipFile(archive.value.path()) as files:
+        assert len(files.namelist()) == 3
+        assert files.read(files.namelist()[2]) == one.value.path().read_bytes()
     assert page.locator(".timeline").inner_text().startswith("Activity explorer")
     print("PASS continuation and local model inference", flush=True)
     navigate("evaluation")
@@ -183,6 +215,17 @@ def test_flow(page, url):
     page.locator("#score-body").wait_for()
     assert page.evaluate("state.explorer.scores.gap") == 67
     assert not page.locator(".reuse-warning").count()
+    latest = page.locator("#inference-run").input_value()
+    assert page.locator("#inference-run option").evaluate_all("list => list.map(o => o.value)") == [
+        "", latest, multiple]
+    page.locator("#inference-run").select_option(multiple)
+    wait_for("id => state.view?.id === id && !state.importing", multiple)
+    assert page.evaluate("state.ranges.length === 3 && !state.labels")
+    page.locator("#inference-run").select_option(latest)
+    wait_for("id => state.view?.id === id && !state.importing", latest)
+    assert page.evaluate("state.ranges.length === 1 && state.labels.intervals === 2")
+    assert latest in page.locator(".run-downloads .ddmt").get_attribute("href")
+    print("PASS selected recording, ZIP and switching between custom inference runs", flush=True)
     navigate("evaluation")
     page.locator("#score-body").wait_for()
     assert page.evaluate("state.explorer.scores.scored") == 13
