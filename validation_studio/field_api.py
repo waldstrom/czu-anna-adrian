@@ -348,6 +348,14 @@ def router(desktop):
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
 
+    @api.post("/timeline/bounds")
+    def source_bounds(ranges: list[Range]):
+        from .field_timeline import recording_bounds
+        try:
+            return recording_bounds(sources, ranges)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @api.post("/timeline")
     def source_timeline(spec: Overview):
         from .field_timeline import recording_profile

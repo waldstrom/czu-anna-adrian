@@ -45,6 +45,10 @@ def test_browse_long_gap_without_loading_unrelated_samples(client, tmp_path):
     query = dict(ranges=[dict(source=src["id"])], start=BASE, stop=late + 3_600_000,
                  step=3_600_000, vedba_source="ddmt")
     overview = f"{API}/timeline"
+    chosen = [{"source": src["id"], "first": 21, "last": 40}]
+    assert client.post(overview + "/bounds", json=chosen).json() == dict(start=late, stop=late + 2000)
+    chosen[0]["last"] = 41
+    assert client.post(overview + "/bounds", json=chosen).status_code == 422
     close = client.post(overview, json={**query, "start": late, "stop": late + 2000, "step": 1000})
     assert close.json()["bins"] == [[0, 10, .75, .75, 0], [1, 10, .75, .75, 0]]
     assert client.post(overview, json={**query, "step": 1000}).status_code == 422

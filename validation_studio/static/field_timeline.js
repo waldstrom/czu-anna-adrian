@@ -46,6 +46,8 @@ class RecordingNavigator {
     this.predictions = !!job?.result?.activity;
     this.output = this.predictions;
     const selected = sources();
+    this.partial = indexed && selected.some((s,i) =>
+      state.ranges[i].first !== 1 || state.ranges[i].last !== s.source_rows);
     this.lo = Math.min(...selected.map(s => s.clock_start ?? localClock(s.start)));
     this.hi = Math.max(...selected.map(s =>
       (s.clock_end ?? localClock(s.end)) + Math.ceil(1000 / (s.median_hz || 10))));
@@ -60,6 +62,10 @@ class RecordingNavigator {
     const session = this.predictions && this.session !== "" && this.sessions?.[+this.session];
     this.left = session ? localClock(session.start) : range?.start ?? this.lo;
     this.right = session ? this.left + Math.ceil(session.seconds * 1000) : range?.stop ?? this.hi;
+    if (this.predictions && !session && !range && this.sessions?.length) {
+      this.left = Math.min(...this.sessions.map(s => localClock(s.start)));
+      this.right = Math.max(...this.sessions.map(s => localClock(s.start) + Math.ceil(s.seconds*1000)));
+    }
     this.focus = this.left;
     this.mode = this.right - this.left > DAY_MS ? "rows" : "curve";
     this.metric = this.predictions ? "dominant" : "mean";
@@ -75,6 +81,14 @@ class RecordingNavigator {
     const root = this.root;
     root.innerHTML = '<p role="status">Reading recording dates…</p>';
     try {
+      if (this.partial) {
+        const bounds = await api("field/timeline/bounds", "POST", state.ranges);
+        if (!root.isConnected) return;
+        this.lo = bounds.start;
+        this.hi = bounds.stop;
+        this.partial = false;
+        this.resetRange();
+      }
       if (this.output && !this.sessions) {
         const data = await api("field/jobs/" + this.id + "/activity");
         if (!root.isConnected) return;
@@ -101,7 +115,10 @@ class RecordingNavigator {
     const step = 1000 * (steps.find(s => s * 1000 >= raw) || Math.ceil(raw / DAY_MS) * 86400);
     // Keep the prediction grid aligned with a fractional session start at
     // maximum zoom. Large views align to the minute and five-minute indexes.
-    if (step === 1000) return [this.a, this.a + Math.ceil((this.b-this.a)/step)*step, step];
+    if (step === 1000) {
+      const first = this.left + Math.round((this.a-this.left)/step)*step;
+      return [first, first + Math.ceil((this.b-this.a)/step)*step, step];
+    }
     return [Math.floor(this.a / step) * step, Math.ceil(this.b / step) * step, step];
   }
   async load() {
@@ -214,7 +231,7 @@ class RecordingNavigator {
     }
     const labels = Array.from({length: 5}, (_, i) => {
       const t = this.start + (this.stop - this.start) * i / 4;
-      return `<span>${this.stop - this.start >= DAY_MS ? dayLabel(t) + " " : ""}${isoClock(t).slice(11, this.step < 60000 ? 19 : 16)}</span>`;
+      return `<span>${dayStart(this.stop-1) !== dayStart(this.start) ? dayLabel(t) + " " : ""}${isoClock(t).slice(11, this.step < 60000 ? 19 : 16)}</span>`;
     });
     return `<div class="nav-curve"><div class="nav-brush" data-offset="0" data-size="${count}" tabindex="0" role="group" aria-label="Drag across the curve to select a time range">
       <svg viewBox="0 0 1000 175" preserveAspectRatio="none">
@@ -231,7 +248,7 @@ class RecordingNavigator {
       `<button type="button" data-navigate="${action}" ${disabled ? "disabled" : ""} ${pressed == null ? "" : 'aria-pressed="' + pressed + '"'}>${label}</button>`;
     const views = [["calendar","Calendar"],["rows","Daily rows"],["curve","Curve"]];
     const title = cal ? dayLabel(this.start, {month:"long",year:"numeric"}) :
-      curve && this.stop - this.start <= DAY_MS ? isoClock(this.start).slice(0,10) :
+      curve && dayStart(this.stop-1) === dayStart(this.start) ? isoClock(this.start).slice(0,10) :
         dayLabel(this.start) + " – " + dayLabel(this.stop - 1, {day:"numeric",month:"short",year:"numeric"});
     const legend = this.metric === "dominant"
       ? Object.entries(r.counts).sort((a,b) => b[1] - a[1]).map(([name,n]) =>
@@ -261,6 +278,7 @@ class RecordingNavigator {
       <small>${spanText(this.step)} bins · ${cal ? "Select a day" : "Drag to select an interval"}${curve ? " · Ctrl + scroll to zoom" : ""}.
         ${this.predictions ? (this.metric === "dominant" ? (curve ? "Line shows mean confidence. " : "") + "Colour shows the leading behaviour, intensity its share." : this.metric === "disagree" ? "Raw top class vs comparable observations. Grey means no comparison." : "") : "Internal gaps can occur within a bin."}
         ${this.predictions && this.sessions.length > 1 && !this.session ? "Overlapping sessions count separately." : ""}
+        ${!this.predictions && state.ranges.length > 1 ? "All selected ranges contribute, including overlapping recordings." : ""}
       </small>
       <div class="nav-range"></div>`;
     this.root.querySelector(".nav-detail").dataset.initial = text;

@@ -59,6 +59,30 @@ def read_clock(directory, info):
     return verified("clock"), verified("breaks") if info["clock_segments"] > 1 else np.empty(0, dtype="i8")
 
 
+def recording_bounds(folder, entries):
+    """Return the logger extent of a manual row selection, including its last sample."""
+    from .field_jobs import ID, MAX_RANGES
+    if not 1 <= len(entries) <= MAX_RANGES:
+        raise ValueError(f"Select 1–{MAX_RANGES:,} recording ranges.")
+    starts, stops = [], []
+    for entry in entries:
+        directory = folder / entry.source
+        info = read_json(directory / "source.json") if ID.fullmatch(entry.source) else None
+        if not info or not info.get("clock_sha256"):
+            raise ValueError("Re-import this recording to build its time index.")
+        first, last = entry.first, entry.last or info["source_rows"]
+        if not 1 <= first <= last <= info["source_rows"]:
+            raise ValueError("Invalid row selection. Check the first and last rows.")
+        if first == 1 and last == info["source_rows"]:
+            lo, hi = info["clock_start"], info["clock_end"]
+        else:
+            times = read_clock(directory, info)[0][first-1:last]
+            lo, hi = int(times.min() // MS), int(times.max() // MS)
+        starts.append(lo)
+        stops.append(hi + int(np.ceil(1000 / (info.get("median_hz") or 10))))
+    return {"start": min(starts), "stop": max(stops)}
+
+
 def time_ranges(folder, entries, interval):
     """Intersect [start, stop) with the user's row choices before resource checks."""
     from .field_jobs import ID, MAX_RANGES

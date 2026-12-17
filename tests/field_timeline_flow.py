@@ -56,6 +56,7 @@ def check_timeline(page, url):
     nav("zoom")
     ready()
     assert page.evaluate("state.navigator.step") == 1000
+    assert page.evaluate("(state.navigator.start-state.navigator.left) % 1000") == 0
     nav("all")
     assert page.evaluate("state.interval === null")
 
@@ -105,6 +106,11 @@ def check_timeline(page, url):
         nav(mode)
         ready()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+    locate('[data-action="ranges"]').click()
+    locate('[data-key="first"]').fill("46401")
+    locate('[data-action="apply-ranges"]').click()
+    locate('#time-panel:not([aria-busy]) .nav-detail').filter(has_text="348 samples").wait_for()
+    assert page.evaluate("state.navigator.hi-state.navigator.lo < 40000")
     assert not errors, errors
     print("PASS source mapping, signal choice, views, brush, time-limited inference, CSV and replay")
 
