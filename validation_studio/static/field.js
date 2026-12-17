@@ -382,9 +382,32 @@ function budget(result) {
 }
 const reusingTraining = () => state.page === "predict" &&
   sources().some((s) => state.trainingSources?.has(s.sha256));
+function runModel(job) {
+  const study = currentStudy(job.model);
+  return study ? labelFor(study) : "Local fit · " + job.model.slice(0, 7);
+}
+function inferenceHistory() {
+  const runs = state.history.jobs.filter(
+    (j) => j.mode === "inference" && j.status === "completed" && jobPage(j) === state.page,
+  );
+  const choices = runs.map((j) => {
+    const source = j.source + (j.ranges > 1 ? " · " + fmt(j.ranges) + " ranges" : "");
+    const threshold = j.threshold == null ? "" : " · min " + fmt(j.threshold);
+    const label = `${date(j.created)} · ${source} · ${runModel(j)}${threshold} · ${fmt(j.windows)} s · ${j.id.slice(0, 7)}`;
+    return option(j.id, label, state.view?.id);
+  });
+  return `<div class="inference-history">
+    <label for="inference-run">${icon("history")}Inference history (${fmt(runs.length)})</label>
+    <select id="inference-run" ${!runs.length || state.active || state.importing ? "disabled" : ""}>
+      <option value="" disabled ${!state.view ? "selected" : ""}>${runs.length ? "Reopen a saved run…" : "No completed runs yet"}</option>
+      ${choices.join("")}
+    </select>
+    <a href="#history">All runs</a>
+  </div>`;
+}
 function inference() {
   if (state.scope === "custom" && sample())
-    return `<section class="panel">${modelPanel()}<p>Import a recording to start. You can include observations for a label comparison.</p>
+    return `${inferenceHistory()}<section class="panel">${modelPanel()}<p>Import a recording to start. You can include observations for a label comparison.</p>
       ${button("upload", "Files or folder", "folder", "primary")}</section>`;
   const live = state.active?.mode === "inference" ? state.active : null;
   const job = live || state.view;
@@ -393,7 +416,7 @@ function inference() {
   const indexed = live || result?.activity;
   const data = demo ? state.preview.result : job?.segment || result;
   const trace = job?.segment?.trace || job?.trace || state.sourceTrace || state.preview.trace;
-  return `<div class="row intro"><h2>Recording &amp; model</h2><div class="actions">
+  return `${inferenceHistory()}<div class="row intro"><h2>Recording &amp; model</h2><div class="actions">
     ${result ? button("export", "Export results", "down") : ""}${button("upload", "Files or folder", "folder")}</div></div>
     ${importNote()}${configPanel()}${referenceInput()}
     ${state.scope === "custom" ? `<div class="row note">${button("test-selected", "Replace with independent recordings", "folder", "text")}${button("clear-ranges", "Clear selection", "x", "text")}</div>` :
@@ -605,12 +628,13 @@ function historyPage() {
     ${
       state.history.jobs.length
         ? table(
-            ["Started", "Type", "Source", "Status", ""],
+            ["Started", "Type", "Source", "Model", "Status", ""],
             state.history.jobs.map((j) => [
-              date(j.created),
+              `${date(j.created)}<br><small>${esc(j.id.slice(0, 7))}</small>`,
               esc(j.mode),
               esc(j.source),
-              esc(j.status),
+              j.model ? esc(runModel(j)) : "New fit",
+              esc(j.status) + (j.mode === "inference" && j.windows ? " · " + fmt(j.windows) + " s" : ""),
               button("open-" + j.id, "Open", "arrow"),
             ]),
           )
@@ -734,17 +758,20 @@ function chooseEval(id) {
   window.scrollTo(0, 0);
 }
 async function openRun(id) {
-  const job = await api("field/jobs/" + id);
-  if (state.active && state.active.id !== id)
-    throw Error("Wait for the active analysis before opening another.");
-  showJob(job);
-  if (active(job) || !job.result) {
-    $("#logs").showModal();
-    if (job.error) log(job.error);
-    return;
-  }
-  if (await restoreJob(job)) {
-    location.hash = jobPage(job);
+  if (state.active || state.importing) return;
+  state.importing = { restoring: true };
+  render();
+  try {
+    const job = await api("field/jobs/" + id);
+    showJob(job);
+    if (active(job) || !job.result) {
+      $("#logs").showModal();
+      if (job.error) log(job.error);
+    } else if (await restoreJob(job)) {
+      location.hash = jobPage(job);
+    }
+  } finally {
+    state.importing = null;
     render();
   }
 }
@@ -759,21 +786,24 @@ async function restoreJob(job) {
     );
     return;
   }
+  // Fetch before replacing the selection so a missing file cannot mix two runs.
+  const preview = job.mode === "inference" && !job.result.activity;
+  const [sourceTrace, trace, segment] = await Promise.all([
+    api("field/sources/" + spec.ranges[0].source + "/trace.json"),
+    preview ? api("field/jobs/" + id + "/files/trace.json") : null,
+    preview && job.result.sessions?.length ? api("field/jobs/" + id + "/sessions/0") : null,
+  ]);
   selectWorkspace(scopeFor(jobPage(job)));
   state.lastImport = null;
   state.ranges = spec.ranges.map(({ source, first, last, animal }) => ({ source, first, last, animal }));
   state.labels = spec.labels || null;
-  state.sourceTrace = await api("field/sources/" + sources()[0].id + "/trace.json");
+  state.sourceTrace = sourceTrace;
   state.view = null;
   if (job.mode === "inference") {
     state.model = job.model;
     state.threshold = spec.options.threshold;
     state.device = spec.options.device;
-    state.view = {
-      ...job,
-      trace: job.result.activity ? null : await api("field/jobs/" + id + "/files/trace.json"),
-    };
-    if (job.result.sessions?.length && !job.result.activity) await selectSession(0);
+    state.view = { ...job, trace, segment, position: 0 };
     if (!currentStudy(job.model) && job.result.comparison?.matched) state.evalRun = job.id;
   } else {
     state.trainingJob = job;
@@ -1014,6 +1044,7 @@ async function selectSession(position) {
 async function change(e) {
   const el = e.target;
   if (handlePaperChange(el)) return;
+  if (el.id === "inference-run" && el.value) return openRun(el.value);
   if (el.id === "study-model") {
     setStudyModel(el.value);
     render();

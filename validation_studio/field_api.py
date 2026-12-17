@@ -196,6 +196,8 @@ class Desktop:
             status = {"id": job.name, "created": now(), "status": "queued", "mode": spec.mode,
                       "model": model, "source": ranges[0]["input"]["name"], "ranges": len(ranges),
                       "synthetic": synthetic, "validated": spec.mode == "training" and spec.loao}
+            if spec.mode == "inference":
+                status["threshold"] = spec.threshold
             write_json(job / "status.json", status)
             write_json(job / "request.json", {"version": __version__, "model": model, "ranges": ranges,
                                              "labels": labels,

@@ -1433,6 +1433,30 @@ button:disabled {
   }
 }
 
+/* Saved runs share the workspace of the model that produced them. */
+.inference-history {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 20px;
+}
+.inference-history label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.inference-history select {
+  font-size: inherit;
+  text-overflow: ellipsis;
+}
+@media (max-width: 620px) {
+  .inference-history { grid-template-columns: 1fr auto; gap: 6px; }
+  .inference-history select { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+}
+
 /* Local observations, time navigation and scientific exports */
 .reference-input {
   padding: 12px 16px;
