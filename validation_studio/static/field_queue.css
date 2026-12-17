@@ -4,6 +4,10 @@
   background: #fdfffd;
   overflow-wrap: anywhere;
 }
+#queue-panel[data-active=true] {
+  border-color: #8fbdaa;
+  box-shadow: inset 4px 0 0 var(--green);
+}
 .queue-heading, .queue-heading strong, .queue-summary, .queue-active,
 .queue-heading .actions, .queue-review .row {
   display: flex;
@@ -74,11 +78,20 @@
 .queue-errors:has(:checked) + .queue-items li:not(.failed) { display: none; }
 .queue-parameters { padding: 10px; background: var(--soft); border-radius: 8px; font-size: 13px; }
 .queue-review { overflow-wrap: anywhere; }
-.queue-review .queue-all { margin-top: 14px; }
+.queue-review .queue-pick { gap: 8px; font-size: 13px; }
+.queue-review .queue-pick .queue-all { margin: 0; }
 .queue-files { margin-bottom: 14px; }
 .queue-files label { border-top: 1px solid var(--border); padding: 7px 0; }
+.queue-files label:has(input:disabled) { color: var(--muted); cursor: default; background: #f6f8f6; }
 .queue-files small { display: block; font-weight: 400; }
 .queue-review .row { margin: 14px 0 0; }
+@media (max-width: 1280px) {
+  .picker:has([data-queue-action="review"]) { grid-template-columns: 1fr 1fr; }
+  .picker:has([data-queue-action="review"]) .actions {
+    grid-column: 1/-1;
+    justify-content: flex-end;
+  }
+}
 @media (max-width: 750px) {
   #queue-panel { padding: 12px; }
   .queue-heading .actions { margin-left: 0; }
