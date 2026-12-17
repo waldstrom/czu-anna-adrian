@@ -145,7 +145,10 @@ function fileLinks(job, compact = false) {
     return `<section class="panel exports"><div class="row"><div><h2>Download results</h2><small>Complete run · all animals and sessions</small></div>${button("export", "All files", "down")}</div>${cards[0].replace(/<h3>.*?<\/h3>/, "")}</section>`;
   const ddmt = ethogramLink(job);
   const description = ddmt
-    ? `<div class="downloads">${ddmt}<small>Saved labels · one file per recording · import with DDMT Bookmarks</small></div>`
+    ? `<div class="downloads">${ddmt}<small>Predicted bouts · one CSV per session · import with DDMT Bookmarks</small></div>
+       <details><summary>DDMT behaviour codes</summary>
+       <div class="legend">${Object.entries(job.ddmt_codes).sort((a, b) => a[1] - b[1])
+         .map(([label, code]) => `<span>${code} · ${esc(label)}</span>`).join("")}</div></details>`
     : job.ddmt_error ? `<p>${esc(job.ddmt_error)}</p>` : "";
   return `<div class="exports">${description}${cards.join("")}<div class="export-grid">${[...files].map((f) => link(f, [f, "Additional run output."])).join("")}</div></div>`;
 }

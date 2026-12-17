@@ -392,8 +392,8 @@ function inferenceHistory() {
   );
   const choices = runs.map((j) => {
     const source = j.source + (j.ranges > 1 ? " · " + fmt(j.ranges) + " ranges" : "");
-    const threshold = j.threshold == null ? "" : " · min " + fmt(j.threshold);
-    const label = `${date(j.created)} · ${source} · ${runModel(j)}${threshold} · ${fmt(j.windows)} s · ${j.id.slice(0, 7)}`;
+    const threshold = j.threshold == null ? "" : " · confidence ≥ " + fmt(100 * j.threshold) + "%";
+    const label = `${date(j.created)} · ${j.id.slice(0, 7)} · ${source} · ${runModel(j)}${threshold} · ${fmt(j.windows)} s`;
     return option(j.id, label, state.view?.id);
   });
   return `<div class="inference-history">
@@ -783,7 +783,8 @@ async function restoreJob(job) {
   if (!present) {
     dialog(
       "Archived results",
-      `<p>The original import has been removed. The exports remain available.</p>${fileLinks(job)}`,
+      `<p>${esc(job.source)} · ${date(job.created)} · ${esc(job.id.slice(0, 7))}</p>
+      <p>The original import has been removed. The exports remain available.</p>${fileLinks(job)}`,
     );
     return;
   }
