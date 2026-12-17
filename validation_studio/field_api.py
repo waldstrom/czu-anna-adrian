@@ -405,6 +405,14 @@ def router(desktop):
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
 
+    @api.post("/calendar")
+    def source_calendar(ranges: list[Range]):
+        from .field_calendar import recording_calendar
+        try:
+            return recording_calendar(sources, ranges)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @api.post("/timeline/bounds")
     def source_bounds(ranges: list[Range]):
         from .field_timeline import recording_bounds
