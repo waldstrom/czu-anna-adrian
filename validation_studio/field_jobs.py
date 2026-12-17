@@ -96,7 +96,7 @@ def selections(folder, ranges, *, inference=False):
     return result
 
 
-def frames(folder, ranges, log, training_labels=None, *, inference=False):
+def frames(folder, ranges, log, training_labels=None, *, inference=False, on_part=None):
     """Recompute each partial range directly from its original rows. Never join context across ranges, files or clock resets."""
     from .recordings import load_recording
     total = 0
@@ -104,6 +104,8 @@ def frames(folder, ranges, log, training_labels=None, *, inference=False):
     for index, item in enumerate(ranges, 1):
         info = item["input"]
         deferred = info.get("deferred", False)
+        if on_part:
+            on_part(index, info["name"])
         path = folder / item["source"] / "samples.parquet"
         try:
             if deferred:
@@ -254,8 +256,11 @@ def execute(job):
             shutil.copyfile(source, out / "labels.csv")
             log(f"Using {config['labels']['name']} instead of embedded labels")
         inference = opts["mode"] == "inference"
+        def part_started(index, name):
+            status("running", block=index, recording=name)
+
         inputs = frames(base / "sources", config["ranges"], log, None if inference else annotations,
-                        inference=inference)
+                        inference=inference, on_part=part_started if inference else None)
         stream = sections(inputs, log, live=inference, training_labels=None if inference else annotations)
         result = run_field(stream, out, job=job, model_dir=model, log=log, annotations=annotations, **opts)
         if inference:

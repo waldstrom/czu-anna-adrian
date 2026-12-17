@@ -421,7 +421,7 @@ function inferenceHistory() {
   </div>`;
 }
 function inference() {
-  if (state.importing) return state.importing.starting ? "" :
+  if (state.importing) return state.importing.starting || state.importing.restoring ? "" :
     `<p class="note">${state.importing.streaming
       ? "Building the recording calendar. Studio will read sensor values in blocks when you run inference."
       : "Your recording calendar will appear here once the files are ready."}</p>`;
@@ -740,6 +740,27 @@ async function run() {
   }
   await poll();
 }
+// The log can contain diagnostic warnings between predictions. Show progress
+// from the worker's source and activity indexes, leaving the log in Console.
+function inferenceProgress(job) {
+  const block = job.block ? `Block ${fmt(job.block)} of ${fmt(job.ranges)}` : "Starting inference";
+  const live = job.activity?.windows;
+  return block + (live ? ` · ${time(live)} predicted · ${fmt(job.activity.revision)} batches`
+    : " · Waiting for the first predictions");
+}
+function showInferenceProgress(job) {
+  const root = $("#progress");
+  if (!root.querySelector(".inference-stage")) {
+    progress("Starting inference…");
+    root.innerHTML = `<div class="row"><strong></strong>${button("stop","Stop run","x","text")}</div>
+      <progress aria-label="Source blocks read"></progress><small class="inference-stage"></small>`;
+  }
+  root.querySelector("strong").textContent = job.recording || job.source;
+  root.querySelector(".inference-stage").textContent = inferenceProgress(job);
+  const bar = root.querySelector("progress");
+  bar.max = job.ranges || 1;
+  if (job.block > 1) bar.value = job.block - 1;
+}
 async function poll() {
   const id = state.active.id;
   const job = await api("field/jobs/" + id);
@@ -766,7 +787,8 @@ async function poll() {
       .split("\n")
       .pop()
       .replace(/^\S+T\S+\s+/, "");
-    progress(`${job.mode} · ${tail || "Starting local worker…"}`);
+    if (job.mode === "inference" && job.ranges > 1) showInferenceProgress(job);
+    else progress(`${job.mode} · ${tail || "Starting local worker…"}`);
     setTimeout(
       () =>
         poll().catch((e) => {

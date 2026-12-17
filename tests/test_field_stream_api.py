@@ -97,6 +97,8 @@ def test_live_predictions_precede_final_part_and_match_prepared_recording(client
             assert last.wait(timeout=30), _ok(client.get(url))
             job = _ok(client.get(url))
             assert job["status"] == "running" and job.get("activity"), job
+            assert job["block"] == job["ranges"] == 4
+            assert job["recording"] == "collar.csv"
             n = job["activity"]["windows"]
             assert 0 < n < len(reference)
             assert _ok(client.get(url + "/activity"))["windows"] == n

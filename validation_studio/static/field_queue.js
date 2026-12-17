@@ -272,8 +272,7 @@ function scheduleQueue(delay) {
       if (running?.run?.status === "running" && $("#queue-progress")) {
         const job = await api("field/jobs/" + running.job);
         if (generation !== queueUI.generation) return;
-        queueUI.progress = job.activity?.windows ? fmt(job.activity.windows) + " s predicted"
-          : (job.console || "").trim().split("\n").pop().replace(/^\S+T\S+\s+/, "").slice(0,180);
+        queueUI.progress = job.status === "running" ? inferenceProgress(job) : batchStatus[job.status];
         if ($("#queue-progress")) $("#queue-progress").textContent = queueUI.progress;
       }
     } catch (e) {
