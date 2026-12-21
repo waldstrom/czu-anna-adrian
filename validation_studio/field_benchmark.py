@@ -98,8 +98,12 @@ def run_suite(report, update, workdir):
         return result
 
     def prepare_input():
-        source, workload["source_sha256"] = _study_recording(Path(SOURCE).stem)
-        return prepare(source, SOURCE, workdir, None, True, 0, None, False)
+        source, expected = _study_recording(Path(SOURCE).stem, scratch=workdir)
+        workload.update(source_sha256=expected, source_normalized=source.parent == workdir)
+        info = prepare(source, SOURCE, workdir, None, True, 0, None, False)
+        if info["sha256"] != expected:
+            raise ValueError(f"{SOURCE} changed during preparation. Restore the recording and retry.")
+        return info
 
     def pipeline():
         output = engine.run_field(pd.read_parquet(table), workdir / "outputs",
@@ -134,9 +138,9 @@ def run_suite(report, update, workdir):
 
     try:
         hardware = report["hardware"] = engine.hardware()
-        hardware["cuda_ready"] = False
         gpu = hardware.get("profile") != "cpu" and (hardware.get("gpus") or hardware.get("profile") == "cuda")
         if not gpu:
+            hardware["cuda_ready"] = False
             for test in report["tests"]:
                 if test["device"] == "cuda":
                     test.update(status="skipped", detail="CPU environment active." if hardware.get("profile") == "cpu"
@@ -167,6 +171,7 @@ def run_suite(report, update, workdir):
                 run_device(dict(params, device="cuda"), cpu_labels)
             except Exception as exc:
                 reason = f"CUDA test failed. {str(exc)[:350]}"
+                hardware["cuda_ready"] = False
                 hardware["detail"] = reason + " " + engine._CUDA_HELP
                 for test in report["tests"]:
                     if test["status"] == "running":

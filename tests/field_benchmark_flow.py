@@ -44,6 +44,8 @@ def check_benchmark(page, url):
     assert download.value.suggested_filename.endswith(".json")
     report = json.loads(download.value.path().read_text(encoding="utf-8"))
     assert report["status"] == "completed"
+    method = locate(".bench-method").text_content()
+    assert ("temporary copy" in method) == report["workload"]["source_normalized"]
     cpu = {row["id"]: row for row in report["tests"] if row["device"] == "cpu"}
     for stage in ("prepare", "features", "inference", "pipeline", "fit"):
         row = cpu[stage]
@@ -72,8 +74,22 @@ def check_benchmark(page, url):
     locate("#benchmark-panel[data-status=cancelled]").wait_for()
     assert len(starts) == 2 and start.is_enabled()
     assert not locate("#alert").is_visible(), locate("#alert").text_content()
+
+    # Simulate a verified launcher on a CPU-only test host. Early exits can
+    # return an inventory before either CUDA stage has had a chance to run.
+    verified = dict(report["hardware"], gpus=["Test GPU"], profile="cuda", cuda_ready=True)
+    page.route("**/api/field/hardware", lambda route: route.fulfill(json=verified))
+    page.reload(wait_until="networkidle")
+    cuda = locate(".metrics b").filter(has_text="Verified")
+    cuda.wait_for()
+    for status in ("failed", "cancelled"):
+        interrupted = dict(status=status, tests=[], hardware=dict(verified, cuda_ready=None))
+        page.route("**/api/field/benchmark", lambda route: route.fulfill(json=interrupted), times=1)
+        start.click()
+        locate(f"#benchmark-panel[data-status={status}]").wait_for()
+        assert cuda.is_visible() and "CUDA ready" in locate("#machine").text_content()
     assert not errors, errors
-    print("PASS benchmark reload, CPU stages, estimates, JSON, mobile layout and cancellation")
+    print("PASS benchmark reload, CPU stages, estimates, JSON, mobile layout, cancellation and CUDA status")
 
 
 if __name__ == "__main__":
