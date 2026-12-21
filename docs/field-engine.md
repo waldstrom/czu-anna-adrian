@@ -161,6 +161,10 @@ Overall accuracy is the fraction of correctly classified held-out seconds. Macro
 
 Open **Setup & hardware → Run benchmark** when no analysis, import or batch is active. Use **Stop benchmark** to end the test early. The test has a five-minute timeout and creates no saved models or inference history entries. **Results JSON** includes workload settings and timings.
 
+Studio checks `example_data/revision-dataset/032_DT1_3.txt` against `example_data/archive.json`. If Windows line endings or a UTF-8 byte order mark changed the file, the benchmark uses a temporary copy only when it reproduces the original SHA-256. The JSON field `workload.source_normalized` records this step. Studio leaves the original file untouched. Paper imports and downloads still require the original bytes.
+
+If a checksum error persists, keep any edits separately and restore the TXT from the same project ZIP as the manifest. A failed or cancelled benchmark keeps the previous hardware status. Skipped CUDA rows mean the benchmark did not test the GPU.
+
 | Test | What is measured |
 |---|---|
 | Data preparation | Import 46,748 DT1 sensor samples, compute VeDBA and write the clock index, Parquet and compressed CSV. |

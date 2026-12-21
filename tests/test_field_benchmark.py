@@ -1,10 +1,12 @@
 """Setup benchmarks should measure field workloads without creating research runs."""
+import shutil
 import time
 
 import pytest
 
 from test_field_api import API, client, recording, upload
 from validation_studio import field_api, field_benchmark as benchmark, field_engine
+from validation_studio.runtime import digest, read_json
 
 URL = f"{API}/benchmark"
 
@@ -99,6 +101,63 @@ def test_timeout_terminates_the_worker_and_releases_imports(client, tmp_path, mo
     assert _ok(client.post(URL + "/stop"))["status"] == "cancelled"
 
 
+@pytest.fixture
+def windows_sample(tmp_path, monkeypatch):
+    folder = tmp_path / "example_data"
+    path = folder / "revision-dataset" / benchmark.SOURCE
+    path.parent.mkdir(parents=True)
+    shutil.copyfile(field_api.EXAMPLES / "archive.json", folder / "archive.json")
+    original = field_api.SAMPLE.read_bytes().replace(b"\r\n", b"\n")
+    path.write_bytes(original.replace(b"\n", b"\r\n"))
+    monkeypatch.setattr(field_api, "EXAMPLES", folder)
+    return path
+
+
+def test_windows_benchmark_uses_exact_study_bytes_without_modifying_checkout(tmp_path, monkeypatch, windows_sample):
+    monkeypatch.setenv("DEER_STUDIO_PROFILE", "cpu")
+    monkeypatch.setattr(benchmark, "FIT_ROWS", 1024)
+    monkeypatch.setattr(benchmark, "ROUNDS", 2)
+    before = digest(windows_sample)
+    expected = read_json(field_api.EXAMPLES / "archive.json")[f"revision-dataset/{benchmark.SOURCE}"]
+    assert before != expected
+    report = benchmark.run_suite(benchmark.new_report(), lambda state: None, tmp_path)
+    assert report["status"] == "completed", report
+    workload = report["workload"]
+    assert workload["source_normalized"] is True
+    assert workload["source_sha256"] == digest(tmp_path / benchmark.SOURCE) == expected
+    assert (workload["samples"], workload["windows"]) == (46_748, 4_749)
+    assert digest(windows_sample) == before
+
+
+def test_benchmark_rejects_changed_sensor_values_even_with_crlf(tmp_path, monkeypatch, windows_sample):
+    monkeypatch.setenv("DEER_STUDIO_PROFILE", "cuda")
+    changed = windows_sample.read_bytes().replace(b"0.356201", b"0.356202", 1)
+    windows_sample.write_bytes(changed)
+    monkeypatch.setattr(field_api, "prepare", lambda *args: pytest.fail("Read an unverified recording"))
+    report = benchmark.run_suite(benchmark.new_report(), lambda state: None, tmp_path)
+    assert report["status"] == "failed" and "Checksum mismatch" in report["error"]
+    assert report["hardware"]["cuda_ready"] is None
+    assert all(t["status"] == "skipped" for t in report["tests"] if t["device"] == "cuda")
+    assert windows_sample.read_bytes() == changed
+    assert not (tmp_path / benchmark.SOURCE).exists()
+
+
+def test_bom_recovery_is_limited_to_benchmark_scratch(tmp_path, windows_sample, client):
+    windows_sample.write_bytes(b"\xef\xbb\xbf" + windows_sample.read_bytes())
+    response = client.get(f"{API}/study/{windows_sample.name}")
+    assert response.status_code == 409 and "Checksum mismatch" in response.text
+    assert client.post(f"{API}/sources?sample=true").status_code == 409
+    source, expected = field_api._study_recording(windows_sample.stem, scratch=tmp_path)
+    assert source != windows_sample and digest(source) == expected
+
+
+def test_benchmark_rechecks_the_source_after_preparation(tmp_path, monkeypatch):
+    monkeypatch.setattr(field_api, "prepare", lambda *args: {"sha256": "changed", "source_rows": 1})
+    report = benchmark.run_suite(benchmark.new_report(), lambda state: None, tmp_path)
+    assert report["status"] == "failed" and "changed during preparation" in report["error"]
+    assert report["workload"]["samples"] is None
+
+
 def test_failed_preparation_reports_the_stage_without_fabricating_timings(tmp_path, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError("insufficient space for prepared recording")
@@ -142,7 +201,7 @@ def test_cuda_failure_keeps_cpu_results_and_records_the_failed_stage(tmp_path, m
     benchmark.run_suite(report, lambda state: stages.add(state["stage"]), tmp_path)
     assert report["status"] == "completed", report
     assert len(stages) >= 5
-    assert not report["hardware"]["cuda_ready"]
+    assert report["hardware"]["cuda_ready"] is False
     assert report["hardware"]["benchmark_ms"]["cuda"] is None
     assert report["hardware"]["benchmark_ms"]["cpu"] > 0
     cpu = [row for row in report["tests"] if row["device"] == "cpu"]

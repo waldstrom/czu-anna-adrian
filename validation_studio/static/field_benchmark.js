@@ -63,6 +63,7 @@ function benchmarkPanel() {
     </div>` : ""}
     ${!idle && w ? `<details class="bench-method"><summary>Workload and timing method</summary>
       <p>${esc(w.source)} · ${esc(w.model)} · ${w.features ? fmt(w.features)+" features · " : ""}${w.model_rounds || 400} model rounds · up to ${fmt(w.threads)} threads.</p>
+      ${w.source_normalized ? "<p>Studio removed Windows line endings or a UTF-8 byte order mark from a temporary copy and verified its SHA-256 against the study archive. The original file is unchanged.</p>" : ""}
       <p>${esc(w.fit_data)} The fit measures speed only. Real time compares recording duration with wall time. The CPU pipeline includes feature extraction and scoring, so its time overlaps the individual tests.</p></details>` : ""}
   </section>`;
 }
@@ -92,7 +93,8 @@ async function benchmarkRequestStatus(action = "") {
     if (seq !== benchmarkRequest) return;
     state.benchmark = result;
     state.benchmarkWarning = "";
-    if (result.hardware && result.status !== "running" && result.status !== "idle") {
+    // An interrupted benchmark may have inventoried the GPU without testing it.
+    if (result.hardware && result.status === "completed") {
       state.hardware = result.hardware;
       updateMachine();
     }

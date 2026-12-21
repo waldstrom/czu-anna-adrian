@@ -160,8 +160,8 @@ def _stream_export(stream, filename):
         background=BackgroundTask(stream.close))
 
 
-def _study_recording(stem):
-    """Resolve a repository recording only if the study manifest lists its exact name."""
+def _study_recording(stem, *, scratch=None):
+    """Require the manifest bytes. Only the benchmark can supply a private scratch folder."""
     if not re.fullmatch(r"[0-9]{3}_DT[1-7](?:_[2-4])?", stem):
         raise HTTPException(404, "Unknown paper recording.")
     archive = read_json(EXAMPLES / "archive.json")
@@ -173,9 +173,25 @@ def _study_recording(stem):
         raise HTTPException(404, "Unknown paper recording.")
     if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
         raise HTTPException(404, f"Missing original recording {path.name}. Restore the complete study folder.")
-    if digest(path) != archive[key]:
-        raise HTTPException(409, f"Checksum mismatch for {path.name}. Restore the original study recording.")
-    return path, archive[key]
+    expected = archive[key]
+    actual = digest(path)
+    if actual == expected:
+        return path, expected
+    if scratch is not None:
+        # A text checkout or editor can add CRLF or a UTF-8 BOM. Never edit
+        # the study folder or let the reader see an unverified recording.
+        copy = scratch / path.name
+        with path.open("rb") as source, copy.open("xb") as target:
+            for i, line in enumerate(source):
+                if i == 0:
+                    line = line.removeprefix(b"\xef\xbb\xbf")
+                target.write(line.replace(b"\r\n", b"\n"))
+        if digest(copy) == expected:
+            return copy, expected
+        copy.unlink()
+    raise HTTPException(409, f"Checksum mismatch for {path.name}. Restore example_data/{key} from "
+                             f"the same release as archive.json. SHA-256 starts with {actual[:12]}, "
+                             f"expected {str(expected)[:12]}.")
 
 
 class Desktop:

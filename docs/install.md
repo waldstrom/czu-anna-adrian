@@ -50,7 +50,7 @@ If setup or verification fails, Studio explains why and starts with the separate
 2. Keep **Automatic** for inference and training. Choose **CPU** for short runs if GPU startup takes longer than the work itself. Signal processing, feature extraction and exports use the CPU.
 3. Check the device recorded in the run console and `analysis.json`. When initialization or a recoverable GPU operation fails, Studio reports the reason and restarts model computation on CPU, including all validation folds. An unexpected native worker crash can still end the job. Choose **CPU** and rerun it.
 
-The benchmark reports milliseconds for eight shallow boosting rounds and a prediction on 4,096 synthetic rows with 12 columns. The CPU benchmark uses one thread. These times exclude interpreter startup and feature extraction. See [a measured recording example](field-engine.md#resource-use) for a full analysis.
+The [workflow benchmark](field-engine.md#workflow-benchmark) measures DDMT preparation, feature extraction, inference, exports and a 200-round fit on 82,307 windows. The quick CUDA check at launch runs separately. If preparation fails, check the recording named in the error before troubleshooting the GPU.
 
 ## If something goes wrong
 
