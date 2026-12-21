@@ -5,27 +5,31 @@ The browser app runs locally. Start with [installation](install.md) and [recordi
 ## Apply a model
 
 1. Choose **Pre-trained → Apply model** or **Custom model → Inference**. Open **Files or folder**. Import a recording, a folder or [just a time interval](recordings.md#import-a-time-interval). Check the animal, clock, source rate and [column mappings](recordings.md#columns). Match the units, collar placement and orientation used to train the model. Use a relative-posture model if any recording lacks a complete magnetometer triplet.
-2. Choose six classes for a combined **Fast locomotion** category or seven to separate Running and Trotting. A local model uses the label set and sensors saved by its training job.
+2. Under **Choose recording dates**, check the [calendar and matching files](#time-explorer). Select **Continue to model settings**. Choose six classes for a combined **Fast locomotion** category or seven to separate Running and Trotting. A local model uses the label set and sensors saved by its training job.
 3. Check **VeDBA for inference** and optionally set a confidence threshold. If the largest class probability falls below it, the displayed label becomes **Uncertain**. The original prediction and every class probability remain available. Check calibration on local annotations before using a threshold as evidence of reliability.
-4. Choose **Run inference** for all selected rows or select a time range and choose **Run interval**. Check the time series, changes in behaviour and confidence before exporting. An unfamiliar behaviour can still receive a high probability.
+4. For one recording, choose **Run inference** or **Run interval**. For several, choose [**Review batch**](#batch-inference) for a result per file or **Run together** for one combined result. Check the time series and confidence before exporting. An unfamiliar behaviour can still receive a high probability.
 
 ### Choose the VeDBA signal
 
-**Calculate new VeDBA (for compatibility with pre-trained models)** is the default. Training and continuation always use this calculation. **Use VeDBA from DDMT** requires an original VeDBA column in g with finite, non-negative values throughout every selected part. Check **Column mappings** if this option is unavailable.
+**Calculate new VeDBA (for compatibility with pre-trained models)** is the default. Training and continuation always use this calculation. **Use VeDBA from DDMT** requires an original VeDBA column in g with finite, non-negative values throughout the selected data. Check **Column mappings**. For [indexed imports](recordings.md#oversized-recordings), Studio checks the values during inference. A detected header alone cannot establish that the column is usable.
 
 The DDMT choice changes the signal used for both local and contextual VeDBA predictors and the displayed trace. [Resampling](recordings.md#how-studio-handles-sampling) also applies to the supplied trace. Motion and posture features still need the original acceleration axes. Differences in preprocessing can affect predictions. Compare both settings on the same labelled interval before interpreting a change in behaviour.
 
 ### Time explorer
 
-For the bundled example, choose **Explore by time**. For imported recordings, start with **Input signals**. Compare mean or peak VeDBA in g or **Embedded label coverage**, the fraction of prepared samples with a label in the recording. This preview excludes separate observation CSVs. A bin can contain gaps. Check the sample count and the VeDBA scale, which adjusts to the view.
+For the bundled example, choose **Explore by time**. After import, the calendar opens first. **Recorded time** estimates duration from continuous sessions, including one estimated final sample interval per session. Overlapping recordings count separately. Check the matching file names and number of recorded days before running a model.
+
+Compare **Sample count** and **Embedded label coverage**, the fraction of samples with an embedded label. These use source rows for indexed files and prepared samples for fully prepared files. Separate observation CSVs do not contribute. When all files are fully prepared, you can also compare mean and peak VeDBA in g. The scale adjusts to the view.
+
+For indexed files, **Preview VeDBA** opens a curve for the first 15 minutes of the selection or the whole selection if shorter. Choose mean or peak and zoom to inspect the signal. Studio reads only the preview interval, checks the chosen channels and uses the selected VeDBA source. Previews are limited to one hour, 200,000 source rows and 64 intersecting ranges. A wider view returns to sample counts. Previewing does not change the interval for the next model run.
 
 - **Calendar** shows a month at a time. Select a day or jump to a date.
 - **Daily rows** aligns up to 14 days in 15-minute bins. Drag across one or several rows to include an overnight interval.
 - **Curve** adjusts the bin width as you zoom. Use +, − or Ctrl while scrolling. Drag across the curve and choose **Zoom to selection** for a closer look.
 
-Under **Next inference**, check the start (inclusive) and end (exclusive) on the logger clock. Enter exact times, apply a preset or choose **Use view**. The interval applies to **all** selected recordings, including animals with overlapping dates. Use **Review data & ranges** to restrict the recordings first. **All selected rows** clears the time filter.
+Under **Next inference**, check the start (inclusive) and end (exclusive) on the logger clock. Enter exact times, apply a preset or choose **Use view**. The interval applies to **all** selected recordings, including animals with overlapping dates. Use **Review data & ranges** to restrict the recordings first. **All dates** clears the time filter within the imported rows.
 
-**Run interval** intersects the interval with the selected original rows. Only complete one-second windows inside the interval produce predictions. A cut can change the grid origin and the context at the edges, so the result can differ from cropping a full run. To examine existing results without rerunning, choose **Inspect predictions**. This opens the first overlapping session in **Activity explorer**. Choose **Use visible interval** to copy a detailed view back to the time selection.
+Inference intersects the dates with the selected original rows. Only complete one-second windows inside the interval produce predictions. A cut can change the grid origin and the context at the edges, so the result can differ from cropping a full run. To examine existing results without rerunning, choose **Inspect predictions** or **Inspect first matching session**. Choose **Use visible interval** in **Activity explorer** to copy a detailed view back to the time selection.
 
 After inference, switch between **Input signals** and **Predictions**. Choose a session or combine them. Each prediction counts in the bin containing its start time. Overlapping sessions contribute separately, so predicted seconds can exceed elapsed time.
 
@@ -37,15 +41,15 @@ After inference, switch between **Input signals** and **Predictions**. Choose a 
 | Observation coverage | Fraction of predicted seconds with a [comparable observation](#compare-observations). |
 | Disagreement rate | Fraction of comparable seconds where the raw top class differs from the observation. Grey means no comparison. |
 
-**Bins CSV** downloads the non-empty bins in the displayed view with their time bounds and VeDBA source. Signal bins contain sample counts, mean, peak and labelled counts. Prediction bins include seconds by displayed label and counts for comparisons and disagreements. Changing the view leaves saved run files unchanged.
+**Bins CSV** downloads the non-empty bins in the displayed view. Input bins contain sample and label counts, with mean and peak VeDBA when available. Prediction bins include seconds by displayed label and counts for comparisons and disagreements. Changing the view leaves saved run files unchanged.
 
 ### Batch inference
 
-1. In **Pre-trained → Apply model** or **Custom model → Inference**, choose **Files or folder** and import two or more recordings. Check **Import report** for skipped files and **Column mappings** for signal availability.
-2. Set the model, threshold, device, VeDBA source and optional label file. A time filter applies the same logger dates to every recording. Choose **All selected rows** for deployments on different dates.
-3. Open **Review batch**, check the files and settings, then **Start batch**. Each file gets a separate run including its selected parts in recording order. For a single analysis spanning files, keep using **Run inference** or **Run interval**.
+1. In **Files or folder**, select two or more recordings. For text files the [import calendar](recordings.md#import-a-time-interval) opens automatically. Import the dates of interest or all files. Check **Import report** for skipped files.
+2. On the recording calendar, check which files match the dates. Choose **All dates** for deployments on different dates. Set the model, threshold, device, VeDBA source and optional label file.
+3. Open **Review batch**, check the matching files and deselect any to leave out. **Change dates** returns to the calendar. Choose **Start batch** for a separate run per file, including its selected parts in recording order.
 
-Studio processes one file at a time. Keep the local server running. You can close the browser, reopen **Run history** and inspect completed results during the batch. **Pause after file** finishes the current file. **Resume** continues with the waiting files. **Cancel remaining** keeps all finished outputs. An open batch reserves the analysis slot even while paused.
+Studio processes one file at a time. Keep the local server running. You can close the browser, reopen **Run history** and inspect completed results during the batch. **Pause after file** lets the active recording finish, even if it spans many blocks. **Resume** continues with the waiting files. **Cancel remaining** also lets the active file finish and keeps completed outputs. An open batch reserves the analysis slot even while paused.
 
 After a server restart, unfinished work waits for **Resume**. Studio checks for a worker still finishing its recording. If the recording was interrupted before it could save a result, Studio starts that file from the beginning. Completed files keep their original run IDs.
 
@@ -153,9 +157,27 @@ The horizontal axis of a precision–recall curve shows how many observed positi
 
 Overall accuracy is the fraction of correctly classified held-out seconds. Macro F1 averages class-specific F1 for classes present in the reference labels. Pooled metrics combine all held-out predictions. Long recordings have more influence on these estimates than short ones. Compare the animal rows separately. Saved validation scores use the highest-probability class across all eligible held-out predictions. Inference agreement at a chosen confidence threshold uses comparable seconds meeting that threshold. Coverage reports how many predictions contributed.
 
+## Workflow benchmark
+
+Open **Setup & hardware → Run benchmark** when no analysis, import or batch is active. Use **Stop benchmark** to end the test early. The test has a five-minute timeout and creates no saved models or inference history entries. **Results JSON** includes workload settings and timings.
+
+| Test | What is measured |
+|---|---|
+| Data preparation | Import 46,748 DT1 sensor samples, compute VeDBA and write the clock index, Parquet and compressed CSV. |
+| Feature extraction | Build 4,749 one-second windows with motion and temporal context. |
+| Model inference | Score 82,307 windows with six-class Motion. The reported time is the median of three passes after warm-up, including imputation and matrix transfer. |
+| Apply model | Run the CPU workflow from the prepared DT1 table through feature extraction, scoring, the activity index and exports. |
+| Model training | Fit six-class XGBoost on 82,307 windows for 200 rounds at depth 5, without validation. |
+
+The inference and training tests also run on CUDA when available. They reuse DT1 feature rows sampled with replacement. Training labels are drawn from Motion probabilities. These timings measure speed only.
+
+Enter **Recording hours** for a linear estimate based on the CPU **Apply model** test. This already includes extraction and scoring. Import time is separate. Storage, gaps, input format and the number of files affect actual runtimes.
+
 ## Resource use
 
-The desktop engine accepts up to 2,048 selected ranges and 20,000 segments in one analysis. Training combines all eligible windows in memory, so its 50 million prepared-sample cap remains in place. Inference checks disk space for exports and RAM for a single part. Desktop inference starts with about 5,000 samples and continues in batches of up to 40,000. Training uses batches of up to 200,000. The extractor retains 18 seconds of signal context on each available side of an internal cut. Predictions, features and bouts are written incrementally. A bout that continues across two internal batches is counted once. [Recording boundaries and resampling](recordings.md#oversized-recordings) affect the available context.
+One analysis accepts up to 2,048 selected ranges and 20,000 segments. A batch can span 65,536 ranges with the analysis limits applied per file. Training combines eligible windows in memory and has a 50 million prepared-sample cap. Inference checks disk space for exports and RAM for a single part.
+
+For [indexed text recordings](recordings.md#oversized-recordings), Studio prepares the selected sensor rows as each part is needed. Inference starts with about 5,000 prepared samples and continues in batches of up to 40,000. Training uses batches of up to 200,000. The extractor retains 18 seconds of signal context on each available side of an internal cut. Studio writes predictions, features and bouts incrementally. A bout that continues across two internal batches is counted once.
 
 A joint fit requires memory for all labelled windows. The limit is one million labelled seconds. The engine estimates memory before extraction and fitting, and stops if the estimate exceeds 75% of available RAM or disk headroom is insufficient. Leave room for the operating system and other jobs.
 

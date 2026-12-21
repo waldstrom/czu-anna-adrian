@@ -2,7 +2,7 @@
 
 // Batches run on the local server even while this page is closed. Only the
 // current batch needs polling. The server owns the durable file/job list.
-const queueUI = { pending: false, generation: 0, selected: null, warning: "", progress: "" };
+const queueUI = { pending: false, generation: 0, selected: null, recent: null, warning: "", progress: "" };
 const batchList = () => state.history.batches || [];
 const currentBatch = () => batchList().find(b => ["running", "pausing", "paused", "cancelling"].includes(b.status));
 const queueBusy = () => queueUI.pending || !!currentBatch();
@@ -14,13 +14,16 @@ const batchStatus = {
 
 function batchGroups() {
   const groups = new Map();
+  const matches = state.navigator?.matching;
   sources().forEach((src, i) => {
     const key = src.group_id || src.id;
-    if (!groups.has(key)) groups.set(key, { name: src.name, indices: [], rows: 0 });
+    if (!groups.has(key)) groups.set(key, { key, name: src.name, indices: [], rows: 0 });
     const g = groups.get(key), r = state.ranges[i];
     g.indices.push(i);
     g.rows += r.last - r.first + 1;
-    g.inRange ||= !state.interval || src.clock_start == null ||
+    // The calendar knows about gaps and row cuts. Clock bounds are a
+    // fallback for earlier imports without daily indexes.
+    g.inRange ||= matches ? matches.has(key) : !state.interval || src.clock_start == null ||
       (state.interval.start <= src.clock_end && state.interval.stop > src.clock_start);
   });
   return [...groups.values()];
@@ -38,17 +41,34 @@ function batchButton(action, label, disabled = false, style = "") {
 }
 
 function syncQueueSelection() {
+  const blocked = !!(state.active || state.importing || benchmarkBusy() || queueBusy());
+  for (const retry of $$('#queue-panel [data-queue-action^="retry"]')) {
+    retry.disabled = blocked;
+    retry.title = benchmarkBusy() ? "Wait for the benchmark or stop it in Setup & hardware." : "";
+  }
   const review = $('[data-queue-action="review"]');
   if (!review) return;
-  const invalid = $("#time-panel") && state.navigator?.invalid;
-  review.disabled = !!(invalid || state.active || state.importing || queueBusy());
-  review.title = invalid ? "Check the start and end of the interval." : "Review the selected recordings and inference settings";
+  review.hidden = !!currentBatch();
+  if (review.hidden) return;
+  const count = batchGroups().filter(g => g.inRange).length;
+  const reason = state.navigator?.loading ? "Reading recording dates…"
+    : state.navigator?.invalid ? "Check the start and end of the interval."
+    : !count ? "Choose dates with recordings."
+    : benchmarkBusy() ? "Wait for the benchmark or stop it in Setup & hardware." : "";
+  review.disabled = blocked || !!reason;
+  review.textContent = state.navigator?.loading || state.navigator?.invalid ? "Review batch"
+    : `Review batch · ${fmt(count)} ${count === 1 ? "file" : "files"}`;
+  review.title = reason || "Review the matching recordings and inference settings";
 }
 
 function reviewBatch() {
-  if (state.active || state.importing || queueBusy() || sample()) return;
-  if ($("#time-panel") && state.navigator?.invalid) throw Error("Check the start and end of the interval.");
-  const groups = batchGroups();
+  if (state.active || state.importing || queueBusy() || benchmarkBusy() || sample() || state.navigator?.loading) return;
+  if (state.navigator?.invalid) throw Error("Check the start and end of the interval.");
+  // Keep eligible files together, in their original order, so a narrow
+  // time selection never starts with a long list of disabled checkboxes.
+  const groups = batchGroups().sort((a, b) => b.inRange - a.inRange);
+  const matched = groups.filter(g => g.inRange).length;
+  if (!matched) throw Error("Choose dates with recordings.");
   const settings = { model: state.model, device: state.device, threshold: state.threshold,
     interval: state.interval, vedba_source: state.vedbaSource };
   const ranges = state.ranges.map(r => ({ ...r }));
@@ -56,29 +76,38 @@ function reviewBatch() {
   dialog("Batch inference", `<div class="queue-review">
     <p>One run per recording, in order. Each run includes all its selected ranges and parts. If a file fails, Studio continues with the next one.</p>
     <div class="queue-parameters">${batchSettings({ ...settings, labels: state.labels?.name })}</div>
-    <label class="queue-all"><input type="checkbox" checked id="queue-all">Select all files</label>
-    <div class="queue-files">${groups.map(g => `<label><input type="checkbox" checked>
+    <div class="row queue-pick"><label class="queue-all"><input type="checkbox" checked id="queue-all">Select all matching files</label>
+      ${$("#time-panel") ? '<button class="text" id="queue-dates" type="button">Change dates</button>' : ""}</div>
+    <div class="queue-files">${groups.map(g => `<label><input type="checkbox" ${g.inRange ? "checked" : "disabled"}>
       <span>${esc(g.name)}<small>${fmt(g.rows)} source rows${g.indices.length > 1 ? " · " + fmt(g.indices.length) + " ranges" : ""}</small>
-      ${g.inRange ? "" : '<small class="queue-warning">Outside the selected interval. Adjust the dates or deselect this file.</small>'}</span></label>`).join("")}</div>
+      ${g.inRange ? "" : '<small>Outside the selected dates · excluded</small>'}</span></label>`).join("")}</div>
     <small>Keep the local Studio server running. You can pause after the current file and resume from Run history.</small>
     <div class="row"><strong id="queue-count"></strong>
       <button type="button" class="primary" id="queue-start">${icon("play")}Start batch</button></div></div>`);
   const box = $(".queue-review"), all = $("#queue-all"), start = $("#queue-start");
   const files = $$(".queue-files input");
+  const available = files.filter(el => !el.disabled);
+  if ($("#queue-dates")) $("#queue-dates").onclick = () => {
+    $("#modal").close();
+    $('#time-panel [data-navigate="calendar"]')?.click();
+    $("#time-panel")?.scrollIntoView({ block: "start" });
+    $('#time-panel [data-navigate="calendar"]')?.focus({ preventScroll: true });
+  };
   const update = () => {
-    const n = files.filter(el => el.checked).length;
-    all.checked = n === files.length;
+    const n = available.filter(el => el.checked).length;
+    all.checked = n === available.length;
     all.indeterminate = !!n && !all.checked;
-    start.disabled = !n || queueBusy();
-    $("#queue-count").textContent = fmt(n) + " of " + fmt(files.length) + " selected";
+    start.disabled = !n || queueBusy() || benchmarkBusy();
+    $("#queue-count").textContent = `${fmt(n)} of ${fmt(matched)} matching ${matched === 1 ? "file" : "files"} selected` +
+      (matched < files.length ? ` · ${fmt(files.length - matched)} excluded` : "");
   };
   box.onchange = e => {
-    if (e.target === all) files.forEach(el => el.checked = all.checked);
+    if (e.target === all) available.forEach(el => el.checked = all.checked);
     update();
   };
   start.onclick = async () => {
-    const chosen = new Set(groups.flatMap((g, i) => files[i].checked ? g.indices : []));
-    if (!chosen.size || queueBusy()) return;
+    const chosen = new Set(groups.flatMap((g, i) => g.inRange && files[i].checked ? g.indices : []));
+    if (!chosen.size || queueBusy() || benchmarkBusy()) return;
     // Preserve the row order used for continuous parts and manual splits.
     start.disabled = true;
     await changeBatch("", { ...settings, mode: "inference", labels,
@@ -101,23 +130,29 @@ function batchControls(batch, active, busy) {
 
 function queuePanel() {
   const history = state.page === "history", active = currentBatch();
-  const b = history ? batchList().find(b => b.id === queueUI.selected) || active || batchList()[0]
-    : active || batchList().find(b => b.id === state.view?.batch_id)
-      || batchList().find(b => jobPage({ mode: "inference", model: b.model }) === state.page);
-  const n = history || active || sample() ? 0 : batchGroups().length;
-  if (!b && n < 2) return '<div id="queue-panel" hidden></div>';
+  let b = active;
+  if (history) b = batchList().find(b => b.id === queueUI.selected) || active || batchList()[0];
+  else if (!b && state.view?.batch_id) b = batchList().find(b => b.id === state.view.batch_id);
+  else if (!b && queueUI.recent && !state.view && !state.active && !state.importing) {
+    // Keep the finished batch visible after the last poll, including a tab
+    // reloaded mid-run. Other imports can reopen older results in Run history.
+    const recent = batchList().find(b => b.id === queueUI.recent);
+    if (recent && jobPage({ mode: "inference", model: recent.model }) === state.page) {
+      const keys = new Set(sample() ? [] : batchGroups().map(g => g.key));
+      if (sample() || recent.items.every(i => keys.has(i.group_id))) b = recent;
+    }
+  }
+  if (!b) return '<div id="queue-panel" hidden></div>';
   const busy = state.active || state.importing;
   const picker = history && batchList().length > 1 ? `<select id="queue-history" aria-label="Saved inference batches">
     ${batchList().map(v => option(v.id, `${date(v.created)} · ${v.id.slice(0,7)} · ${fmt(v.items.length)} files · ${batchStatus[v.status]}`, b.id)).join("")}</select>` : "";
   const control = batchControls(b, active, busy);
-  return `<section id="queue-panel" class="panel" aria-label="Batch inference" data-batch="${esc(b?.id)}">
+  return `<section id="queue-panel" class="panel" aria-label="Batch inference" data-batch="${esc(b.id)}" data-active="${active === b}">
     <div class="queue-heading"><strong>${icon("layers")}Batch inference</strong>${picker}
-      ${b ? `<span class="queue-state ${b.status}">${b.status === "failed" ? "Finished with errors" : batchStatus[b.status]}</span>`
-        : "<small>Run each recording separately with the current settings.</small>"}
-      <div class="actions">${control}${n > 1 ? batchButton("review", "Review batch · " + fmt(n) + " files",
-        busy || state.navigator?.invalid) : ""}</div></div>
+      <span class="queue-state ${b.status}">${b.status === "failed" ? "Finished with errors" : batchStatus[b.status]}</span>
+      <div class="actions">${control}</div></div>
     ${queueUI.warning ? `<small class="queue-warning" role="alert">${esc(queueUI.warning)}</small>` : ""}
-    ${b ? batchRows(b, history, busy) : ""}
+    ${batchRows(b, history, busy)}
   </section>`;
 }
 
@@ -168,10 +203,19 @@ function drawQueue(refreshJobs = false) {
     const focus = panel.contains(document.activeElement) ? document.activeElement : null;
     const scroll = panel.querySelector(".queue-items")?.scrollTop;
     const filtered = panel.querySelector(".queue-errors input")?.checked;
-    if (refreshJobs && state.page === "history") render();
+    const planning = !!$(".inference-history") && !state.view;
+    const started = planning && panel.dataset.active !== "true" && currentBatch();
+    // Reloading during a batch shows just the queue. Bring back the import
+    // controls when it finishes without disturbing an open recording.
+    const restore = planning && sample() && panel.dataset.active === "true" && !currentBatch();
+    if (restore || (refreshJobs && state.page === "history")) render();
     else {
       panel.outerHTML = queuePanel();
       if (refreshJobs && $(".inference-history")) $(".inference-history").outerHTML = inferenceHistory();
+    }
+    if (started || restore) {
+      $(".inference-history").after($("#queue-panel"));
+      if (started) $("#queue-panel").scrollIntoView({ block: "nearest" });
     }
     if (details && previous === $("#queue-panel")?.dataset.batch) {
       const newDetails = $("#queue-panel details");
@@ -188,9 +232,11 @@ function drawQueue(refreshJobs = false) {
   }
   syncQueueSelection();
   syncRunButtons();
+  syncBenchmark();
 }
 
 function receiveBatch(batch) {
+  queueUI.recent = batch.id;
   const list = state.history.batches ||= [];
   const index = list.findIndex(v => v.id === batch.id);
   const changed = queueUI.warning || index < 0 || list[index].updated !== batch.updated;
@@ -226,8 +272,7 @@ function scheduleQueue(delay) {
       if (running?.run?.status === "running" && $("#queue-progress")) {
         const job = await api("field/jobs/" + running.job);
         if (generation !== queueUI.generation) return;
-        queueUI.progress = job.activity?.windows ? fmt(job.activity.windows) + " s predicted"
-          : (job.console || "").trim().split("\n").pop().replace(/^\S+T\S+\s+/, "").slice(0,180);
+        queueUI.progress = job.status === "running" ? inferenceProgress(job) : batchStatus[job.status];
         if ($("#queue-progress")) $("#queue-progress").textContent = queueUI.progress;
       }
     } catch (e) {
@@ -268,6 +313,7 @@ async function changeBatch(path, body, modal) {
 }
 
 function initQueue() {
+  queueUI.recent = currentBatch()?.id;
   document.addEventListener("click", e => {
     const action = e.target.closest("[data-queue-action]")?.dataset.queueAction;
     if (!action || queueUI.pending) return;

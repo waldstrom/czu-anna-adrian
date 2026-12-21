@@ -46,6 +46,8 @@ class RecordingNavigator {
     this.predictions = !!job?.result?.activity;
     this.output = this.predictions;
     const selected = sources();
+    this.loading = !this.predictions;
+    this.deferred = selected.some(s => s.deferred);
     this.partial = indexed && selected.some((s,i) =>
       state.ranges[i].first !== 1 || state.ranges[i].last !== s.source_rows);
     this.lo = Math.min(...selected.map(s => s.clock_start ?? localClock(s.start)));
@@ -67,8 +69,9 @@ class RecordingNavigator {
       this.right = Math.max(...this.sessions.map(s => localClock(s.start) + Math.ceil(s.seconds*1000)));
     }
     this.focus = this.left;
-    this.mode = this.right - this.left > DAY_MS ? "rows" : "curve";
-    this.metric = this.predictions ? "dominant" : "mean";
+    this.preview = false;
+    this.mode = !this.predictions ? "calendar" : this.right - this.left > DAY_MS ? "rows" : "curve";
+    this.metric = this.predictions ? "dominant" : "duration";
     this.fullCurve();
   }
   fullCurve() {
@@ -81,6 +84,8 @@ class RecordingNavigator {
     const root = this.root;
     root.innerHTML = '<p role="status">Reading recording dates…</p>';
     try {
+      if (!this.predictions && !this.coverage) await this.calendarData(root);
+      if (!root.isConnected) return;
       if (this.partial) {
         const bounds = await api("field/timeline/bounds", "POST", state.ranges);
         if (!root.isConnected) return;
@@ -100,6 +105,35 @@ class RecordingNavigator {
       if (root.isConnected) root.innerHTML = `<p role="alert">${esc(e.message)}</p>`;
     }
   }
+  async calendarData(root) {
+    const data = await api("field/calendar", "POST", state.ranges);
+    if (!root.isConnected) return;
+    this.coverage = data;
+    this.lo = data.start;
+    this.hi = data.stop;
+    this.partial = false;
+    this.months = new Map();
+    for (const d of data.days) {
+      const key = isoClock(d.day).slice(0, 7);
+      if (!this.months.has(key)) this.months.set(key, d.start);
+    }
+    this.resetRange();
+    this.focus = data.days.find(d => d.stop > this.range.start)?.start ?? this.lo;
+  }
+  calendarReport(start, stop) {
+    const key = this.source === "ddmt" ? "ddmt" : "vedba";
+    const bins = [];
+    let samples = 0, labelled = 0;
+    for (const d of this.coverage.days) {
+      if (d.day < start || d.day >= stop) continue;
+      samples += d.samples;
+      labelled += d.labelled;
+      bins.push([(d.day-start) / DAY_MS, d.samples,
+        this.deferred ? null : d["sum_"+key] / d.samples,
+        this.deferred ? null : d["peak_"+key], d.labelled, d.seconds, d.files.length]);
+    }
+    return {bins, samples, labelled};
+  }
   geometry() {
     const d = new Date(this.focus);
     if (this.mode === "calendar") {
@@ -113,6 +147,8 @@ class RecordingNavigator {
     const raw = Math.max(1000, Math.ceil((this.b - this.a) / 550));
     const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400];
     const step = 1000 * (steps.find(s => s * 1000 >= raw) || Math.ceil(raw / DAY_MS) * 86400);
+    // A requested signal preview must never decode rows just outside the crop.
+    if (this.preview) return [this.a, this.b, step];
     // Keep the prediction grid aligned with a fractional session start at
     // maximum zoom. Large views align to the minute and five-minute indexes.
     if (step === 1000) {
@@ -124,34 +160,55 @@ class RecordingNavigator {
   async load() {
     const seq = ++this.seq;
     const root = this.root;
-    const [start, stop, step] = this.geometry();
-    const params = { start, stop, step };
     root.setAttribute("aria-busy", "true");
     try {
+      if (!this.predictions && !this.coverage) await this.calendarData(root);
+      if (seq !== this.seq || !root.isConnected) return;
+      if (!this.predictions) {
+        if (this.mode !== "calendar" && this.metric === "duration")
+          this.metric = this.deferred ? "samples" : "mean";
+      }
+      const [start, stop, step] = this.geometry();
+      this.preview = this.preview && this.mode === "curve" && stop - start <= HOUR_MS;
+      if (this.deferred && !this.preview && ["mean","peak"].includes(this.metric)) this.metric = "samples";
+      const params = { start, stop, step };
       if (this.session !== "") params.session = this.session;
       const report = this.predictions
         ? await api(`field/jobs/${this.id}/profile?${new URLSearchParams(params)}`)
-        : await api("field/timeline", "POST", { start, stop, step, ranges: state.ranges, vedba_source: this.source });
+        : this.mode === "calendar" ? this.calendarReport(start, stop)
+        : await api("field/timeline", "POST", { start, stop, step, ranges: state.ranges,
+            vedba_source: this.source, preview_signal: this.preview });
       if (seq !== this.seq || !root.isConnected) return;
-      Object.assign(this, { report, start, stop, step });
+      Object.assign(this, { report, start, stop, step, loading: false });
       this.bins = new Map(report.bins.map(row => [row[0], row]));
       this.draw();
     } catch (e) {
-      if (root.isConnected && seq === this.seq)
-        root.innerHTML = `<p role="alert">${esc(e.message)}</p>`;
+      if (root.isConnected && seq === this.seq) {
+        if (this.preview) {
+          this.preview = false;
+          this.metric = "samples";
+          await this.load();
+          if (root.isConnected) error(e);
+        } else root.innerHTML = `<p role="alert">${esc(e.message)}</p>`;
+      }
     } finally {
       if (seq === this.seq) root.removeAttribute("aria-busy");
     }
   }
   measures() {
     if (!this.predictions)
-      return [["mean", "Mean VeDBA · g"], ["peak", "Peak VeDBA · g"], ["labels", "Embedded label coverage"]];
+      return [...(this.mode === "calendar" ? [["duration","Recorded time"]] : []),
+        ["samples","Sample count"],
+        ...(this.deferred && !this.preview ? [] : [["mean", "Mean VeDBA · g"], ["peak", "Peak VeDBA · g"]]),
+        ["labels", "Embedded label coverage"]];
     return [["dominant", "Dominant behaviour"], ["confidence", "Mean confidence"], ["matched", "Observation coverage"],
       ["disagree", "Disagreement rate"], ...Object.keys(state.view.result.counts).sort().map(l => ["class:" + l, l + " · share"])];
   }
   value(row) {
     if (!row) return null;
     switch (this.metric) {
+      case "duration": return row[5];
+      case "samples": return row[1];
       case "mean": return row[2];
       case "peak": return row[3];
       case "labels": return row[4] / row[1];
@@ -165,6 +222,8 @@ class RecordingNavigator {
   valueText(row) {
     const n = this.value(row);
     if (n == null) return row ? "No comparison" : "No data";
+    if (this.metric === "duration") return spanText(n * 1000);
+    if (this.metric === "samples") return fmt(n) + " samples";
     if (this.signal) return n.toFixed(3) + " g";
     return (this.metric === "dominant" ? row[2] + " · " : "") + fmt(100 * n) + "%";
   }
@@ -182,7 +241,9 @@ class RecordingNavigator {
     if (!r) return stamp + " · No data";
     return stamp + " · " + this.valueText(r) + (this.predictions
       ? ` · ${fmt(r[1])} predicted s · ${pct(r[4])} confidence · ${fmt(r[5])} comparable · ${fmt(r[6])} disagreements`
-      : ` · ${fmt(r[1])} samples · ${fmt(r[4])} labelled · peak ${r[3].toFixed(3)} g`);
+      : ` · ${fmt(r[1])} samples · ${fmt(r[4])} labelled` +
+        (r[3] == null ? "" : ` · peak ${r[3].toFixed(3)} g`) +
+        (r[6] == null ? "" : ` · ${r[6]} file${r[6] === 1 ? "" : "s"}`));
   }
   calendar() {
     const skip = (new Date(this.start).getUTCDay() + 6) % 7;
@@ -191,7 +252,7 @@ class RecordingNavigator {
       .map(d => `<span>${d}</span>`).join("");
     for (let i = 0; i < days; i++) {
       const r = this.bins.get(i);
-      const label = !r ? "" : this.predictions ? spanText(r[1] * 1000) : fmt(r[1]) + " samples";
+      const label = !r ? "" : this.predictions ? spanText(r[1] * 1000) : fmt(r[6]) + (r[6] === 1 ? " file" : " files");
       cells += `<button type="button" data-bin="${i}" style="${!i ? `grid-column:${skip + 1};` : ""}--shade:${this.shade(r)}"
         ${r ? "" : "disabled"} title="${esc(this.describe(i))}" aria-label="${esc(this.describe(i))}">
         <strong>${i + 1}</strong><span>${esc(label)}</span>
@@ -237,13 +298,18 @@ class RecordingNavigator {
       <svg viewBox="0 0 1000 175" preserveAspectRatio="none">
         <path d="M0 10H1000 M0 79H1000 M0 148H1000" stroke="#dae4df" stroke-dasharray="3,4"/>
         ${bars}<path d="${path}" fill="none" stroke="#156e5c" stroke-width="1.6" vector-effect="non-scaling-stroke"/>
-      </svg><i></i><span class="nav-scale">${this.signal ? this.max.toFixed(3) + " g" : "100%"}</span>
+      </svg><i></i><span class="nav-scale">${esc(this.scale)}</span>
       </div><div class="nav-ticks">${labels.join("")}</div></div>`;
   }
   draw() {
     const r = this.report, cal = this.mode === "calendar", curve = this.mode === "curve";
     this.signal = ["mean", "peak"].includes(this.metric);
-    this.max = this.signal ? Math.max(.00001, ...r.bins.map(row => this.value(row))) : 1;
+    this.max = this.signal || ["duration","samples"].includes(this.metric)
+      ? Math.max(.00001, ...r.bins.map(row => this.value(row))) : 1;
+    this.scale = this.signal ? this.max.toFixed(3) + " g" :
+      this.metric === "samples" ? fmt(this.max) : this.metric === "duration" ? spanText(this.max * 1000) : "100%";
+    const planning = !this.output;
+    const months = cal && !this.predictions && [...this.months.keys()];
     const button = (action, label, disabled = false, pressed = null) =>
       `<button type="button" data-navigate="${action}" ${disabled ? "disabled" : ""} ${pressed == null ? "" : 'aria-pressed="' + pressed + '"'}>${label}</button>`;
     const views = [["calendar","Calendar"],["rows","Daily rows"],["curve","Curve"]];
@@ -255,11 +321,11 @@ class RecordingNavigator {
           `<span>${dot(name)} · ${fmt(100*n/r.windows)}%</span>`).join("")
       : `<span>0</span><i class="nav-ramp" style="--end:${this.metric === "disagree" ? "#b63f2f" :
           this.metric.startsWith("class:") ? color(this.metric.slice(6)) : "#0c705e"}"></i>
-         <span>${this.signal ? this.max.toFixed(3)+" g" : "100%"}</span>`;
+         <span>${esc(this.scale)}</span>`;
     const text = this.predictions
       ? `${fmt(r.windows)} predicted seconds · ${fmt(r.matched)} comparable · ${fmt(r.disagree)} disagreements`
-      : `${fmt(r.samples)} samples · ${fmt(r.labelled)} with embedded labels · ${this.source === "ddmt" ? "DDMT" : "calculated"} VeDBA`;
-    this.root.innerHTML = `<div class="row"><div><h2>Time explorer</h2>
+      : `${cal ? "This month · " : ""}${fmt(r.samples)} samples · ${fmt(r.labelled)} with embedded labels · ${this.deferred && !this.preview ? "Clock index · sensor values checked at inference" : (this.source === "ddmt" ? "DDMT" : "calculated") + " VeDBA"}`;
+    this.root.innerHTML = `<div class="row"><div><h2>${planning ? fmt(this.coverage.days.length) + " recorded day" + (this.coverage.days.length === 1 ? "" : "s") : "Time explorer"}</h2>
       <small>${clockLabel(this.left)} – ${clockLabel(this.right)} · ${spanText(this.right-this.left)} elapsed</small></div>
       <div class="nav-segment">${views.map(([key,label]) => button(key,label,false,key === this.mode)).join("")}</div></div>
       <div class="nav-controls">
@@ -267,20 +333,23 @@ class RecordingNavigator {
         ${this.predictions && this.sessions.length > 1 ? `<select id="nav-session" aria-label="Recording in overview">${option("","All sessions",this.session)}${this.sessions.map((s,i) => option(String(i),s.animal+" · "+s.session,this.session)).join("")}</select>` : ""}
         <select id="nav-metric" aria-label="Timeline measure">${this.measures().map(([v,l]) => option(v,l,this.metric)).join("")}</select>
         <div class="nav-page">${button("back","‹",this.start <= this.left)}
-          <label>${esc(title)}<input type="date" id="nav-date" aria-label="Go to date" value="${isoClock(this.focus).slice(0,10)}" min="${isoClock(this.left).slice(0,10)}" max="${isoClock(this.right-1).slice(0,10)}"></label>
+          ${months ? `<select id="nav-month" aria-label="Recorded month">${months.map(m =>
+            option(m, dayLabel(this.months.get(m), {month:"long",year:"numeric"}), isoClock(this.start).slice(0,7))).join("")}</select>`
+          : `<label>${esc(title)}<input type="date" id="nav-date" aria-label="Go to date" value="${isoClock(this.focus).slice(0,10)}" min="${isoClock(this.left).slice(0,10)}" max="${isoClock(this.right-1).slice(0,10)}"></label>`}
           ${button("next","›",this.stop >= this.right)}</div>
         ${curve ? `<div class="nav-segment">${button("out","−",this.a===this.left && this.b===this.right)}${button("in","+",this.b-this.a <= 1000)}${button("full","Full")}</div>` : ""}
         ${button("csv",icon("down")+"Bins CSV",!r.bins.length)}
       </div>
+      <div class="${planning && cal ? "nav-plan" : ""}"><div>
       <div class="nav-figure">${cal ? this.calendar() : curve ? this.curve() : this.daily()}</div>
       <div class="nav-legend">${legend}<span><i class="nav-empty"></i> No data</span></div>
       <output class="nav-detail" aria-live="off">${esc(text)}</output>
-      <small>${spanText(this.step)} bins · ${cal ? "Select a day" : "Drag to select an interval"}${curve ? " · Ctrl + scroll to zoom" : ""}.
+      <small>${spanText(this.step)} bins · ${cal ? "Choose a day or Shift-click another day to extend the interval" : "Drag to select an interval"}${curve ? " · Ctrl + scroll to zoom" : ""}.
         ${this.predictions ? (this.metric === "dominant" ? (curve ? "Line shows mean confidence. " : "") + "Colour shows the leading behaviour, intensity its share." : this.metric === "disagree" ? "Raw top class vs comparable observations. Grey means no comparison." : "") : "Internal gaps can occur within a bin."}
         ${this.predictions && this.sessions.length > 1 && !this.session ? "Overlapping sessions count separately." : ""}
-        ${!this.predictions && state.ranges.length > 1 ? "All selected ranges contribute, including overlapping recordings." : ""}
-      </small>
-      <div class="nav-range"></div>`;
+        ${!this.predictions && batchGroups().length > 1 ? "All selected ranges contribute, including overlapping recordings." : ""}
+      </small></div>
+      <div class="nav-range"></div></div>`;
     this.root.querySelector(".nav-detail").dataset.initial = text;
     this.bind();
     this.rangeControls();
@@ -296,14 +365,17 @@ class RecordingNavigator {
     const box = this.root.querySelector(".nav-range");
     box.innerHTML = `<div class="nav-presets"><b>${this.indexed ? "Next inference" : "Inspect interval"}</b>
         ${preset("15m","15 min")}${preset("1h","1 h")}${preset("24h","24 h")}
-        ${preset("view","Use view")}${preset("all","All selected rows")}</div>
+        ${preset("view","Use view")}${preset("all","All dates")}</div>
       <div class="nav-fields">${field("start","Start · logger time",start)}${field("stop","End · excluded",stop)}
         <div class="nav-selection"></div></div>
       <div class="nav-presets">${preset("zoom","Zoom to selection")}
+        ${this.deferred && !this.predictions ? preset("preview","Preview VeDBA") : ""}
         ${this.output ? preset("inspect",this.sessions.length > 1 && this.session === "" ? "Inspect first matching session" : "Inspect predictions") : ""}
-        ${this.indexed ? '<button class="primary" type="button" data-navigate="run">'+icon("play")+'Run inference</button>' : ""}
+        ${this.indexed && this.output ? '<button class="primary" type="button" data-navigate="run">'+icon("play")+'Run inference</button>' : ""}
         <small>${this.indexed ? "Applies to all selected rows across recordings. Only complete seconds are predicted." :
-           "Re-import for inference by time."}</small></div>`;
+           "Re-import for inference by time."}</small></div>
+      ${this.deferred && !this.predictions ? '<small>Preview reads up to the first 15 min of the selection. Zoom out beyond one hour to return to sample counts.</small>' : ""}
+      ${!this.output ? '<div class="nav-matches" aria-live="polite"></div><button type="button" data-navigate="model">Continue to model settings ↓</button>' : ""}`;
     box.querySelectorAll("input").forEach(el => {
       el.oninput = () => {
         const start = $("#range-start").valueAsNumber, stop = $("#range-stop").valueAsNumber;
@@ -315,20 +387,40 @@ class RecordingNavigator {
     this.sync();
   }
   sync(invalid = false) {
-    this.invalid = invalid;
     const {start, stop} = this.range;
+    const hits = this.root.querySelector(".nav-matches");
+    if (hits && this.coverage) {
+      const matches = this.matching = new Set();
+      let days = 0;
+      if (!invalid) for (const d of this.coverage.days) {
+        if (d.stop <= start || d.start >= stop) continue;
+        let recorded = false;
+        for (const f of d.files) {
+          if ((f.spans || [[f.start, f.stop]]).some(([a,b]) => a < stop && b > start)) {
+            matches.add(f.id);
+            recorded = true;
+          }
+        }
+        if (recorded) days++;
+      }
+      const all = new Map(sources().map(s => [s.group_id || s.id, s.name]));
+      hits.innerHTML = `<strong>${matches.size} of ${all.size} file${all.size === 1 ? "" : "s"} · ${days} recorded day${days === 1 ? "" : "s"}</strong>
+        <div>${[...matches].map(key => `<small title="${esc(all.get(key))}">${esc(all.get(key))}</small>`).join("")}</div>`;
+      if (!invalid && !matches.size) invalid = "No recording overlaps this interval.";
+    }
+    this.invalid = !!invalid;
     const label = state.interval ? "Run interval" : "Run inference";
     const runButton = $('.picker [data-action="run"]');
-    if (runButton) {
+    if (runButton && batchGroups().length === 1) {
       runButton.innerHTML = icon("play") + label;
     }
-    this.root.querySelectorAll('[data-navigate="run"],[data-navigate="inspect"],[data-navigate="zoom"]').forEach(b => {
+    this.root.querySelectorAll('[data-navigate="run"],[data-navigate="inspect"],[data-navigate="preview"],[data-navigate="zoom"]').forEach(b => {
       b.disabled = invalid;
       if (b.dataset.navigate === "run") b.innerHTML = icon("play") + label;
     });
     const summary = this.root.querySelector(".nav-selection");
     summary.classList.toggle("source-warning",invalid);
-    summary.textContent = invalid ? "Choose at least 1 s inside the imported recording." :
+    summary.textContent = typeof invalid === "string" ? invalid : invalid ? "Choose at least 1 s inside the imported recording." :
       spanText(stop-start) + (state.interval ? " selected" : " · all rows");
     this.highlight(invalid ? null : state.interval);
     syncRunButtons();
@@ -391,10 +483,10 @@ class RecordingNavigator {
     const head = ["start_inclusive","end_exclusive","vedba_source",...(this.predictions
       ? ["run","session_index","animal_id","recording","predicted_seconds","dominant_behaviour","dominant_share","mean_confidence",
           "comparable_seconds","disagreements",...labels.map(l => "seconds_"+l)]
-      : ["samples","mean_vedba_g","peak_vedba_g","labelled_samples"])];
+      : ["samples","mean_vedba_g","peak_vedba_g","labelled_samples",...(this.mode === "calendar" ? ["recorded_seconds","files"] : [])])];
     const rows = this.report.bins.map(([i,...values]) => {
       const t = this.start+i*this.step;
-      return [isoClock(t),isoClock(t+this.step),this.source,...(this.predictions
+      return [isoClock(t),isoClock(Math.min(this.stop,t+this.step)),this.source,...(this.predictions
         ? [this.id,session ? this.session : "all",session?.animal,session?.session,...values.slice(0,6),
            ...labels.map(l => values[6][l] || 0)] : values)];
     });
@@ -417,6 +509,12 @@ class RecordingNavigator {
         return this.load();
       case "back": case "next":
         if (this.mode === "curve") return this.fit(this.a+sign*(this.b-this.a)*.8,this.b-this.a);
+        if (this.mode === "calendar" && !this.predictions) {
+          const months = [...this.months.keys()];
+          const next = months.indexOf(isoClock(this.start).slice(0,7)) + sign;
+          this.focus = this.months.get(months[next]) ?? this.focus;
+          return this.load();
+        }
         this.focus = Math.max(this.left, this.mode === "rows" ? this.start + sign*14*DAY_MS :
           sign === 1 ? this.stop : this.start-DAY_MS);
         return this.load();
@@ -431,12 +529,20 @@ class RecordingNavigator {
       }
       case "view": return this.pick(Math.max(this.left,this.start),Math.min(this.right,this.stop));
       case "all":
+        this.anchor = null;
         state.interval = null;
         return this.rangeControls();
+      case "preview":
+        this.preview = true;
+        this.metric = "mean";
+        return this.fit(start, Math.min(15 * 60000, stop - start));
       case "zoom":
         if (stop <= this.left || start >= this.right) throw Error("Switch to input signals to zoom outside this run.");
         return this.fit(Math.max(start,this.left),Math.min(stop,this.right)-Math.max(start,this.left));
       case "inspect": return this.inspect();
+      case "model":
+        $("#run-heading")?.focus();
+        return;
       case "run": return run();
     }
   }
@@ -450,11 +556,16 @@ class RecordingNavigator {
       if (day != null || bin != null) {
         const t = day != null ? Number(day) : this.start + Number(bin)*this.step;
         this.focus = Math.max(this.left,t);
-        this.pick(this.focus,Math.min(t+DAY_MS,this.right));
+        if (!e.shiftKey || this.anchor == null) this.anchor = t;
+        this.pick(Math.max(this.left, Math.min(this.anchor, t)), Math.min(Math.max(this.anchor,t)+DAY_MS, this.right));
       }
     };
     $("#nav-metric").onchange = e => {
       this.metric = e.target.value;
+      if (this.preview && !["mean","peak"].includes(this.metric)) {
+        this.preview = false;
+        return this.load();
+      }
       this.draw();
     };
     if ($("#nav-layer")) $("#nav-layer").onchange = e => {
@@ -468,13 +579,17 @@ class RecordingNavigator {
       this.resetRange();
       this.load();
     };
-    $("#nav-date").onchange = e => {
+    if ($("#nav-month")) $("#nav-month").onchange = e => {
+      this.focus = this.months.get(e.target.value);
+      this.load();
+    };
+    if ($("#nav-date")) $("#nav-date").onchange = e => {
       if (!e.target.value || !e.target.validity.valid) return;
       this.focus = Math.max(this.left,e.target.valueAsNumber);
       if (this.mode === "curve") this.fit(this.focus,Math.min(this.b-this.a,DAY_MS));
       else this.load();
     };
-    for (const cell of root.querySelectorAll("[data-bin]")) {
+    for (const cell of root.querySelectorAll("[data-bin]:enabled")) {
       cell.onpointerenter = cell.onfocus = () => detail.textContent = this.describe(+cell.dataset.bin);
       cell.onpointerleave = cell.onblur = () => detail.textContent = detail.dataset.initial;
     }

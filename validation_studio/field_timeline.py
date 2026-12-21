@@ -1,7 +1,8 @@
 """Bounded recording overviews and original-row lookup on the logger clock.
 
 Each part has its own index. Calendar pages need only minute summaries. Close
-zooms read selected Parquet columns for parts intersecting the viewport.
+zooms read selected Parquet columns or just the raw clock and label mask
+for parts that have not yet been prepared.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ def _samples(frame):
     return ms, movement, ddmt, labelled
 
 
-def index_part(directory, frame, times, edges):
+def index_part(directory, frame, times, edges, *, deferred=False):
     """Keep the original clock (before resampling) and lightweight display summaries."""
     path = directory / "clock.npy"
     np.save(path, times, allow_pickle=False)
@@ -34,19 +35,43 @@ def index_part(directory, frame, times, edges):
         breaks = directory / "breaks.npy"
         np.save(breaks, edges[1:-1], allow_pickle=False)
         splits = digest(breaks)
-    ms, movement, ddmt, labelled = _samples(frame)
+    if deferred:
+        ms = times // MS
+        labelled = frame.label.ne("").to_numpy(dtype="u1")
+        if labelled.any():
+            np.save(directory / "marked.npy", labelled, allow_pickle=False)
+    else:
+        ms, movement, ddmt, labelled = _samples(frame)
     minutes = ms // MINUTE
     indices = np.r_[0, np.flatnonzero(np.diff(minutes)) + 1]
     sizes = np.diff(np.r_[indices, len(ms)])
-    summary = np.column_stack((minutes[indices] * MINUTE, sizes, np.add.reduceat(labelled, indices),
-                               np.add.reduceat(movement, indices), np.maximum.reduceat(movement, indices),
-                               np.add.reduceat(ddmt, indices), np.maximum.reduceat(ddmt, indices)))
+    columns = [minutes[indices] * MINUTE, sizes, np.add.reduceat(labelled, indices, dtype="i8")]
+    if not deferred:
+        columns.extend([np.add.reduceat(movement, indices), np.maximum.reduceat(movement, indices),
+                        np.add.reduceat(ddmt, indices), np.maximum.reduceat(ddmt, indices)])
+    summary = np.column_stack(columns)
     np.save(directory / "minutes.npy", summary, allow_pickle=False)
     # Monotone clocks admit binary search. For resets use disjoint ordered
     # runs, preserving input order even when two animals share wall time.
     return dict(clock_sha256=digest(path), clock_sorted=bool(np.all(np.diff(times) > 0)),
                 clock_start=int(times.min() // MS), clock_end=int(times.max() // MS),
                 clock_segments=len(edges) - 1, breaks_sha256=splits)
+
+
+def coverage_rows(directory, info, first, last):
+    """Read only a raw time and label mask for an unprepared selection."""
+    def column(name):
+        path = directory / name
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("Missing recording index. Re-import the recording.")
+        array = np.load(path, mmap_mode="r", allow_pickle=False)
+        if array.shape != (info["source_rows"],):
+            raise ValueError("Invalid recording index. Re-import the recording.")
+        return array[first - 1:last]
+
+    times = column("clock.npy") // MS
+    labels = column("marked.npy") if info["labelled_rows"] else np.zeros(len(times), dtype="u1")
+    return times, labels
 
 
 def read_clock(directory, info):
@@ -61,9 +86,9 @@ def read_clock(directory, info):
 
 def recording_bounds(folder, entries):
     """Return the logger extent of a manual row selection, including its last sample."""
-    from .field_jobs import ID, MAX_RANGES
-    if not 1 <= len(entries) <= MAX_RANGES:
-        raise ValueError(f"Select 1–{MAX_RANGES:,} recording ranges.")
+    from .field_jobs import ID, MAX_BATCH_RANGES
+    if not 1 <= len(entries) <= MAX_BATCH_RANGES:
+        raise ValueError(f"Select 1–{MAX_BATCH_RANGES:,} recording ranges.")
     starts, stops = [], []
     for entry in entries:
         directory = folder / entry.source
@@ -138,32 +163,56 @@ def time_ranges(folder, entries, interval):
     return result
 
 
-def recording_profile(folder, entries, start, stop, step, vedba_source):
-    """Binned preview of prepared samples, never used as input to the classifier."""
-    from .field_jobs import ID, MAX_RANGES
+def recording_profile(folder, entries, start, stop, step, vedba_source, *, preview_signal=False):
+    """Binned coverage with opt-in, bounded signal previews for indexed files."""
+    from .field_jobs import ID, MAX_BATCH_RANGES
     length = (stop - start + step - 1) // step
-    if not 1 <= length <= MAX_BINS or not 1 <= len(entries) <= MAX_RANGES:
+    if not 1 <= length <= MAX_BINS or not 1 <= len(entries) <= MAX_BATCH_RANGES:
         raise ValueError("Choose a smaller overview or a coarser time scale.")
     counts, labelled, total, peaks = np.zeros((4, length))
     supplied = vedba_source == "ddmt"
-    for entry in entries:
-        if not ID.fullmatch(entry.source):
+    deferred = False
+    if preview_signal:
+        # Crop by the original logger clock before decoding any sensor values.
+        # A time cap alone would be unbounded with many overlapping animals.
+        if stop - start > 60 * MINUTE:
+            raise ValueError("Zoom to one hour or less before previewing VeDBA.")
+        requested = time_ranges(folder, [e.model_dump() for e in entries], {"start": start, "stop": stop})
+        if sum(r["last"] - r["first"] + 1 for r in requested) > 200_000 or len(requested) > 64:
+            raise ValueError("Zoom in or select fewer files to preview up to 200,000 samples in 64 ranges.")
+    else:
+        requested = (e.model_dump() for e in entries)
+    for item in requested:
+        source = item["source"]
+        if not ID.fullmatch(source):
             raise ValueError("Invalid recording reference.")
-        directory = folder / entry.source
+        directory = folder / source
         info = read_json(directory / "source.json")
         if not info or not info.get("clock_sha256"):
             raise ValueError("Re-import this recording to build its time index.")
-        first, last = entry.first, entry.last or info["source_rows"]
+        first, last = item["first"], item["last"] or info["source_rows"]
         if not 1 <= first <= last <= info["source_rows"]:
             raise ValueError("Invalid preview row selection.")
+        deferred |= bool(info.get("deferred")) and not preview_signal
         if info["clock_start"] >= stop or info["clock_end"] < start:
+            continue
+        if info.get("deferred") and not preview_signal:
+            if first == 1 and last == info["source_rows"] and not (start % MINUTE or step % MINUTE or stop % MINUTE):
+                t, n, marked = np.load(directory / "minutes.npy", mmap_mode="r", allow_pickle=False).T
+            else:
+                t, marked = coverage_rows(directory, info, first, last)
+                n = None
+            mask = (t >= start) & (t < stop)
+            ix = (t[mask] - start) // step
+            counts += np.bincount(ix, weights=n[mask] if n is not None else None, minlength=length)
+            labelled += np.bincount(ix, weights=marked[mask], minlength=length)
             continue
         if supplied and not info.get("ddmt_available"):
             raise ValueError("This recording does not have a usable VeDBA column.")
-        if first != 1 or last != info["source_rows"]:
+        if info.get("deferred") or first != 1 or last != info["source_rows"]:
             # Match the same raw-row and resampling policy as a partial job.
             from .field_jobs import frames
-            subset = [{**entry.model_dump(), "last": last, "input": info}]
+            subset = [{**item, "last": last, "input": info}]
             frame = next(frames(folder, subset, lambda _: None, inference=True))
         elif not (start % MINUTE or step % MINUTE or stop % MINUTE):
             minute = np.load(directory / "minutes.npy", mmap_mode="r", allow_pickle=False)
@@ -181,6 +230,8 @@ def recording_profile(folder, entries, start, stop, step, vedba_source):
             frame = pd.read_parquet(directory / "samples.parquet", columns=columns,
                                     filters=[("timestamp", ">=", pd.Timestamp(start, unit="ms")),
                                              ("timestamp", "<", pd.Timestamp(stop, unit="ms"))])
+        if supplied and "vedba_ddmt" not in frame:
+            raise ValueError("Missing or invalid DDMT VeDBA in this interval. Inspect the source or recalculate VeDBA.")
         ms, calc, original, marked = _samples(frame)
         mask = (ms >= start) & (ms < stop)
         ix = (ms[mask] - start) // step
@@ -189,7 +240,9 @@ def recording_profile(folder, entries, start, stop, step, vedba_source):
         labelled += np.bincount(ix, weights=marked[mask], minlength=length)
         total += np.bincount(ix, weights=signal, minlength=length)
         np.maximum.at(peaks, ix, signal)
-    bins = [[int(i), int(counts[i]), round(total[i] / counts[i], 7), round(peaks[i], 7),
+    bins = [[int(i), int(counts[i]), None if deferred else round(total[i] / counts[i], 7),
+             None if deferred else round(peaks[i], 7),
              int(labelled[i])] for i in np.flatnonzero(counts)]
     return dict(bins=bins, samples=int(counts.sum()), labelled=int(labelled.sum()),
+                **({"deferred": True, "coverage_only": True} if deferred else {}),
                 start=start, stop=stop, step=step, vedba_source=vedba_source)

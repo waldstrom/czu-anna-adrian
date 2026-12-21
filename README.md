@@ -49,17 +49,21 @@ The highest accuracy and highest macro F1 favour different models. Accuracy give
 
 Original acceleration axes are required. Magnetometry and supplied VeDBA are optional. Check the [column mappings](docs/recordings.md#columns) for units, transformations and ignored fields. Studio calculates VeDBA by default to match model training. For inference you can [use VeDBA from DDMT](docs/field-engine.md#choose-the-vedba-signal) and compare predictions against your observations. Binary support is experimental and limited to tested layouts. Compare a short interval with a calibrated DDMT export first.
 
-### Explore a long recording
+### Explore long recordings
 
-For a single text file, choose **Files or folder → Choose files → Choose time range first**. The browser [scans the clock locally](docs/recordings.md#import-a-time-interval) so you can import just the hours you need. For data already imported, use the [Time explorer](docs/field-engine.md#time-explorer) to compare days in a calendar, line up daily activity patterns and zoom into a curve. Select a period and choose **Run interval**. Afterwards, inspect behaviour shares, confidence and disagreements across time or download the time bins as CSV.
+In **Apply model → Files or folder**, choose text recordings. The browser [opens a calendar](docs/recordings.md#import-a-time-interval) automatically for multiple files or a selection of at least 32 MiB. For one smaller file, choose **Choose dates first**. Select a day, adjust the hours and choose **Import interval** to copy only the matching rows. You can also skip the scan and import entire files.
+
+After import, compare calendar days, line up daily activity patterns and zoom into a curve in the [Time explorer](docs/field-engine.md#time-explorer). Select the period to classify. Inspect behaviour shares, confidence and disagreements across time or download the time bins as CSV. For whole-second DDMT clocks, check the [timing audit](docs/recordings.md#how-studio-handles-sampling) for unusually dense seconds and possible bookmark overlaps.
 
 ### Process a folder
 
 Choose **Files or folder → Choose folder** in **Apply model** or **Training**. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report** and review IDs. **Run history → Saved imports** reopens the group.
 
-For [batch inference](docs/field-engine.md#batch-inference), choose **Review batch** and select the files. Studio processes one recording at a time. Pause after a file, resume from **Run history**, retry individual failures or download all completed DDMT ethograms and analysis CSVs as ZIPs.
+For [batch inference](docs/field-engine.md#batch-inference), check the dates first, then choose **Review batch**, select matching files and choose **Start batch**. Studio processes one recording at a time. **Pause after file** lets the active recording finish. Resume from **Run history**, retry failures or download completed DDMT ethograms and analysis CSVs as ZIPs. **Run together** combines the files in one analysis.
 
-Select up to 1,024 recordings per import. Files larger than 2 GiB are split automatically as storage permits. Inference streams consecutive parts. The 50 million prepared-sample limit applies to training only. [Import guide and limits](docs/recordings.md#oversized-recordings)
+Select up to 1,024 recordings per import. When an inference transfer totals at least 32 MiB, Studio indexes text recordings first and prepares selected sensor data in blocks during inference. Training and binary imports use full preparation. Check [storage and analysis limits](docs/recordings.md#oversized-recordings) before importing a whole deployment.
+
+Use **Setup & hardware → Run benchmark** to [measure preparation, inference and training](docs/field-engine.md#workflow-benchmark) on your computer and estimate CPU time for your recording hours.
 
 ### Explore the full study
 

@@ -34,7 +34,8 @@ def check_timeline(page, url):
     locate(".mapping-audit summary").click()
     assert "vedba_ddmt" in locate(".mapping-use").locator("..").inner_text()
 
-    nav("calendar")
+    assert locate(".nav-month").is_visible()
+    assert "1 of 1 file" in locate(".nav-matches").inner_text()
     locate(".nav-month button:enabled").first.click()
     assert page.evaluate("state.interval.start === state.navigator.lo")
     nav("rows")
@@ -67,10 +68,10 @@ def check_timeline(page, url):
 
     set_stop(0)
     assert locate('.picker [data-action="run"]').is_disabled()
-    assert locate('[data-navigate="run"]').is_disabled()
+    assert not locate('[data-navigate="run"]').count()
     set_stop(30000)
     chosen = page.evaluate("state.interval")
-    nav("run")
+    locate('.picker [data-action="run"]').click()
     locate(".run-downloads").wait_for()
     ready()
     run = locate("#inference-run").input_value()
@@ -114,7 +115,9 @@ def check_timeline(page, url):
     locate('[data-action="ranges"]').click()
     locate('[data-key="first"]').fill("46401")
     locate('[data-action="apply-ranges"]').click()
-    locate('#time-panel:not([aria-busy]) .nav-detail').filter(has_text="348 samples").wait_for()
+    locate('#time-panel:not([aria-busy]) .nav-detail[data-initial*="348 samples"]').wait_for()
+    assert page.evaluate("state.navigator.report.samples") == 348
+    ready()
     assert page.evaluate("state.navigator.hi-state.navigator.lo < 40000")
     assert not errors, errors
     print("PASS source mapping, signal choice, views, brush, time-limited inference, CSV and replay")

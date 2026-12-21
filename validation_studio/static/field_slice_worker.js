@@ -1,10 +1,11 @@
 "use strict";
 
 // Read local File objects in bounded blocks. Keep byte offsets and row counts
-// per block only. Changing a time range rereads at most its two edge blocks.
+// per block plus daily totals. Only partial blocks need rereading on a date change.
 const BLOCK = 4 * 1024 * 1024;
 const ROW_LIMIT = 65536;
-let recording;
+const recordings = new Map();
+const DAY = 86400000;
 
 // A single-byte decoder preserves byte positions even for multibyte UTF-8
 // identifiers. Delimiters, quotes and timestamps are ASCII. The client sends
@@ -17,9 +18,9 @@ async function blockAt(file, start) {
   return decoder.decode(bytes.subarray(0, end));
 }
 
-function field(line, separator, index) {
-  let begin = 0;
-  for (let i = 0; i <= index; i++) {
+function field(line, separator, index, cursor = null) {
+  let begin = cursor?.next || 0;
+  for (let i = cursor?.index || 0; i <= index; i++) {
     const quoted = line[begin] === '"';
     let end;
     if (quoted) {
@@ -35,7 +36,13 @@ function field(line, separator, index) {
       end = line.indexOf(separator, begin);
       if (end < 0) end = line.length;
     }
-    if (i === index) return (quoted ? line.slice(begin + 1, end - 1) : line.slice(begin, end)).trim();
+    if (i === index) {
+      if (cursor) {
+        cursor.next = end+1;
+        cursor.index = i+1;
+      }
+      return (quoted ? line.slice(begin + 1, end - 1) : line.slice(begin, end)).trim();
+    }
     if (line[end] !== separator) throw Error("Incomplete measurement.");
     begin = end + 1;
   }
@@ -46,7 +53,8 @@ function clockReader({ fields, separator }, rate) {
   if (synthetic && !(rate >= 1 && rate <= 1000)) throw Error("Enter the source rate in Hz, then try again.");
   if (!synthetic && fields.timestamp == null && (fields.date == null || fields.time == null))
     throw Error("Supply both Date and Time, or one Timestamp column.");
-  let lastDate, midnight, offsetClock;
+  let lastDate, lastTime, lastMS, midnight, offsetClock;
+  const cursor = {next: 0, index: 0};
   const read = (line, row) => {
     if (synthetic) return Math.floor(Math.round(row * (1e9 / rate)) / 1e6);
     let date, time;
@@ -56,9 +64,19 @@ function clockReader({ fields, separator }, rate) {
       date = stamp.slice(0, split);
       time = stamp.slice(split + 1);
     } else {
-      date = field(line, separator, fields.date);
-      time = field(line, separator, fields.time);
+      // Visit each source field at most once, including wide DDMT exports
+      // where Date and Time follow all six sensor axes.
+      cursor.next = cursor.index = 0;
+      if (fields.date < fields.time) {
+        date = field(line, separator, fields.date, cursor);
+        time = field(line, separator, fields.time, cursor);
+      } else {
+        time = field(line, separator, fields.time, cursor);
+        date = field(line, separator, fields.date, cursor);
+      }
     }
+    // A whole-second logger often repeats a timestamp ten times or more.
+    if (lastDate === date && lastTime === time) return lastMS;
     if (lastDate !== date) {
       const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date);
       const ymd = /^(\d{4})-(\d\d)-(\d\d)$/.exec(date);
@@ -78,8 +96,10 @@ function clockReader({ fields, separator }, rate) {
     // correct comparison to each boundary, even for nanosecond timestamps.
     const fraction = t[4] || "";
     read.sub = Number(fraction.slice(3).padEnd(6, "0"));
-    return midnight + ((+t[1] * 60 + +t[2] - zone) * 60 + +t[3]) * 1000 +
+    lastTime = time;
+    lastMS = midnight + ((+t[1] * 60 + +t[2] - zone) * 60 + +t[3]) * 1000 +
       Number(fraction.slice(0, 3).padEnd(3, "0"));
+    return lastMS;
   };
   read.sub = 0;
   return { read, synthetic, usesUTC: () => offsetClock };
@@ -102,71 +122,98 @@ function eachRow(text, row, read, visit) {
   }
 }
 
-async function index({ file, layout, rate }) {
+async function index({ file, key, layout, rate }) {
   const clock = clockReader(layout, rate);
   let header = 0;
   if (layout.has_header) {
     header = new Uint8Array(await file.slice(0, ROW_LIMIT).arrayBuffer()).indexOf(10) + 1;
     if (!header) throw Error("No complete header line.");
   }
-  const blocks = [];
-  let pos = header, rows = 0, first, last, sub = 0, repeated = false, whole = true;
-  let breaks = 0, lastUpdate = 0;
+  const blocks = [], days = new Map();
+  let pos = header, rows = 0, first = Infinity, last = -Infinity, prev, sub = 0;
+  let repeated = false, whole = true, breaks = 0, resets = 0, lastUpdate = 0, day;
   const intervals = [];
   while (pos < file.size) {
     const text = await blockAt(file, pos);
-    const row = rows;
-    eachRow(text, row, clock.read, (ms) => {
-      if (last != null) {
-        if (ms < last || (ms === last && clock.read.sub < sub))
-          throw Error("Clock moved backwards. Import by row or use the standard import for separate sessions.");
-        if (ms === last && clock.read.sub === sub) repeated = true;
-        if (ms - last > 60000) breaks++;
-        if (ms > last && intervals.length < 4096) intervals.push(ms - last);
+    const block = { pos, row: rows, min: Infinity, max: -Infinity };
+    eachRow(text, rows, clock.read, (ms) => {
+      if (prev != null) {
+        if (ms < prev || (ms === prev && clock.read.sub < sub)) resets++;
+        if (ms === prev && clock.read.sub === sub) repeated = true;
+        if (ms - prev > 60000) breaks++;
+        if (ms > prev && intervals.length < 4096) intervals.push(ms - prev);
       }
       if (ms % 1000 || clock.read.sub) whole = false;
-      first ??= ms;
-      last = ms;
+      if (!day || ms < day.start || ms >= day.start + DAY) {
+        const start = Math.floor(ms / DAY) * DAY;
+        day = days.get(start);
+        if (!day) {
+          day = { start, rows: 0, hours: 0 };
+          days.set(start, day);
+        }
+      }
+      day.rows++;
+      // One bit per logger hour, showing presence without imputing gaps.
+      day.hours |= 1 << Math.floor((ms - day.start) / 3600000);
+      block.min = Math.min(block.min, ms);
+      block.max = Math.max(block.max, ms);
+      prev = ms;
       sub = clock.read.sub;
       rows++;
     });
-    blocks.push({ pos, row, last });
+    blocks.push(block);
+    first = Math.min(first, block.min);
+    last = Math.max(last, block.max);
     pos += text.length;
     if (performance.now() - lastUpdate > 120) {
       self.postMessage({ type: "progress", bytes: pos, rows });
       lastUpdate = performance.now();
     }
   }
+  if (resets && !intervals.length) throw Error("Clock moved backwards. Check the row order.");
   if (rows < 2 || last === first) throw Error("No usable time span found.");
   intervals.sort((a, b) => a - b);
   const step = repeated && whole ? 1000 : 1;
   const period = clock.synthetic ? 1000 / rate : intervals[Math.floor(intervals.length / 2)];
   const stop = last + (step === 1000 ? 1000 : Math.max(1, Math.min(1000, Math.round(period))));
-  recording = { file, layout, rate, blocks, rows };
-  self.postMessage({ type: "ready", first, stop, last, step, rows, header, breaks,
-    synthetic: clock.synthetic, utc: clock.usesUTC() });
+  blocks.push({ pos: file.size, row: rows });
+  recordings.set(key, { file, layout, rate, blocks });
+  self.postMessage({ type: "ready", key, first, stop, last, step, rows, header, breaks, resets,
+    days: Array.from(days.values()), synthetic: clock.synthetic, utc: clock.usesUTC() });
 }
 
-async function boundary(ms) {
-  const { file, blocks, layout, rate, rows } = recording;
-  let low = 0, high = blocks.length;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    if (blocks[mid].last < ms) low = mid + 1;
-    else high = mid;
-  }
-  if (low === blocks.length) return { pos: file.size, row: rows };
-  const block = blocks[low];
-  const text = await blockAt(file, block.pos);
-  let found;
-  eachRow(text, block.row, clockReader(layout, rate).read, (value, pos, row) => {
-    if (value >= ms) {
-      found = { pos: block.pos + pos, row };
-      return false;
+async function cut({ file, blocks, layout, rate }, start, end, id) {
+  // Whole blocks can be included verbatim or skipped with no File reads.
+  // After a clock reset, the partial blocks can occur anywhere in the file.
+  // Never splice disjoint spans: row numbers would no longer be traceable.
+  let left, right;
+  const point = (pos, row) => ({ pos, row });
+  const append = (from, until) => {
+    if (right && right.row !== from.row)
+      throw Error("Disjoint rows after a clock reset. Widen the dates or use the standard import.");
+    left ??= from;
+    right = until;
+  };
+  for (let i = 0; i < blocks.length - 1; i++) {
+    const b = blocks[i], next = blocks[i + 1];
+    if (b.min >= end || b.max < start) continue;
+    if (b.min >= start && b.max < end) {
+      append(point(b.pos, b.row), point(next.pos, next.row));
+      continue;
     }
-  });
-  if (!found) throw Error("The file changed while reading. Reselect the original.");
-  return found;
+    const text = await blockAt(file, b.pos);
+    if (latest !== id) return;
+    let from;
+    eachRow(text, b.row, clockReader(layout, rate).read, (ms, pos, row) => {
+      if (ms >= start && ms < end) from ??= point(b.pos + pos, row);
+      else if (from) {
+        append(from, point(b.pos + pos, row));
+        from = null;
+      }
+    });
+    if (from) append(from, point(next.pos, next.row));
+  }
+  return left ? { left, right } : null;
 }
 
 let latest = 0;
@@ -175,11 +222,15 @@ self.onmessage = async ({ data }) => {
     if (data.type === "index") return await index(data);
     const { start, end, id } = data;
     latest = id;
-    const left = await boundary(start);
-    if (latest !== id) return;
-    const right = await boundary(end);
-    if (latest === id) self.postMessage({ type: "range", id, left, right });
+    const cuts = [];
+    for (const [key, recording] of recordings) {
+      const span = await cut(recording, start, end, id);
+      if (latest !== id) return;
+      if (span) cuts.push({ key, ...span });
+    }
+    self.postMessage({ type: "range", id, cuts });
   } catch (err) {
-    self.postMessage({ type: "error", message: err.message });
+    if (data.type === "index") self.postMessage({ type: "error", message: err.message });
+    else if (data.id === latest) self.postMessage({ type: "range", id: data.id, message: err.message });
   }
 };

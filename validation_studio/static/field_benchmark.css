@@ -1,0 +1,45 @@
+#benchmark-panel .row, .bench-progress, .bench-estimator {
+  display: flex;
+  gap: 10px 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#benchmark-panel {overflow-wrap: anywhere}
+.bench-plan {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin: 18px 0 12px;
+}
+.bench-plan > div {padding: 12px 15px; border-radius: 10px; background: #eef5f0}
+.bench-plan b {display: block; color: var(--deep); font-size: 14px}
+.bench-plan span, .bench-method p {display: block; margin-top: 4px; font-size: 13px; color: var(--muted)}
+.bench-progress {font-size: 13px; margin: 16px 0}
+.bench-progress b, .bench-completed td b {color: var(--green)}
+.bench-progress progress {flex: 1 1 180px; min-width: 0; accent-color: var(--green)}
+.bench-notice:not(:empty), .bench-failed td b {color: #9a451d}
+.bench-results {overflow: auto; max-width: 100%; margin-top: 12px; border-top: 1px solid var(--border)}
+.bench-results table {width: 100%; min-width: 690px; border-collapse: collapse}
+.bench-results td, .bench-results th {white-space: nowrap; text-align: right; padding: 10px 7px; font-size: 13px}
+.bench-results th:first-child {text-align: left; white-space: normal; min-width: 206px}
+.bench-results small {display:block; max-width: 360px; font-weight: 400; font-size: 12px; margin-top: 2px}
+.bench-device {display:inline-block; padding: 1px 6px; font-size: 10px; border-radius: 4px; background: var(--soft); color: var(--deep)}
+.bench-skipped {color: var(--muted)}
+.bench-running {background: #f5f9f6}
+.bench-estimator {padding: 14px 16px; margin: 16px 0 0; border-radius: 10px; background: #edf5ef}
+.bench-estimator label {display: flex; align-items: center; gap: 8px; font-size: 13px}
+.bench-estimator input {width: 98px}
+#benchmark-estimate {font-size: 17px; font-weight: 650; color: var(--deep)}
+.bench-estimator small {flex: 1 1 280px}
+.bench-method {margin-top: 14px; font-size: 13px}
+@media (max-width: 760px) {
+  .bench-plan {grid-template-columns: 1fr; gap: 5px}
+  .bench-plan > div {padding: 8px 12px}
+  #benchmark-panel .actions {flex-wrap: wrap}
+  .bench-results table, .bench-results tbody {display:block; min-width: 0}
+  .bench-results thead {display:none}
+  .bench-results tr {display:grid; grid-template-columns: 1fr auto; padding: 8px 0; border-bottom: 1px solid var(--border)}
+  .bench-results th:first-child {grid-column: 1 / -1; padding: 5px; min-width: 0}
+  .bench-results td {padding: 3px 5px; border: 0; font-size: 12px}
+  .bench-results td:nth-child(even) {text-align: left; white-space: normal}
+}

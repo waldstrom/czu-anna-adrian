@@ -109,3 +109,28 @@
   .signal-choice select {font-size: 12px; white-space: normal}
   .nav-fields label, .nav-fields input {width: 100%}
 }
+
+.nav-plan {display:grid; gap:24px; grid-template-columns:minmax(0,1.9fr) minmax(285px,1fr)}
+.nav-plan .nav-range {border:1px solid var(--border); margin:0; border-radius:12px; padding:16px; background:#f8faf8}
+.nav-plan .nav-presets b, .nav-plan .nav-fields label, .nav-plan .nav-fields input {width:100%}
+.nav-plan .nav-fields {margin:14px 0}
+.nav-plan .nav-presets small {flex-basis:100%}
+.nav-matches {border-top:1px solid var(--border); padding-top:12px; margin-top:12px; font-size:13px}
+.nav-matches div {display:grid; gap:4px; margin-top:5px; max-height:105px; overflow:auto}
+.nav-matches small {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.nav-plan .nav-month button:not(:disabled) {background:linear-gradient(to bottom, color-mix(in srgb, var(--shade) 13%, white) calc(100% - 5px),var(--shade) 0)}
+.nav-plan .nav-month button[aria-pressed=true] {background:#d5ede4}
+.nav-plan .nav-month button {min-height:59px; padding:5px 6px 8px; line-height:1.25}
+.nav-plan .nav-month button[disabled] {justify-content:flex-start; color:var(--muted)}
+.nav-plan .nav-month button strong {font-size:13px}
+.nav-plan .nav-month button small {color:var(--deep);font-weight:600}
+.nav-plan > div {min-width:0}
+@media (max-width:1080px) {
+  .nav-plan {grid-template-columns:minmax(0,1fr);gap:12px}
+  .nav-plan .nav-fields label {flex:1 1 220px}
+  .nav-plan .nav-presets b {width:auto}
+}
+@media (max-width:780px) {
+  .nav-plan .nav-month button {min-height:39px;padding:5px 0 7px}
+  .nav-plan .nav-range {padding:10px}
+}

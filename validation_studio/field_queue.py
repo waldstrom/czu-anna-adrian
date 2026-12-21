@@ -9,7 +9,7 @@ import uuid
 from fastapi import HTTPException
 import psutil
 
-from .field_jobs import ID, MAX_RANGES
+from .field_jobs import ID, MAX_BATCH_RANGES, MAX_RANGES
 from .runtime import now, read_json, write_json
 
 
@@ -134,23 +134,24 @@ class BatchQueue:
     def create(self, spec):
         with self.desktop.lock:
             self._idle()
-            if spec.mode != "inference" or not 1 <= len(spec.ranges) <= MAX_RANGES:
-                raise HTTPException(422, f"Choose inference and 1–{MAX_RANGES:,} recording ranges.")
+            if spec.mode != "inference" or not 1 <= len(spec.ranges) <= MAX_BATCH_RANGES:
+                raise HTTPException(422, f"Choose inference and 1–{MAX_BATCH_RANGES:,} recording ranges per batch.")
             if spec.interval and spec.interval.stop - spec.interval.start < 1000:
                 raise HTTPException(422, "Select at least one complete second of recording time.")
             model, _, labels = self.desktop.references(spec)
             groups = {}
-            order = {}
+            by_source, order = {}, {}
             for entry in spec.ranges:
                 key = entry.source
                 if not ID.fullmatch(key):
                     raise HTTPException(422, "Invalid recording reference.")
-                info = read_json(self.desktop.sources / key / "source.json", {})
-                group = info.get("group_id") or key
-                order[key] = info.get("part_index", 1)
-                item = groups.setdefault(group, dict(group_id=group, name=info.get("name", key),
-                    status="queued", job=None, attempts=0, error=None, ranges=[]))
-                item["ranges"].append(entry.model_dump())
+                if key not in by_source:
+                    info = read_json(self.desktop.sources / key / "source.json", {})
+                    group = info.get("group_id") or key
+                    order[key] = info.get("part_index", 1)
+                    by_source[key] = groups.setdefault(group, dict(group_id=group, name=info.get("name", key),
+                        status="queued", job=None, attempts=0, error=None, ranges=[]))
+                by_source[key]["ranges"].append(entry.model_dump())
             for item in groups.values():
                 item["ranges"].sort(key=lambda r: (order[r["source"]], r["first"]))
             batch = dict(id=uuid.uuid4().hex, created=now(), status="running", model=model, device=spec.device,
@@ -271,6 +272,9 @@ class BatchQueue:
         item.update(status="running", job=uuid.uuid4().hex, attempts=item["attempts"] + 1)
         self._save(batch)
         try:
+            if len(item["ranges"]) > MAX_RANGES:
+                raise ValueError(f"{item['name']} has {len(item['ranges']):,} ranges. "
+                                 f"Select at most {MAX_RANGES:,} ranges per file in a new batch.")
             spec = self.analysis.model_validate({**batch["options"], "ranges": item["ranges"]})
             self.desktop.launch(spec, batch_id=batch["id"], job_id=item["job"])
         except Exception as exc:

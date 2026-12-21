@@ -50,6 +50,7 @@ def _mapping(header):
         "date": ("date", "dateddmmyyyy"),
         "time": ("timehhmmssddd", "timehhmmsssss", "timehhmmss", "time"),
         "label": ("category", "label", "behaviour", "behavior", "behaviourlabel", "behaviorlabel"),
+        "bookmark": ("bookmarknumber", "bookmarkid", "bookmarkno", "bookmark"),
         "event": ("markedevent", "markedeventcode"),
         "vedba": ("vedba", "vedbag"),
     }
@@ -154,6 +155,9 @@ def header_mapping(header, *, paper_codes=False, col=False, frame=None):
                 note = "Only if the text label column is empty. " + note
         elif name == "label":
             note = "Reference annotations only during inference."
+        elif name == "bookmark":
+            note = ("Clock reconstruction only. Separate distinct bookmark blocks in crowded "
+                    "whole seconds. Ordinary bookmark changes keep the same session.")
         elif name == "vedba":
             target, note = "vedba_ddmt", "Optional supplied VeDBA. Uses the same time grid as the axes."
         elif name in {"date", "time"}:
@@ -227,9 +231,7 @@ def _lines(stream):
         yield line
 
 
-def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_used=None):
-    encoding, sep, header, col = _text_layout(path)
-    fields = _mapping(header)
+def _strict_rows(path, start, stop, source_offset, encoding, sep, header, col, fields):
     rows = []
     # Preserve each row's position in a whole-second clock when selecting a
     # partial range. Only the neighboring time and group keys are compared.
@@ -239,14 +241,19 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_use
     def clock_key(row):
         return tuple(row[j].strip() for j in clock_fields if j < len(row))
 
-    prior, following = 0, 0
+    def bookmark(row):
+        index = fields.get("bookmark")
+        return row[index].strip() if index is not None and index < len(row) else ""
+
+    prior, following = [], []
     # Strings, Python tuples, parsed values and output arrays briefly overlap.
     memory_rows = int(psutil.virtual_memory().available * .6 / 1400)
     with path.open(encoding=encoding, newline="") as source:
         reader = csv.reader(_lines(source), delimiter=sep, strict=True)
         if not col:
             next(reader)
-        previous = [clock_key(row) for row in itertools.islice(reader, max(0, start - 1000), start)]
+        previous = [(clock_key(row), bookmark(row))
+                    for row in itertools.islice(reader, max(0, start - 1000), start)]
         for line, row in enumerate(itertools.islice(reader, None if stop is None else stop - start),
                                    start + 1 + int(not col)):
             if len(rows) >= MAX_ROWS:
@@ -256,24 +263,73 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_use
             while len(row) > len(header) and not row[-1].strip():
                 row.pop()
             if len(row) != len(header):
-                raise ValueError(f"Row {line} has {len(row)} fields, expected {len(header)}. Check delimiters.")
+                raise ValueError(f"Row {source_offset + line} has {len(row)} fields, "
+                                 f"expected {len(header)}. Check delimiters.")
             if not rows:
                 key = clock_key(row)
-                prior = sum(1 for _ in itertools.takewhile(key.__eq__, reversed(previous)))
+                for previous_key, mark in reversed(previous):
+                    if previous_key != key:
+                        break
+                    prior.append(mark)
+                prior.reverse()
             rows.append(tuple(row[i].strip() for i in fields.values()))
         if rows and stop and clock_fields:
             key = clock_key(row)
             for tail in itertools.islice(reader, 1000):
                 if clock_key(tail) != key:
                     break
-                following += 1
+                following.append(bookmark(tail))
     if not rows:
         raise ValueError("No measurements in this row range. Check the header and start row.")
     if stop is not None and len(rows) != stop - start:
         raise ValueError(f"The selected range extends beyond the last data row ({start + len(rows):,}).")
     frame = pd.DataFrame(rows, columns=list(fields))
-    frame.attrs["edge_counts"] = prior, following
-    del rows
+    frame.attrs["edge_counts"] = len(prior), len(following)
+    if "bookmark" in fields:
+        frame.attrs["edge_bookmarks"] = prior, following
+    return frame
+
+
+def _indexed_rows(path, start, stop, encoding, sep, header, col, fields):
+    """Fast projection for plain rows with an already verified sample clock.
+
+    The C parser can silently pad or discard fields when projecting columns.
+    Check widths first, allowing DDMT's trailing separator. Leave quotes and
+    unusual rows to the strict reader for exact parsing and row diagnostics.
+    """
+    if stop is None or stop - start > psutil.virtual_memory().available * .6 / 1400:
+        return None
+    skip = start + int(not col)
+    width = len(header)
+    with path.open(encoding=encoding, newline="") as source:
+        for i, line in enumerate(itertools.islice(_lines(source), stop + int(not col))):
+            if '"' in line or "\0" in line:
+                return None
+            if i >= skip:
+                count = line.count(sep)
+                if count != width - 1 and not (count == width and line.rstrip("\r\n").endswith(sep)):
+                    return None
+    selected = {pos: key for key, pos in fields.items() if key not in {"timestamp", "date", "time", "bookmark"}}
+    try:
+        frame = pd.read_csv(path, sep=sep, encoding=encoding, header=None, index_col=False,
+                            usecols=sorted(selected), skiprows=skip, nrows=stop - start, dtype=str,
+                            na_filter=False, skip_blank_lines=False)
+    except (UnicodeError, ValueError):
+        return None
+    if len(frame) != stop - start:
+        return None
+    frame.rename(columns=selected, inplace=True)
+    for name in frame:
+        frame[name] = frame[name].str.strip()
+    return frame
+
+
+def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_used=None, *, indexed=False):
+    encoding, sep, header, col = _text_layout(path)
+    fields = _mapping(header)
+    frame = _indexed_rows(path, start, stop, encoding, sep, header, col, fields) if indexed else None
+    if frame is None:
+        frame = _strict_rows(path, start, stop, source_offset, encoding, sep, header, col, fields)
     if "mag_x" in frame and all(frame[channel].eq("").all() for channel in MAG):
         frame = frame.drop(columns=MAG)
         notes.append("All magnetic axes were empty. Treated as absent.")
@@ -284,8 +340,27 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_use
         frame[name] = pd.to_numeric(values, errors="coerce").astype(float)
         bad = np.flatnonzero(~np.isfinite(frame[name]))
         if len(bad):
-            raise ValueError(f"Invalid or missing {name} at data row {start + int(bad[0]) + 1}. "
+            raise ValueError(f"Invalid or missing {name} at data row {source_offset + start + int(bad[0]) + 1}. "
                              "Repair the measurement or split around it.")
+    _text_annotations(frame, header, fields, paper_codes, notes, source_offset, start, event_used,
+                      parse_clock=not indexed)
+    if "vedba" in fields:
+        values = frame.pop("vedba")
+        if sep != ",":
+            values = values.str.replace(",", ".", regex=False)
+        values = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
+        bad = np.flatnonzero(~np.isfinite(values) | (values < 0))
+        if len(bad):
+            notes.append(f"DDMT VeDBA unavailable. {len(bad):,} invalid values in this selection, "
+                         f"first at data row {source_offset + start + int(bad[0]) + 1:,}. Studio can calculate VeDBA.")
+        else:
+            frame["vedba_ddmt"] = values
+    return frame, header, col
+
+
+def _text_annotations(frame, header, fields, paper_codes, notes, source_offset, start, event_used=None,
+                      *, parse_clock=True):
+    """Interpret labels, recording IDs and timestamps identically during scans and imports."""
     # A crop with no annotations must not activate event codes that the
     # original import explicitly ignored in favour of the text labels.
     if event_used is None:
@@ -307,6 +382,8 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_use
         stems = frame["session"].str.replace(r"(?i)\.(?:txt|csv)$", "", regex=True)
         if stems.str.fullmatch(IDENTITY).all():
             frame["animal_id"] = stems.str.extract(IDENTITY)["animal"].str.upper()
+    if not parse_clock:
+        return
     if "timestamp" not in fields and "date" in fields and "time" in fields:
         frame["timestamp"] = frame["date"] + " " + frame["time"]
     elif "timestamp" not in fields and ("date" in fields or "time" in fields):
@@ -330,21 +407,9 @@ def _text_data(path, start, stop, paper_codes, notes, source_offset=0, event_use
         times = pd.to_datetime(text, format=fmt, dayfirst=fmt == "mixed", errors="coerce", utc=True)
         bad = np.flatnonzero(times.isna())
         if len(bad):
-            raise ValueError(f"Invalid timestamp at data row {start + int(bad[0]) + 1}. "
+            raise ValueError(f"Invalid timestamp at data row {source_offset + start + int(bad[0]) + 1}. "
                              "Use ISO 8601 or DD/MM/YYYY and HH:MM:SS.sss.")
         frame["timestamp"] = times.dt.tz_localize(None).astype("datetime64[ns]")
-    if "vedba" in fields:
-        values = frame.pop("vedba")
-        if sep != ",":
-            values = values.str.replace(",", ".", regex=False)
-        values = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
-        bad = np.flatnonzero(~np.isfinite(values) | (values < 0))
-        if len(bad):
-            notes.append(f"DDMT VeDBA unavailable. {len(bad):,} invalid values in this selection, "
-                         f"first at data row {source_offset + start + int(bad[0]) + 1:,}. Studio can calculate VeDBA.")
-        else:
-            frame["vedba_ddmt"] = values
-    return frame, header, col
 
 
 def _take(count, start, stop, context=False):
@@ -448,6 +513,90 @@ def _binary_data(path, prefix, start, stop, thumb, notes):
     return frame, kind
 
 
+def _whole_seconds(frame, times, delta, boundary, start, rate_hz, notes):
+    """Keep source order, including repeated seconds in overlapping DDMT bookmarks."""
+    # Include the rest of a second at each part boundary. Context rows
+    # determine fractional positions only and never enter feature extraction.
+    prior, following = frame.attrs.get("edge_counts", (0, 0))
+    changes = np.flatnonzero((delta != 0) | boundary)
+    blocks = changes + prior
+    blocks[0] = 0
+    end = prior + len(frame) + following
+    counts = np.diff(np.r_[blocks, end])
+    nominal = rate_hz or float(np.median(counts))
+    if not rate_hz and nominal < 2:
+        raise ValueError("Whole-second clock. Specify the source sampling rate in Hz.")
+
+    # A single crowded second in a long deployment is evidence to review.
+    # The observed count, rather than a global rate, sets its spacing.
+    if rate_hz:
+        dense = counts > np.ceil(rate_hz)
+    else:
+        # Different animals or deployments in one file can have different
+        # rates. Do not mistake the faster stream for a succession of overlaps.
+        starts = boundary[changes]
+        typical = nominal
+        if starts[1:].any():
+            typical = pd.Series(counts).groupby(starts.cumsum()).transform("median").to_numpy()
+        dense = counts > np.minimum(1000, np.ceil(typical * 1.2))
+    overlap = np.zeros(len(counts), dtype=bool)
+    if ((delta < 0) & ~boundary).any():
+        # A bookmark may begin several seconds before its predecessor ends.
+        # The subsequent gap detector will also split at the reversed clock.
+        keys = frame[["animal_id", "session", "timestamp"]].iloc[changes]
+        overlap |= keys.duplicated().to_numpy()
+
+    runs = blocks
+    if "bookmark" in frame and dense.any():
+        # A normal transition inside a second must not break the signal.
+        # In a crowded second, keep separate clocks for distinct DDMT blocks.
+        before, after = frame.attrs.get("edge_bookmarks", ([""] * prior, [""] * following))
+        marks = np.concatenate((np.asarray(before, object), frame.bookmark.to_numpy(),
+                                np.asarray(after, object)))
+        cuts = np.flatnonzero((marks[1:] != marks[:-1]) & (marks[1:] != "") & (marks[:-1] != "")) + 1
+        where = np.searchsorted(blocks, cuts, side="right") - 1
+        selected = dense[where] & (blocks[where] != cuts)
+        if selected.any():
+            overlap[where[selected]] = True
+            runs = np.sort(np.r_[blocks, cuts[selected]])
+            local = cuts[selected] - prior
+            boundary[local[(local > 0) & (local < len(frame))]] = True
+
+    sizes = np.diff(np.r_[runs, end])
+    origin = start - prior
+    # A distinct bookmark outside this selection can be in the clock
+    # margin. Only validate the streams which actually contribute data.
+    first_run = np.searchsorted(runs, prior, side="right") - 1
+    stop_run = np.searchsorted(runs, prior + len(frame))
+    active = sizes[first_run:stop_run]
+    if active.max() > (np.ceil(rate_hz) if rate_hz else 1000):
+        i = first_run + int(np.argmax(active))
+        stamp = pd.Timestamp(times[max(0, runs[i] - prior)])
+        reason = (f"Source Hz was set to {rate_hz:g}. Clear Source Hz to use observed counts "
+                  "or check the source rate." if rate_hz else
+                  "Studio supports up to 1,000 Hz. Check the time column and separate overlapping sessions.")
+        raise ValueError(f"{stamp} has {sizes[i]:,} measurements in one second at original data rows "
+                         f"{origin + runs[i] + 1:,}–{origin + runs[i] + sizes[i]:,}. {reason}")
+
+    examples = []
+    for i in np.flatnonzero(dense | overlap)[:8]:
+        first = int(origin + blocks[i] + 1)
+        examples.append(dict(timestamp=pd.Timestamp(times[changes[i]]).isoformat(), first_row=first,
+                             last_row=first + int(counts[i]) - 1, rows=int(counts[i]),
+                             reason="Possible bookmark overlap" if overlap[i] else "High sample count"))
+    frame.attrs["clock_audit"] = dict(method="source_hz" if rate_hz else "observed_counts",
+                                    nominal_hz=nominal, max_rows_per_second=int(counts.max()),
+                                    dense_seconds=int(dense.sum()), overlap_seconds=int(overlap.sum()),
+                                    examples=examples)
+    notes.append("Approximate fractions reconstructed within whole seconds in source order.")
+    if examples:
+        notes.append(f"Retained {dense.sum():,} crowded seconds and {overlap.sum():,} possible overlaps. "
+                     f"Check the clock audit starting at original data row {examples[0]['first_row']:,}.")
+    offsets = np.arange(end) - np.repeat(runs, sizes)
+    step = rate_hz or np.repeat(sizes, sizes)
+    times += np.rint(offsets * 1e9 / step).astype(np.int64)[prior:prior + len(frame)]
+
+
 def _clock(frame, rate_hz, start, notes, indexed_clock=None):
     """Return integer nanoseconds, segment boundaries and descriptive source Hz."""
     if indexed_clock is not None:
@@ -474,29 +623,10 @@ def _clock(frame, rate_hz, start, notes, indexed_clock=None):
     boundary = (frame["animal_id"].ne(frame["animal_id"].shift()) |
                 frame["session"].ne(frame["session"].shift())).to_numpy()
     delta = np.diff(times, prepend=times[0])
-    if (times % 1_000_000_000 == 0).all() and ((delta == 0) & ~boundary).any():
-        # Whole-second DDMT clocks lack fractional timestamps. Use the
-        # observed count per second unless an explicit rate is supplied.
-        changes = np.flatnonzero((delta != 0) | boundary)
-        counts = np.diff(np.r_[changes, len(frame)])
-        prior, following = frame.attrs.get("edge_counts", (0, 0))
-        full_counts = counts.copy()
-        full_counts[0] += prior
-        full_counts[-1] += following
-        inferred = float(np.median(full_counts[1:-1])) if len(counts) >= 3 else None
-        if not rate_hz and (not inferred or inferred < 2):
-            raise ValueError("Whole-second clock. Specify the source sampling rate in Hz.")
-        nominal = rate_hz or inferred
-        if full_counts.max() > np.ceil(nominal * 1.2) or nominal > 1000:
-            raise ValueError("Too many rows per second. Check source Hz and separate animals or sessions.")
-        if rate_hz and full_counts.max() > np.ceil(rate_hz):
-            raise ValueError("More rows per second than the supplied Hz. Leave Hz blank to infer timing.")
-        offsets = np.arange(len(frame)) - np.repeat(changes, counts)
-        offsets[:counts[0]] += prior
-        step = rate_hz if rate_hz else np.repeat(full_counts, counts)
-        times += np.rint(offsets * 1e9 / step).astype(np.int64)
+    repeats = ((delta == 0) & ~boundary).any() or any(frame.attrs.get("edge_counts", ()))
+    if "timestamp" in frame and repeats and (times % 1_000_000_000 == 0).all():
+        _whole_seconds(frame, times, delta, boundary, start, rate_hz, notes)
         delta = np.diff(times, prepend=times[0])
-        notes.append("Approximate fractions reconstructed within whole seconds in source order.")
     # Find real gaps before estimating average rate. A single gap must not
     # trigger interpolation or change the rate of another recording.
     if boundary.sum() > MAX_SESSIONS:
@@ -531,7 +661,8 @@ def _clock(frame, rate_hz, start, notes, indexed_clock=None):
     return times, edges, average, median
 
 
-def _grid(frame, times, boundaries, force_10hz, notes):
+def _grid_shape(times, boundaries, force_10hz=False):
+    """Check session rates and count prepared samples without reading sensor channels."""
     sizes = np.diff(boundaries)
     duration = times[boundaries[1:] - 1] - times[boundaries[:-1]]
     rates = np.divide((sizes - 1) * 1e9, duration, out=np.zeros_like(duration, dtype=float), where=duration > 0)
@@ -542,8 +673,13 @@ def _grid(frame, times, boundaries, force_10hz, notes):
     convert = (sizes > 1) & ((rates < 9 - 1e-6) | (rates > 11 + 1e-6) | force_10hz)
     counts = np.where(convert, duration // TARGET_NS + 1, sizes)
     if counts.sum() > MAX_ROWS:
-        suggested = int(len(frame) * MAX_ROWS / counts.sum())
+        suggested = int(len(times) * MAX_ROWS / counts.sum())
         raise PartLimitError(f"Over {MAX_ROWS:,} rows after 10 Hz conversion. " + SPLIT_HELP, suggested)
+    return rates, convert, counts
+
+
+def _grid(frame, times, boundaries, force_10hz, notes):
+    rates, convert, counts = _grid_shape(times, boundaries, force_10hz)
     if counts.sum() * 750 > psutil.virtual_memory().available * .6:
         raise PartLimitError("Limited free RAM for the prepared samples. " + SPLIT_HELP)
     if (convert & (rates < 9)).any():
@@ -626,7 +762,8 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
         frame, kind = _binary_data(path, prefix, start_row, stop_row, thumb, notes)
     else:
         try:
-            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes, source_offset, event_used)
+            frame, header, col = _text_data(path, start_row, stop_row, paper_codes, notes, source_offset,
+                                            event_used, indexed=indexed_clock is not None)
         except (UnicodeError, csv.Error) as exc:
             raise ValueError("Cannot read delimited text. Use UTF-8, check quoting or export with DDMT.") from exc
     if "mag_x" in frame and not frame[MAG].to_numpy().any():
@@ -651,6 +788,7 @@ def load_recording(path, rate_hz=None, *, start_row=0, stop_row=None, paper_code
     result, action, converted = _grid(frame, times, boundaries, force_10hz, notes)
     return result, {
         **mapping, "source_rows": len(frame), "rows": len(result),
+        **({"clock_audit": frame.attrs["clock_audit"]} if "clock_audit" in frame.attrs else {}),
         "animals": result["animal_id"].unique().tolist(), "needs_id": needs_id,
         "sessions": len(boundaries) - 1,
         "start": result.timestamp.min().isoformat(), "end": result.timestamp.max().isoformat(),

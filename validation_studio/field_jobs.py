@@ -18,15 +18,26 @@ from .study_models import MODEL_IDS, ROOT as MODELS
 # Training retains a joint table of labelled feature windows. Inference
 # streams sections and writes results incrementally, regardless of duration.
 MAX_ROWS = 50_000_000
+# A batch may contain many split files, but each worker still handles at
+# most one job's worth of ranges at a time.
 MAX_RANGES = 2_048
+MAX_BATCH_RANGES = 65_536
 ID = re.compile("[a-f0-9]{32}")
+
+
+def _selected_clock(directory, info, first, last):
+    """Keep sample offsets and genuine breaks within a 1-based inclusive selection."""
+    from .field_timeline import read_clock
+    times, breaks = read_clock(directory, info)
+    offset = first - 1
+    return times[offset:last], breaks[(breaks > offset) & (breaks < last)] - offset, info["median_hz"]
 
 
 def selections(folder, ranges, *, inference=False):
     """Validate 1-based inclusive source row ranges before loading any tables."""
     if not 1 <= len(ranges) <= MAX_RANGES:
         raise ValueError(f"Select 1–{MAX_RANGES:,} recording ranges.")
-    seen, origins, result, total = {}, {}, [], 0
+    seen, origins, result, total, peak = {}, {}, [], 0, 0
     for entry in ranges:
         key = entry["source"]
         if not ID.fullmatch(key):
@@ -34,6 +45,9 @@ def selections(folder, ranges, *, inference=False):
         info = read_json(folder / key / "source.json")
         if not info:
             raise ValueError("A selected recording is unavailable. Import the source again.")
+        if info.get("deferred") and not inference:
+            raise ValueError(f"{info['name']} was indexed for inference only. "
+                             "Import the recording with full preparation for training or fine-tuning.")
         start, stop = entry["first"], entry.get("last") or info["source_rows"]
         if not (1 <= start <= stop <= info["source_rows"]):
             raise ValueError(f"{info['name']} has rows 1 to {info['source_rows']}. Check the selected range.")
@@ -52,7 +66,21 @@ def selections(folder, ranges, *, inference=False):
             raise ValueError("Two ranges overlap in the same recording. Keep each sample in one animal only.")
         previous.append((start_abs, stop_abs))
         related.append((start_abs, stop_abs, part))
-        total += int((stop - start + 1) * info["rows"] / info["source_rows"])
+        raw_rows = stop - start + 1
+        if info.get("deferred"):
+            # Check the actual requested slice. Parts may contain sessions
+            # at very different rates, including ones that need upsampling.
+            prepared = info["rows"]
+            if raw_rows < info["source_rows"]:
+                from .recordings import _grid_shape
+                times, breaks, _ = _selected_clock(folder / key, info, start, stop)
+                _, _, counts = _grid_shape(times, np.r_[0, breaks, raw_rows])
+                prepared = int(counts.sum())
+            total += prepared
+            peak = max(peak, raw_rows * 1400, prepared * 900)
+        else:
+            total += int(raw_rows * info["rows"] / info["source_rows"])
+            peak = max(peak, info["rows"] * 900)
         result.append({**entry, "last": stop, "input": info})
     if not inference and total > MAX_ROWS:
         raise ValueError(f"{total:,} rows selected. Select at most {MAX_ROWS:,} prepared samples "
@@ -63,39 +91,46 @@ def selections(folder, ranges, *, inference=False):
     if shutil.disk_usage(folder).free < expected:
         raise ValueError(f"Allow about {expected/1e9:.2f} GB of disk for the combined exports. "
                          "Free space or use a smaller selection.")
-    if max(item["input"]["rows"] for item in result) * 900 > psutil.virtual_memory().available * .6:
+    if peak > psutil.virtual_memory().available * .6:
         raise ValueError("Limited free RAM for a recording part. Close other applications and retry.")
     return result
 
 
-def frames(folder, ranges, log, training_labels=None, *, inference=False):
+def frames(folder, ranges, log, training_labels=None, *, inference=False, on_part=None):
     """Recompute each partial range directly from its original rows. Never join context across ranges, files or clock resets."""
     from .recordings import load_recording
     total = 0
     verified = set()
     for index, item in enumerate(ranges, 1):
         info = item["input"]
+        deferred = info.get("deferred", False)
+        if on_part:
+            on_part(index, info["name"])
         path = folder / item["source"] / "samples.parquet"
         try:
-            if path not in verified:
+            if deferred:
+                if not inference:
+                    raise ValueError("Import the recording with full preparation for training or fine-tuning.")
+                if not info.get("clock_sha256"):
+                    raise ValueError("Missing clock index. Import the recording again.")
+                log(f"{info['name']} · preparing sensor data for range {index:,}/{len(ranges):,} · "
+                    f"{item['last'] - item['first'] + 1:,} source rows")
+            elif path not in verified:
                 if digest(path) != info["table_sha256"]:
                     raise ValueError("A prepared table has changed. Re-import its source.")
                 verified.add(path)
-            if item["first"] == 1 and item["last"] == info["source_rows"]:
+            if not deferred and item["first"] == 1 and item["last"] == info["source_rows"]:
                 frame = pd.read_parquet(path)
                 audit = {k: info[k] for k in ("rate_hz", "median_hz", "sampling", "resampled_sessions",
                                              "source_rows", "rows", "start", "end", "warnings")}
             else:
                 # Split *before* interpolation, smoothing or anti-alias filtering.
                 raw = next(path.parent.glob("upload.*"))
-                if digest(raw) != info.get("raw_sha256", info["sha256"]):
+                if raw.is_symlink() or digest(raw) != info.get("raw_sha256", info["sha256"]):
                     raise ValueError("The original recording has changed. Import it again.")
                 clock = None
                 if info.get("clock_sha256"):
-                    from .field_timeline import read_clock
-                    times, breaks = read_clock(path.parent, info)
-                    a, b = item["first"] - 1, item["last"]
-                    clock = times[a:b], breaks[(breaks > a) & (breaks < b)] - a, info["median_hz"]
+                    clock = _selected_clock(path.parent, info, item["first"], item["last"])
                 frame, audit = load_recording(raw, rate_hz=info["declared_rate"],
                     start_row=info.get("local_start", info["source_start"]) + item["first"] - 1,
                     stop_row=info.get("local_start", info["source_start"]) + item["last"],
@@ -221,8 +256,11 @@ def execute(job):
             shutil.copyfile(source, out / "labels.csv")
             log(f"Using {config['labels']['name']} instead of embedded labels")
         inference = opts["mode"] == "inference"
+        def part_started(index, name):
+            status("running", block=index, recording=name)
+
         inputs = frames(base / "sources", config["ranges"], log, None if inference else annotations,
-                        inference=inference)
+                        inference=inference, on_part=part_started if inference else None)
         stream = sections(inputs, log, live=inference, training_labels=None if inference else annotations)
         result = run_field(stream, out, job=job, model_dir=model, log=log, annotations=annotations, **opts)
         if inference:

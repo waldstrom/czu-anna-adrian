@@ -24,6 +24,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
+from .field_benchmark import Benchmark
 from .field_jobs import ID, selections, trace
 from .field_queue import BatchQueue
 from .recording_parts import DISK_RESERVE, MAX_UPLOAD_BYTES as LIMIT, InsufficientSpace, prepare_parts
@@ -33,6 +34,7 @@ from .study_models import MODEL_IDS, ROOT as MODELS
 PROJECT = MODELS.parent
 EXAMPLES = PROJECT / "example_data"
 SAMPLE = EXAMPLES / "revision-dataset" / "032_DT1_3.txt"
+STREAM_ROWS = 200_000
 EXAMPLE_FILES = {"preview.json", "archive.json", "recordings.json", "explanation_revision_data.xlsx"}
 STUDY_FILES = {"overall.csv", "classes.csv", "animals.csv", "importance.csv", "pr.csv", "evaluation.json",
                "timings.csv", "comparisons.csv", "sampling.csv", "provenance.json", "paper_example.csv",
@@ -55,6 +57,7 @@ class TimeInterval(BaseModel):
 
 class Overview(TimeInterval):
     ranges: list[Range]
+    preview_signal: bool = False
     step: int = Field(ge=1000, le=31_536_000_000)
     vedba_source: Literal["calculated", "ddmt"] = "calculated"
 
@@ -188,6 +191,7 @@ class Desktop:
         self.importing = threading.Lock()
         self.import_status = {}
         self.queue = BatchQueue(self, Analysis)
+        self.benchmark = Benchmark(self)
 
     def check(self):
         with self.lock:
@@ -243,6 +247,7 @@ class Desktop:
 
     def launch(self, spec, *, batch_id=None, job_id=None):
         with self.lock:
+            self.benchmark.require_idle()
             self.queue.require_owner(batch_id)
             if self.check() and read_json(self.current / "status.json")["status"] == "completed":
                 # Results are committed before interpreter shutdown has finished.
@@ -317,6 +322,7 @@ def router(desktop):
         """Run the same preparation and provenance checks as a real local recording."""
         from .demo import create_demo
 
+        desktop.benchmark.require_idle()
         if not desktop.importing.acquire(blocking=False):
             raise HTTPException(409, "Wait for the current import to finish.")
         try:
@@ -405,6 +411,14 @@ def router(desktop):
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
 
+    @api.post("/calendar")
+    def source_calendar(ranges: list[Range]):
+        from .field_calendar import recording_calendar
+        try:
+            return recording_calendar(sources, ranges)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @api.post("/timeline/bounds")
     def source_bounds(ranges: list[Range]):
         from .field_timeline import recording_bounds
@@ -417,7 +431,8 @@ def router(desktop):
     def source_timeline(spec: Overview):
         from .field_timeline import recording_profile
         try:
-            return recording_profile(sources, spec.ranges, spec.start, spec.stop, spec.step, spec.vedba_source)
+            return recording_profile(sources, spec.ranges, spec.start, spec.stop, spec.step, spec.vedba_source,
+                                     preview_signal=spec.preview_signal)
         except (ValueError, OSError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -425,6 +440,7 @@ def router(desktop):
     async def upload(request: Request, name: str = "", sample: bool = False, rate: float | None = None,
                      paper: bool = False, thumb: bool = False, start: int = 0, stop: int | None = None,
                      collection: str = "", folder_ids: bool = False, study_id: str | None = None,
+                     stream: bool = False,
                      slice_offset: int | None = Query(None, ge=0, le=10**12),
                      slice_size: int | None = Query(None, ge=1, le=2**53 - 1),
                      slice_modified: int = Query(0, ge=0, le=2**53 - 1)):
@@ -451,6 +467,12 @@ def router(desktop):
             raise HTTPException(422, "Select a DDMT CSV, TXT, TSV or supported Wildbyte recording.")
         if not (0 <= start and (stop is None or start < stop)):
             raise HTTPException(422, "Choose a valid source row interval.")
+        read_part = prepare
+        deferred = stream and suffix not in {".raw", ".bin"}
+        if deferred:
+            from .field_stream import prepare_stream
+            read_part = prepare_stream
+        desktop.benchmark.require_idle()
         if not desktop.importing.acquire(blocking=False):
             raise HTTPException(409, "Another import is running. Wait for it to finish.")
         try:
@@ -477,7 +499,7 @@ def router(desktop):
                 else:
                     path = Path(temp) / ("upload" + suffix)
                     checksum = hashlib.sha256()
-                    with path.open("wb") as stream:
+                    with path.open("wb") as target:
                         async for block in request.stream():
                             # Recheck storage during long uploads, including
                             # chunked requests with no declared content length.
@@ -487,8 +509,9 @@ def router(desktop):
                             size += len(block)
                             check_size(size)
                             checksum.update(block)
-                            stream.write(block)
-                            desktop.import_status = {"bytes": size, "total_bytes": declared or None}
+                            target.write(block)
+                            desktop.import_status = {"bytes": size, "total_bytes": declared or None,
+                                                     "deferred": deferred}
                     if not size:
                         raise HTTPException(422, "Empty file. Select a recording with sensor observations.")
                     if declared and size != declared:
@@ -500,7 +523,9 @@ def router(desktop):
                 def report(source_path, *args, **kwargs):
                     if slice_offset is not None:
                         kwargs["source_offset"] = kwargs.get("source_offset", 0) + slice_offset
-                    info = prepare(source_path, *args, **kwargs)
+                    info = read_part(source_path, *args, **kwargs)
+                    if sample:
+                        info["example"] = True
                     if slice_offset is not None:
                         info["file_slice"] = dict(offset=slice_offset, original_bytes=slice_size,
                                                   modified_ms=slice_modified, transferred_bytes=size)
@@ -517,12 +542,13 @@ def router(desktop):
                     return info
 
                 def progress(status):
-                    desktop.import_status = status
+                    desktop.import_status = {**status, "deferred": deferred}
 
-                desktop.import_status = {"rows": 0}
+                progress({"rows": 0})
                 items = await run_in_threadpool(
                     prepare_parts, path, name, sources, rate, paper, start, stop, thumb, report,
-                    source_sha256=source_sha256, progress=progress)
+                    source_sha256=source_sha256, progress=progress,
+                    target_rows=STREAM_ROWS if deferred else None)
                 return items[0] if len(items) == 1 else {"parts": items}
         except InsufficientSpace as exc:
             raise HTTPException(507, f"{name}: {exc}") from exc
@@ -571,7 +597,9 @@ def router(desktop):
 
     @api.post("/batches")
     def queue(spec: Analysis):
-        return desktop.queue.create(spec)
+        with desktop.lock:
+            desktop.benchmark.require_idle()
+            return desktop.queue.create(spec)
 
     @api.get("/batches/{key}")
     def batch(key: str):
@@ -595,7 +623,9 @@ def router(desktop):
 
     @api.post("/batches/{key}/{action}")
     def change_batch(key: str, action: Literal["pause", "resume", "retry", "cancel"], item: int | None = None):
-        return desktop.queue.change(key, action, item)
+        with desktop.lock:
+            desktop.benchmark.require_idle()
+            return desktop.queue.change(key, action, item)
 
     @api.post("/jobs")
     def run(spec: Analysis):

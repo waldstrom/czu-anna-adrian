@@ -313,7 +313,7 @@ def test_flow(page, url):
         wait_for("k=>state.page===k", arg=key)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1"), key
     click("probe")
-    wait_for("state.hardware?.cuda_ready != null")
+    page.locator("#benchmark-panel[data-status=completed]").wait_for(timeout=330000)
     assert page.evaluate("state.hardware.benchmark_ms.cpu") > 0
     check_complete()
     print("PASS 20 model views, paper figure, mobile layout and hardware probe", flush=True)

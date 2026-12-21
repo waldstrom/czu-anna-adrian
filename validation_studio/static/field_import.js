@@ -5,6 +5,7 @@ const partName = (src) =>
 const sizeText = (bytes) =>
   bytes >= 1024 ** 3 ? fmt(bytes / 1024 ** 3) + " GiB" : fmt(bytes / 1024 ** 2) + " MiB";
 const filePath = (f) => f.webkitRelativePath || f.name;
+const streamableSelection = files => files.reduce((sum, file) => sum + file.size, 0) >= 32 * 1024 ** 2;
 
 // Preview the chosen file with the same reader that prepares the samples.
 // Only send the first text line or a bounded binary prefix, even for a folder.
@@ -17,6 +18,18 @@ async function readColumnMapping(file) {
   if (!binary && newline < 0 && file.size > bytes.length) throw Error("The header exceeds 64 KiB.");
   const limit = binary ? 1024 : newline < 0 ? bytes.length : newline + 1;
   return api("field/column-mapping?" + params, "POST", file.slice(0, limit), true);
+}
+
+function clockAudit(src) {
+  const a = src.clock_audit;
+  if (!a) return "";
+  return `<div class="mapping-note"><b>Whole-second timestamps</b> · Fractions reconstructed in source order
+    ${a.method === "observed_counts" ? "from the number of samples in each second" : "at the specified source rate"}.
+    Nominal ${fmt(a.nominal_hz)} Hz · maximum ${fmt(a.max_rows_per_second)} rows/s ·
+    ${fmt(a.dense_seconds)} dense seconds · ${fmt(a.overlap_seconds)} possible bookmark overlaps.
+    ${a.examples.length ? `<details><summary>Check original rows</summary>${a.examples.map(e =>
+      `<p>${esc(e.timestamp)} · ${esc(e.reason)} · ${fmt(e.rows)} samples · rows ${fmt(e.first_row)}–${fmt(e.last_row)}</p>`).join("")}</details>` : ""}
+    </div>`;
 }
 
 function mappingTable(src, context) {
@@ -40,10 +53,12 @@ function mappingTable(src, context) {
     count ? fmt(count) + " source columns" : "", fmt(ignored.length) + " ignored"];
   if (src.needs_thumb) detail.push("Confirm Thumb hardware");
   if (src.supplied_vedba)
-    detail.push(src.ddmt_available == null ? "DDMT VeDBA detected · values unchecked"
+    detail.push(src.deferred || src.ddmt_available == null ? "DDMT VeDBA detected · values unchecked"
       : src.ddmt_available ? "DDMT VeDBA available" : "DDMT VeDBA unusable");
   if (src.needs_id) detail.push("Confirm the animal ID");
   return `<div class="mapping-meta">${detail.filter(Boolean).map((s) => `<span>${esc(s)}</span>`).join("")}</div>
+    ${clockAudit(src)}
+    ${src.deferred ? '<p class="mapping-note">Clock indexed. Studio checks sensor values and computes features block by block during inference.</p>' : ""}
     <div class="mapping-scroll" tabindex="0" role="region" aria-label="Source fields and transformations">
       <table><thead><tr><th scope="col">#</th><th scope="col">Source field</th><th scope="col">Studio field</th>
       <th scope="col">Unit</th><th scope="col">Interpretation</th></tr></thead><tbody>${fields.join("")}</tbody></table>
@@ -107,7 +122,7 @@ function selectedSummary(list) {
   const files = new Set(list.map((s) => s.group_id || s.id));
   const rows = state.ranges.reduce((n, r) => n + r.last - r.first + 1, 0);
   return `<div class="source"><div class="file-icon">${icon("folder")}</div><div class="source-info">
-    <div><strong>${fmt(files.size)} recording${files.size === 1 ? "" : "s"}</strong><span class="tag">${fmt(list.length)} ranges</span></div>
+    <div><strong title="${esc(files.size === 1 ? list[0].name : "")}">${files.size === 1 ? esc(list[0].name) : fmt(files.size) + " recordings"}</strong></div>
     <small>${fmt(rows)} source rows · ${list.every((s) => s.has_mag) ? "Acc + Mag" : "Acc only available for all"}</small>
     <button class="text" data-action="ranges">Review data &amp; ranges ${icon("more")}</button></div></div>`;
 }
@@ -117,7 +132,7 @@ function importNote() {
   const ok = report.filter((r) => r.parts),
     skipped = report.length - ok.length;
   return `<div class="row import-note ${skipped ? "attention" : ""}">
-   <span>Last import · ${fmt(ok.length)} files · ${fmt(ok.reduce((n, r) => n + r.parts, 0))} parts · ${fmt(ok.reduce((n, r) => n + r.rows, 0))} prepared rows${skipped ? " · " + fmt(skipped) + " skipped" : ""}</span>
+   <span>Last import · ${fmt(ok.length)} file${ok.length === 1 ? "" : "s"} · ${fmt(ok.reduce((n, r) => n + r.source_rows, 0))} ${ok.some(r => r.deferred) ? "indexed" : "source"} rows${skipped ? " · " + fmt(skipped) + " skipped" : ""}</span>
    ${button("report", "Import report", "file", "text")}</div>`;
 }
 function importReport() {
@@ -125,7 +140,7 @@ function importReport() {
   const imported = state.lastImport.flatMap((r) => (r.source_ids || []).map((id) => sourcesById.get(id)));
   dialog(
     "Import report",
-    `<p>Only successfully prepared recordings were added. Reopen saved files from Run history. Check animal IDs before training.</p>
+    `<p>Only successfully imported recordings were added. Reopen saved files from Run history. Check animal IDs before training.</p>
     ${mappingAudit(imported, "report")}
     <div class="report-list">${state.lastImport
       .map(
@@ -150,6 +165,12 @@ function uploadPanel(testModel = null) {
   dialog(
     testModel ? "Test a local model" : "Import recordings",
     `<p>${testModel ? `Choose recordings from independent animals for model ${esc(testModel.slice(0, 7))}. These files replace the current selection. Add a new label CSV afterwards if needed.` : "Choose individual files or a folder with subfolders. Your recordings stay on this computer."}</p>
+  <div id="index-choice" hidden>
+    <div class="index-prompt"><button type="button" id="index-file" data-action="index-file">${icon("clock")}Choose dates first</button>
+      <div><strong hidden>Recommended for large files</strong><small>Read the calendar locally and import just the interval you need.</small></div>
+    </div>
+    <div id="index-picker"></div>
+  </div>
   <div class="import-layout"><div class="import-inputs">
   <div class="drop" id="drop">
     <b>Drop files here or select a folder</b>
@@ -162,7 +183,9 @@ function uploadPanel(testModel = null) {
     <input id="folder" hidden type="file" webkitdirectory multiple>
     <span id="chosen" role="status"></span>
   </div>
-  <p>Studio checks disk space and splits large files automatically. Select up to 1,024 files. Keep at least 1 GiB free beyond the space needed for local copies, tables and exports.</p>
+  <p>${testModel || ["inference","predict"].includes(state.page)
+    ? "Large text recordings open a calendar first. For the whole file, skip the scan and prepare sensor data in blocks as the model runs."
+    : "Studio checks disk space and splits large files automatically."} Select up to 1,024 files. Keep at least 1 GiB free beyond the space needed for local copies, tables and exports.</p>
   <label class="check" id="folder-choice" hidden><input type="checkbox" id="folder-ids">Use the immediate subfolder as the animal ID where the file has none</label>
   <label class="check"><input type="checkbox" id="paperCodes"> Interpret Marked event using the paper’s deer codes (0–8)</label>
   <details id="import-options"><summary>Source rate, row interval &amp; binary settings</summary>
@@ -176,19 +199,13 @@ function uploadPanel(testModel = null) {
     <p>Binary support is experimental. Use RS .raw, DDMT acceleration exports or Thumb SPA 32 GB.</p>
   </details>
   </div><div id="mapping-preview" hidden></div></div>
-  <div id="index-choice" hidden>
-    <div class="index-prompt"><button type="button" id="index-file" data-action="index-file">${icon("clock")}Choose time range first</button>
-      <div><strong hidden>Recommended for large files</strong><small>Prepare only the interval you need for inference.</small></div>
-    </div>
-    <div id="index-picker"></div>
-  </div>
   <div class="actions">${button("import", "Import files", "up", "primary run")}${state.scope === "study" ? button("sample", "Use paper example") : ""}</div>`,
   );
   $("#drop").testModel = testModel;
   const preview = $("#mapping-preview");
   let pending = 0;
   function setIndexChoice(enabled, size) {
-    const large = enabled && size > 128 * 1024 ** 2;
+    const large = enabled && size >= 32 * 1024 ** 2;
     $("#index-choice").hidden = !enabled;
     $("#index-choice strong").hidden = !large;
     $("#index-file").classList.toggle("primary", large);
@@ -206,7 +223,7 @@ function uploadPanel(testModel = null) {
       const info = await readColumnMapping(file);
       if (request !== pending || !body.isConnected) return;
       body.innerHTML = mappingTable(info, "preview");
-      if (!info.fields) setIndexChoice(false, file.size);
+      if (!info.fields && !fileTime) setIndexChoice(false, file.size);
     } catch (err) {
       if (request === pending && body.isConnected) body.textContent = err.message;
     }
@@ -253,9 +270,14 @@ function uploadPanel(testModel = null) {
     resetFileTime();
     $("#drop").selection = { files, allowed, total, message };
     const canIndex = (testModel || ["inference", "predict"].includes(state.page))
-      && allowed.length === 1 && /\.(csv|txt|tsv|col)$/i.test(allowed[0].name);
+      && !message && allowed.length > 0 && allowed.every(f => /\.(csv|txt|tsv|col)$/i.test(f.name));
     setIndexChoice(canIndex, total);
     previewMappings(message ? [] : allowed);
+    if (canIndex && (streamableSelection(allowed) || allowed.length > 1)
+        && Number($("#from").value || 1) === 1 && !$("#to").value) {
+      chooseFileTime().catch(error);
+      $("#index-choice").scrollIntoView({block: "start"});
+    }
   };
   for (const [selector, input] of [
     ["#pick-files", "#upload"],
@@ -302,7 +324,10 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
   const replaceDemo = !sample() && sources().some((s) => s.synthetic);
   if (studyTarget || testModel || replaceDemo) state.ranges = [];
   params.set("collection", crypto.randomUUID().replaceAll("-", ""));
-  const batch = { stop: false };
+  const inferenceImport = !studyTarget && (testModel || ["inference", "predict"].includes(state.page));
+  const large = inferenceImport && streamableSelection(selection.allowed);
+  const stream = file => large && /\.(csv|txt|tsv|col)$/i.test(file.name);
+  const batch = { stop: false, streaming: selection.allowed.some(stream) };
   state.importing = batch;
   $("#modal").close();
   $("#dialog-body").replaceChildren();
@@ -311,6 +336,7 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
   const report = selection.files
     .filter((f) => !supported.has(f))
     .map((f) => ({ path: filePath(f), detail: "Unsupported format or hidden file." }));
+  report.push(...(selection.skipped || []));
   const queue = selection.allowed;
   if (queue[0].webkitRelativePath)
     queue.sort((a, b) => filePath(a).localeCompare(filePath(b), undefined, { numeric: true }));
@@ -327,7 +353,7 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
   let current = 0;
   const update = (detail = "", fraction = null) => {
     if (state.importing !== batch || current >= queue.length) return;
-    status.innerHTML = `<div class="row"><strong>${batch.stop ? "Stopping after this file" : "Preparing " + fmt(current + 1) + " of " + fmt(queue.length)} · ${esc(filePath(queue[current]))}</strong>
+    status.innerHTML = `<div class="row"><strong>${batch.stop ? "Stopping after this file" : (stream(queue[current]) ? "Indexing " : "Preparing ") + fmt(current + 1) + " of " + fmt(queue.length)} · ${esc(filePath(queue[current]))}</strong>
       ${batch.stop ? "" : button("cancel-import", "Stop after file", "x", "text")}</div>
       <progress aria-label="Current import stage" ${fraction == null ? "" : `max="1" value="${fraction}"`}></progress><small>${esc(detail)}</small>`;
   };
@@ -346,8 +372,8 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
       else if (status.indexed_bytes != null)
         stage("Indexing rows", status.indexed_bytes, status.total_bytes, sizeText);
       else if (status.total_rows)
-        stage(`Preparing · ${fmt(status.parts)} parts complete`, status.rows, status.total_rows, fmt);
-      else update("Reading samples and computing VeDBA…");
+        stage(`${stream(queue[ix]) ? "Reading timestamps" : "Preparing"} · ${fmt(status.parts)} parts complete`, status.rows, status.total_rows, fmt);
+      else update(stream(queue[ix]) ? "Indexing time and recording boundaries…" : "Reading samples and computing VeDBA…");
     } catch {
       /* The upload request reports any connection error. */
     } finally {
@@ -365,11 +391,14 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
         continue;
       }
       update();
-      if (studyTarget) params.set("study_id", file.studyId);
-      else params.set("name", path);
+      const fileParams = new URLSearchParams(params);
+      if (stream(file)) fileParams.set("stream", "true");
+      if (studyTarget) fileParams.set("study_id", file.studyId);
+      else fileParams.set("name", path);
+      for (const [key, value] of Object.entries(file.sliceMeta || {})) fileParams.set(key, value);
       try {
         if (!file.size) throw Error("Empty recording.");
-        const received = await api("field/sources?" + params, "POST", studyTarget ? undefined : file, true);
+        const received = await api("field/sources?" + fileParams, "POST", studyTarget ? undefined : file, true);
         const parts = received.parts || [received];
         if (
           parts.some((s) =>
@@ -395,12 +424,15 @@ async function prepareQueue(selection, params, studyTarget = null, testModel = n
           path,
           parts: parts.length,
           rows,
+          source_rows: parts.reduce((n, s) => n + s.source_rows, 0),
           detail,
           source_ids: parts.map((s) => s.id),
           sha256: parts[0].sha256,
+          deferred: parts.some(s => s.deferred),
+          clock_audits: parts.filter(s => s.clock_audit).map(s => ({ part: s.part_index, ...s.clock_audit })),
           column_profiles: mappingProfiles(parts),
         });
-        log(`${path} · ${parts.length} parts · ${fmt(rows)} prepared rows · ${detail}`);
+        log(`${path} · ${parts.length} parts · ${fmt(rows)} ${parts[0].deferred ? "indexed" : "prepared"} rows · ${detail}`);
       } catch (err) {
         report.push({ path, detail: err.message });
         log(`${path} · ${err.message}`);
