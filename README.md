@@ -105,6 +105,8 @@ Anna Pilská<sup>1*</sup>, Miloš Ježek<sup>1</sup>, Astrid Olejarz<sup>1</sup>
 
 ## License
 
-The [Deer Studio Scientific Use License 1.0](LICENSE) grants free, unlimited scientific use of the software and bundled model packages. Modified versions offered over a network must make their corresponding source available to users. Commercial use, including commercial SaaS, is reserved to Adrian F. Meyer and Anna Pilská and requires a separate written agreement with both.
+The [Deer Studio Scientific Use License 1.0](LICENSE) allows **free, unlimited scientific use** of the software, documentation, four model packages and [bundled datasets](example_data/README.md). The same terms apply when you use the data on their own, including for training and evaluating models.
 
-This is a custom source-available license. Earlier MIT permissions remain in force for copies already licensed that way. Study recordings, annotations, research tables, figures and third-party materials have separate rights. Check permissions before sharing them.
+**Commercial use**, including commercial SaaS and training commercial models on the data, is reserved to Adrian F. Meyer and Anna Pilská. Anyone else needs a separate written license from both.
+
+When sharing covered material, include the license, identify changes and provide the corresponding source. For data, share the records in editable, machine-readable form with the metadata needed to interpret them. If you serve a modified version over a network, offer its source to users. Your own recordings and independent research outputs remain yours. Standalone research figures and third-party materials are outside this grant.

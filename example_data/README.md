@@ -2,7 +2,9 @@
 
 The [15 original DDMT exports](revision-dataset/) and [event codebook](explanation_revision_data.xlsx) are the complete source data for the paper’s FULL cross-validation run. The files are included in both the Git repository and its ZIP download. You can inspect the results, verify the inputs and prepare the recordings in a single download.
 
-The software [license](../LICENSE) excludes these research data. Confirm the applicable permissions before reusing or distributing the recordings or annotations.
+The [Deer Studio Scientific Use License 1.0](../LICENSE) allows free, unlimited scientific use of these recordings, annotations, event codes, metadata and historical datasets, including use outside Deer Studio. Commercial use, including commercial SaaS and training commercial models, is reserved to Adrian F. Meyer and Anna Pilská. Anyone else needs written permission from both.
+
+When sharing a dataset or an extract, include the license and notices, document changes and dates, and provide the data in editable, machine-readable form with the metadata needed to interpret them. Please [cite the study](../CITATION.cff).
 
 ## Find a deer
 

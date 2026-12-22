@@ -306,7 +306,7 @@ function paper() {
      <h2>Cite this work${fieldHelp("citation", "citation and use")}</h2>
      <p><b>Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach</b></p>
      <p>Anna Pilská, Miloš Ježek, Astrid Olejarz, Václav Silovský, Mark Holton, Rory Wilson, Luděk Bartoš, Jitka Bartošová and Adrian F. Meyer. Manuscript in preparation (2026).</p>
-     <p>Scientific use is free. Commercial use, including hosted services, requires a separate license from Adrian F. Meyer and Anna Pilská.</p>
+     <p>Scientific use of the software, models and bundled datasets is free and unlimited. Commercial use, including commercial SaaS, is reserved to Adrian F. Meyer and Anna Pilská. Anyone else needs written permission from both.</p>
      <div class="downloads">${studyLink("CITATION.cff", "Citation & affiliations")}${studyLink("LICENSE", "License terms")}</div>
    </section>`;
 }
@@ -331,7 +331,8 @@ async function studySources() {
     </div>`,
       )
       .join("")}</div>
-    <div class="downloads">${studyLink("recordings.json", "File inventory")}${studyLink("archive.json", "SHA-256")}${studyLink("explanation_revision_data.xlsx", "Event codes")}</div>
+    <p class="note">These recordings and annotations are free for unlimited scientific use, including outside Deer Studio. Commercial use requires a separate license from Adrian F. Meyer and Anna Pilská.</p>
+    <div class="downloads">${studyLink("LICENSE", "License terms")}${studyLink("recordings.json", "File inventory")}${studyLink("archive.json", "SHA-256")}${studyLink("explanation_revision_data.xlsx", "Event codes")}</div>
     <p class="note">Preparation replaces the current selection. Saved runs stay available. Training uses local settings. The original nested cross-validation results are available in Paper Example.</p>
     <div class="actions"><button id="study-inference">${icon("wave")}Open in Inference</button>
     <button class="primary" id="study-training">${icon("layers")}Prepare for Training</button></div>`,

@@ -7,26 +7,29 @@ Adrian F. Meyer and Anna Pilská
 
 1. Scope
 
-This license covers the Deer Studio software, its documentation and the four
-bundled model packages (model.json and model.ubj), to the extent the rights
-holders can license them. "Software" includes modified versions of those
-materials. This is a custom source-available license.
+This custom source-available license applies equally to the Deer Studio
+software, documentation, four bundled model packages and bundled datasets.
+These items and their modified versions are the "Materials".
 
-Study recordings, annotations, the event workbook, historical archives,
-research tables, figures and third-party materials are outside this grant.
-Obtain any permissions required for those materials separately. Dependencies
-are governed by their own licenses. Nothing here changes rights already
-granted for an earlier copy under another license, including the MIT License.
+The bundled datasets include the recordings, annotations, event workbook,
+metadata and historical archives in example_data/ and the study tables,
+predictions and other machine-readable results in models/. The same terms
+apply to extracts and to datasets used independently of Deer Studio.
+
+The grant covers copyright and applicable database rights to the extent
+the rights holders can license them. It does not restrict uses already
+permitted by law. Standalone research figures and third-party materials
+are outside this grant. Dependencies retain their own licenses.
 
 2. Scientific use
 
 Subject to the conditions below, the rights holders grant everyone a
 worldwide, royalty-free, nonexclusive license for the duration of the
-applicable rights to use, run, study, copy, modify and share the Software
-for scientific research, teaching, replication, peer assessment and other
-noncommercial purposes. There are no limits on users, installations, sites,
-records, analyses, computing capacity or duration. Registration and prior
-approval are unnecessary for these uses.
+applicable rights to use, run, study, copy, extract, reuse, modify and
+share the Materials for scientific research, teaching, replication, peer
+assessment and other noncommercial purposes. There are no limits on users,
+installations, sites, records, analyses, computing capacity or duration.
+Registration and prior approval are unnecessary for these uses.
 
 Scientific work includes training and evaluating models, testing hypotheses,
 collaborating across institutions, and publishing results, including in
@@ -36,39 +39,45 @@ purpose does not authorize a commercial product or service under section 3.
 
 3. Commercial rights
 
-Commercial use of the Software is reserved to Adrian F. Meyer and Anna
-Pilská. Any other person or organization must obtain a separate written
+Commercial use of any of the Materials is reserved to Adrian F. Meyer and
+Anna Pilská. Any other person or organization must obtain a separate written
 commercial license from both of them before such use. This includes selling
-or renting the Software, incorporating it into a commercial product,
-providing paid analysis or consulting with it, using it in commercial
-operations, or offering it through a commercial hosted service, API,
-software as a service (SaaS) or managed platform. This applies to original
-and modified versions, including free tiers of commercial offerings.
-Sharing source code does not confer commercial rights.
+or renting the Materials, incorporating them into a commercial product,
+training a commercial model on the bundled datasets, providing paid analysis
+or consulting with the Materials, using them in commercial operations, or
+offering them through a commercial hosted service, API, software as a
+service (SaaS) or managed platform. This applies to original and modified
+versions, including free tiers of commercial offerings. Sharing source
+code or data does not confer commercial rights.
 
 4. Sharing and network access
 
-When distributing the Software, preserve the copyright and license notices,
-include this license and identify any changes and their dates. Offer every
-recipient the complete corresponding source at no charge under these same
-terms, without additional restrictions. Provide the source with each copy
-or a working download link for the exact version distributed.
+When distributing any of the Materials, preserve the copyright and license
+notices, include this license and identify any changes and their dates.
+Offer every recipient the complete corresponding source of the Materials
+you distribute at no charge under these same terms, without additional
+restrictions. Provide the source with each copy or a working download
+link for the exact version distributed.
 
-If you operate a modified version for users over a network, prominently
-offer those users a free download of its complete corresponding source
-through the service for as long as it is available. A research group may
-host the Software for noncommercial scientific use under these terms.
+If you operate a modified version of the Materials for users over a network,
+prominently offer those users a free download of its complete corresponding
+source through the service for as long as it is available. A research group
+may host the Materials for noncommercial scientific use under these terms.
 
-Corresponding source means the preferred editable form of the covered
-Software and changes, including the scripts and instructions needed to
-build, install and run that version. It excludes independent dependencies,
-credentials, private recordings, personal data and research outputs.
+Corresponding source means the preferred editable form of the Materials
+and changes, including the scripts and instructions needed to build,
+install and run that version. For datasets, supply the data you share in
+editable, machine-readable form with the metadata needed to interpret
+them. For an extract, this obligation applies to the extract. It does
+not require disclosure of unrelated data, independent dependencies,
+credentials, private recordings, personal data or independent research
+outputs.
 
 5. Research outputs and attribution
 
-This license claims no ownership of your inputs, predictions, trained
-models or publications. Output does not become subject to this license
-solely through use of the Software. Redistributing covered components
+This license claims no ownership of your own inputs, predictions, trained
+models or publications. Outputs do not become subject to this license
+solely through use of the Materials. Redistributing covered components
 within an output remains subject to sections 3 and 4. Please cite the study
 and identify the software version using CITATION.cff. Citation is requested
 as a scientific courtesy and is not a condition of the grant.
@@ -79,8 +88,8 @@ The permissions in this license terminate on breach and are reinstated
 when the breach is remedied within 30 days of notice. Compliant recipients
 retain their own permissions. No trademark rights or endorsement are granted.
 
-The Software is provided as is, without warranties of accuracy, fitness for
-a particular purpose, merchantability or noninfringement. You are responsible
-for validating results and for compliance with data and animal research
-requirements. To the extent permitted by law, the rights holders and
-contributors are not liable for losses or damages arising from its use.
+The Materials are provided as is, without warranties of accuracy, fitness
+for a particular purpose, merchantability or noninfringement. You are
+responsible for validating results and for compliance with data and animal
+research requirements. To the extent permitted by law, the rights holders
+and contributors are not liable for losses or damages arising from their use.

@@ -1,6 +1,6 @@
 # Deer Studio documentation
 
-[Back to Deer Studio](../README.md) · [Changes by version](../CHANGELOG.md) · [Study citation](../CITATION.cff) · [Software license](../LICENSE)
+[Back to Deer Studio](../README.md) · [Changes by version](../CHANGELOG.md) · [Study citation](../CITATION.cff) · [Software and dataset license](../LICENSE)
 
 | I want to… | Start with |
 | --- | --- |
@@ -23,4 +23,4 @@ Hover over a setting or move to it with Tab for a short explanation. Select a ci
 
 Keep the unmodified logger exports and annotation records outside the installation directory. Record the app version, operating system and settings. Archive the run’s `analysis.json`, `provenance.json`, `feature_definitions.csv` and the tables used in your analysis. Keep both model files together. For resumable work, [back up the whole workspace](install.md#data-and-upgrades).
 
-The study package separates original inputs, deployment fits and independent test predictions. The [results guide](full-cv.md) explains the distinction. Check permissions and remove sensitive file paths and identifiers before sharing any material.
+The study package separates original inputs, deployment fits and independent test predictions. The [results guide](full-cv.md) explains the distinction. When sharing bundled data, follow the [license](../LICENSE) and include the relevant metadata. Check permissions for your own inputs and remove sensitive file paths and identifiers before sharing.

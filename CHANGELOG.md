@@ -13,7 +13,7 @@ These milestones follow the versions recorded in the source. Several releases sh
 - [Run inference in blocks](docs/field-engine.md#resource-use), select intervals and inspect daily activity. [Batch processing](docs/field-engine.md#batch-inference) supports pause, resume, retry and bulk downloads. Inference history reopens completed runs and their DDMT ethograms.
 - [Benchmark](docs/field-engine.md#workflow-benchmark) preparation, feature extraction, predictions, exports and a 200-round fit. The benchmark handles Windows text line endings without modifying the original recording.
 - The [study verifier](scripts/verify_results.py) checks all 300 held-out timelines against the released tables using standard Python. The accompanying citation includes the nine study authors and five affiliations.
-- [Scientific Use License 1.0](LICENSE) provides free scientific use and reserves commercial licensing, including SaaS. It applies to this distribution under the terms stated there.
+- [Scientific Use License 1.0](LICENSE) allows free, unlimited scientific use of the software, documentation, model packages and bundled datasets. Commercial use, including commercial SaaS, is reserved to Adrian F. Meyer and Anna Pilská.
 
 **Upgrading** – back up the workspace before replacing the application. Existing Deer Studio recordings and runs can be reused. For a fresh checkout, point `--data-dir` at the directory containing `field`. Use the original software version if you still need to complete a historical experiment. No workspace migration deletes files.
 
