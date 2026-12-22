@@ -27,6 +27,8 @@ These fits use all 103,135 eligible one-second windows from seven study animals.
 
 The [Motion dictionary](../docs/continuous-context-feature-definitions.csv) and [Relative posture dictionary](../docs/posture-feature-definitions.csv) list the exact predictors in model order for the six- and seven-class versions. The two other dictionaries describe the [raw motion](../docs/raw-motion-feature-definitions.csv) and [104-feature context](../docs/multitemporal-feature-definitions.csv) experiments. Those variants are separate from the four fitted packages.
 
+The [TreeSHAP report](sensor_shap.json) gives each predictor’s mean absolute contribution to each class score for the four final fits. [Explore the charts and download tables](../docs/full-cv.md#feature-importance-by-behaviour) to compare sensors, feature families and window widths. For the change in macro F1 when predictors were shuffled on held-out animals, use [permutation importance](importance.csv).
+
 Run `python scripts/verify_results.py` in the project root to check the held-out timelines and scores using standard Python. To check the fitted weights, run `python -m pytest tests/test_study_models.py` in the [test environment](../docs/testing.md).
 
 The [Deer Studio Scientific Use License 1.0](../LICENSE) covers all four model packages, the study tables, predictions and other machine-readable results, and the [bundled datasets](../example_data/README.md). Scientific use is free and unlimited. Commercial use, including commercial SaaS, is reserved to Adrian F. Meyer and Anna Pilská. Anyone else needs written permission from both. Standalone research figures are excluded.

@@ -59,6 +59,7 @@ function paperRows(task) {
 }
 
 function handlePaperChange(el) {
+  if (el.closest(".sensor-shap")) return handleImportanceChange(el);
   if (!el.id.startsWith("paper-")) return false;
   const m = currentStudy(state.paperId);
   switch (el.id) {
@@ -101,10 +102,13 @@ function handlePaperAction(action) {
     $(`[data-action="${action}"]`).focus({ preventScroll: true });
   } else if (action === "sensor-focus") {
     $(".sensor-shap")?.scrollIntoView({ block: "start" });
-    $(".sensor-shap .sensor-plot")?.focus({ preventScroll: true });
+    $("#importance-group")?.focus({ preventScroll: true });
   } else if (action === "paper-reset") {
     Object.assign(state, {
       paperId: paperPickID,
+      importanceGroup: "source",
+      importanceStyle: "bars",
+      importanceClass: 0,
       paperMetric: "macro_f1",
       paperAlgorithm: "all",
       paperSort: "mean",
@@ -170,7 +174,7 @@ function studyGrid(m) {
       <tbody>${rows}</tbody>
     </table></div>
     <p class="note">${peers.length === 1 ? "The study tested one Random Forest comparator per class definition." : `Highest mean ${metric === "macro_f1" ? "macro F1" : "accuracy"} among the models shown · ${esc(shortName(top))} (${pct(score(top))}).`} ${m.classes.length === 6 ? "Fast locomotion combines Running and Trotting." : "Running and Trotting are scored separately."} Select a model name to inspect its recordings.</p>
-    <div class="downloads">${m.packaged && validSensorFit(m, sensorData?.models?.[m.id]) ? button("sensor-focus", "Sensor importance", "wave") : ""}${studyLink("animals.csv", "Animal scores")}${studyLink("overall.csv", "All 20 models")}${studyLink("comparisons.csv", "Paired comparisons")}</div>
+    <div class="downloads">${m.packaged && validSensorFit(m, sensorData?.models?.[m.id]) ? button("sensor-focus", "Feature importance", "wave") : ""}${studyLink("animals.csv", "Animal scores")}${studyLink("overall.csv", "All 20 models")}${studyLink("comparisons.csv", "Paired comparisons")}</div>
   </section>`;
 }
 function paperTimeline(s, m) {
@@ -434,164 +438,4 @@ function studyTraining() {
     <div class="downloads"><a class="download" href="/api/field/models/${esc(m.id)}" download="${esc(m.id)}.json">${icon("down")}Training settings &amp; predictors</a>
       ${studyLink("provenance.json", "Study provenance")}</div>
   </section>`;
-}
-
-// This separate asset describes the all-deer fits. The held-out importance
-// table contains macro-F1 drops and cannot recover class-specific SHAP values.
-const sensorInk = ["#1f77b4", "#ff7f0e", "#2ca02c"];
-let sensorData, sensorLoading = false, sensorError;
-async function loadSensorData() {
-  sensorLoading = true;
-  try {
-    const data = await api("field/study/sensor_shap.json");
-    if (data.run_id !== state.study.run_id || data.input_sha256 !== state.study.input_sha256 ||
-        data.families.join("|") !== "Accelerometer|Magnetometer|VeDBA" ||
-        data.animals !== state.study.animals || !data.per_animal || data.windows !== data.animals * data.per_animal)
-      throw Error("Sensor attributions do not match the study. Restore the matching report.");
-    sensorData = data;
-  } catch (e) {
-    sensorError = e.message;
-    log(e.message);
-  } finally {
-    sensorLoading = false;
-    if (state.page === "paper") render();
-  }
-}
-
-function validSensorFit(model, fit) {
-  return fit?.classes?.length === model.classes.length &&
-    fit.feature_counts?.length === sensorInk.length &&
-    fit.feature_counts.every((count) => Number.isInteger(count) && count >= 0) &&
-    (fit.feature_counts[1] > 0) === model.mag &&
-    fit.classes.every((row, i) =>
-      row.label === model.classes[i].label && row.mean_abs?.length === sensorInk.length &&
-      row.mean_abs.every((n, j) => Number.isFinite(n) && n >= 0 && (fit.feature_counts[j] || n === 0)) &&
-      Number.isFinite(row.total) &&
-      Math.abs(row.mean_abs.reduce((a, b) => a + b, 0) - row.total) < 1e-6 &&
-      (row.total === 0 ? row.percent === null :
-        row.percent?.length === sensorInk.length &&
-        row.percent.every((v, j) => Number.isFinite(v) && v >= 0 && Math.abs(v - 100 * row.mean_abs[j] / row.total) < 1e-4))
-    );
-}
-
-function sensorSvg(model, fit) {
-  const { families, windows, animals } = sensorData;
-  const pitch = 784 / fit.classes.length;
-  const width = pitch * 0.64;
-  const legend = families.flatMap((family, i) => fit.feature_counts[i] ? [{ family, i }] : []);
-  const subtitle = esc(labelFor(model)) + " · Fit on all " + animals + " deer · TreeSHAP · " + fmt(windows) + " sampled seconds";
-  const bars = fit.classes.map((row, j) => {
-    const x = 86 + (j + .5) * pitch;
-    const label = row.label.split(" ").map((word, line) =>
-      `<tspan x="${x}" y="${463 + 19 * line}">${esc(word)}</tspan>`).join("");
-    let y = 438;
-    const segments = row.percent ? row.percent.map((pct, i) => {
-      if (!pct) return "";
-      const height = 3.3 * pct;
-      y -= height;
-      return `<g><title>${esc(row.label)} · ${families[i]} · ${pct.toFixed(2)}%</title>
-        <rect x="${x - width / 2}" y="${y}" width="${width}" height="${height}" fill="${sensorInk[i]}"/>
-        ${height > 17 ? `<text x="${x}" y="${y + height / 2 + 5}" font-size="15" font-weight="bold" fill="${i ? "#101010" : "#fff"}">${pct.toFixed(1)}%</text>` : ""}</g>`;
-    }).join("") : `<text x="${x}" y="273">N/A</text>`;
-    return `${segments}<text font-size="16">${label}</text>`;
-  }).join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="532" viewBox="0 0 900 532" role="img"
-    aria-label="Normalised sensor-wise feature importance by behaviour class for ${esc(labelFor(model))}"
-    font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#182322" font-size="16">
-    <title>Normalised sensor-wise feature importance per behaviour class</title>
-    <desc>Each bar shows relative contributions to one XGBoost output of the all-deer fit. Values use mean absolute TreeSHAP contributions without the bias. VeDBA is derived from acceleration.</desc>
-    <rect width="900" height="532" fill="#fff"/>
-    <text x="450" y="31" font-size="22" font-weight="bold">Normalised sensor-wise feature importance per behaviour class</text>
-    <text x="450" y="56" fill="#445955">${subtitle}</text>
-    ${legend.map(({ family, i }, n) => {
-      const x = 450 + (n - (legend.length - 1) / 2) * 180 - (family === "VeDBA" ? 40 : 65);
-      return `<rect x="${x}" y="75" width="15" height="15" fill="${sensorInk[i]}"/>
-        <text text-anchor="start" x="${x + 22}" y="88">${family}</text>`;
-    }).join("")}
-    ${[0, 20, 40, 60, 80, 100].map((tick) =>
-      `<path d="M86 ${438 - tick * 3.3}h784" stroke="#d2dada"/>
-       <text text-anchor="end" x="74" y="${443 - tick * 3.3}">${tick}</text>`).join("")}
-    <text transform="translate(25 273) rotate(-90)" font-size="17">Relative feature importance (%)</text>
-    ${bars}
-    <path d="M86 108v330h784" stroke="#222" fill="none"/>
-    <text x="478" y="516" font-size="17">Behaviour class</text>
-  </svg>`;
-}
-
-// Narrow cards use the same shares in horizontal stacks so every class and
-// value is visible without panning. Exports always use the full figure layout.
-function compactSensorChart(fit) {
-  const families = sensorData.families;
-  const swatch = (i) => `<i class="dot" style="background:${sensorInk[i]}"></i>`;
-  const legend = families.map((name, i) => fit.feature_counts[i] ? `<span>${swatch(i)}${name}</span>` : "").join("");
-  const rows = fit.classes.map(({ label, percent }) => {
-    if (!percent) return `<div>${esc(label)} · N/A</div>`;
-    const shares = percent.map((v, i) => fit.feature_counts[i] ?
-      `<span role="img" aria-label="${families[i]} ${v.toFixed(2)}%">${swatch(i)}${v.toFixed(1)}%</span>` : "").join("");
-    const bar = percent.map((v, i) => `<i style="background:${sensorInk[i]};flex:${v}"></i>`).join("");
-    return `<div class="row"><strong>${esc(label)}</strong>${shares}</div><div class="stack" aria-hidden="true">${bar}</div>`;
-  }).join("");
-  return `<div class="sensor-compact"><div class="legend">${legend}</div>${rows}</div>`;
-}
-
-function sensorChart(model) {
-  if (!model.packaged)
-    return '<p class="note">Sensor importance by class is available for the four pre-trained XGBoost models. Choose Motion with both sensors or Relative posture with acceleration only to see the chart.</p>';
-  if (!sensorData) {
-    if (sensorError) return `<p role="alert" class="note">Sensor figure unavailable. ${esc(sensorError)}</p>`;
-    if (!sensorLoading) loadSensorData();
-    return '<p role="status">Loading sensor importance by behaviour…</p>';
-  }
-  const fit = sensorData.models?.[model.id];
-  if (!validSensorFit(model, fit)) return '<p class="note">No matching sensor report for this model.</p>';
-  return `<section class="panel sensor-shap" data-fit="${esc(model.id)}">
-    <div class="row"><div><span class="smallcap">Final fit · TreeSHAP</span>
-      <h2>Sensor importance by behaviour${fieldHelp("sensors", "Sensor importance by behaviour")}</h2></div><span class="tag">${esc(labelFor(model))}</span></div>
-    <p>Each bar shows how the feature families contribute to one class score in the model fitted on all ${sensorData.animals} deer. Every class uses the same ${fmt(sensorData.windows)} labelled seconds, ${fmt(sensorData.per_animal)} per deer. See the animal holdouts for performance on unseen deer.</p>
-    <div class="sensor-plot" role="region" aria-label="Sensor contribution chart" tabindex="0">${sensorSvg(model, fit)}</div>
-    ${compactSensorChart(fit)}
-    <div class="downloads">${button("sensor-svg", "Figure SVG", "down")}${button("sensor-png", "Figure PNG", "down")}
-      ${button("sensor-csv", "Values CSV", "down")}${studyLink("sensor_shap.json", "All fits & sample")}</div>
-    <details><summary>Values and calculation</summary>
-      ${table(["Behaviour", ...sensorData.families.map((name, i) => esc(name) + " (" + fit.feature_counts[i] + " features)")],
-        fit.classes.map((row) => [esc(row.label), ...row.mean_abs.map((v, i) =>
-          !fit.feature_counts[i] ? "Excluded" : (row.percent ? row.percent[i].toFixed(2) + "%" : "Undefined") + " · " + v.toPrecision(5))]))}
-      <p>Each entry shows the share and the sum of mean absolute TreeSHAP values on the class margin scale. We exclude the bias, group posture with acceleration and show VeDBA separately because it is derived from acceleration. Shares divide each sum by the total for that output. A zero total has no defined shares.</p>
-      <p>Feature counts and correlations influence these shares. Use the sensor comparisons to assess what happens when a model is retrained without magnetic axes.</p>
-    </details>
-  </section>`;
-}
-
-async function exportSensorPng(svg, name) {
-  const img = new Image();
-  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-  await img.decode();
-  const canvas = document.createElement("canvas");
-  canvas.width = 3600;
-  canvas.height = 2128;
-  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!blob) throw Error("PNG export failed. Try the SVG figure.");
-  downloadLocal(name + ".png", blob, "image/png");
-}
-
-function handleSensorDownload(action) {
-  if (!["sensor-svg", "sensor-png", "sensor-csv"].includes(action)) return false;
-  const id = $(".sensor-shap")?.dataset.fit;
-  const model = currentStudy(id), fit = sensorData?.models?.[id];
-  if (!model || !validSensorFit(model, fit)) throw Error("Choose a packaged study model first.");
-  const name = id + "-sensor-shap";
-  if (action === "sensor-csv") {
-    const columns = "model,fit,behaviour,sensor,features,mean_abs_shap_sum,total_mean_abs_shap,percent,windows,windows_per_deer,seed,model_sha256,sample_sha256";
-    const rows = fit.classes.flatMap((row) => sensorData.families.map((family, i) =>
-      [id, "all_deer", row.label, family, fit.feature_counts[i], row.mean_abs[i], row.total,
-        row.percent?.[i] ?? "", sensorData.windows, sensorData.per_animal, sensorData.seed, fit.sha256,
-        sensorData.sample_sha256].join(",")));
-    downloadLocal(name + ".csv", [columns, ...rows].join("\r\n") + "\r\n", "text/csv");
-  } else {
-    const svg = sensorSvg(model, fit);
-    if (action === "sensor-svg") downloadLocal(name + ".svg", svg, "image/svg+xml");
-    else exportSensorPng(svg, name).catch(error);
-  }
-  return true;
 }
