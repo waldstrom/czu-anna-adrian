@@ -63,13 +63,72 @@ For six classes, moving from local one-second features to centred context raised
 
 In the figure, permuting the 10-second interquartile range of acceleration magnitude reduced macro F1 by an average of 7.23 percentage points. The [importance table](../models/importance.csv) records signed drops as fractions. Multiply by 100 for percentage points. Each individual feature was shuffled three times in each held-out fold on a fixed sample of up to 5,000 windows. We average the three drops within a fold, then report the mean and sample SD across the seven folds. Sensor-family and context-scale permutations jointly shuffle groups of columns. These effects can overlap. Correlated predictors can compensate for each other, and permutations can disrupt natural time patterns. Interpret the results as model dependence, without a causal interpretation.
 
-## Sensor contributions by behaviour
+<a id="sensor-contributions-by-behaviour"></a>
 
-In **Paper Example**, choose **Sensor importance** below the animal holdouts. The figure follows the selected study model. Motion includes both sensors and Relative posture uses acceleration alone. Both are available with six or seven classes. Each figure can be exported as a vector SVG, a 3,600 × 2,128 PNG or a CSV with unrounded values. Only the four packaged XGBoost models have saved fits for this calculation.
+## Feature importance by behaviour
+
+**How much do magnetic measurements contribute to Resting and Foraging scores?** In **Paper Example**, select six-class Motion, then **Feature importance** below the animal holdouts. This panel uses precomputed results for the four packaged XGBoost fits. You can explore them without training a model.
+
+1. Keep **Sensor & family** selected. Read one behaviour column at a time. Its shares add up to 100% before rounding. The sensor totals already include the families listed under them.
+2. Compare the magnetometer (MAG) totals for Resting and Foraging. Magnetic predictors account for **27.96%** of the total absolute contribution to the Resting score and **15.94%** for Foraging. These shares describe how the final model uses its inputs. To estimate how well it predicts either behaviour on new deer, use the [held-out class scores](#what-the-scores-mean-in-the-field).
+3. Switch from **Stacked bars** to **Heatmap** to read small shares, or **Heatmap by window** to split each family by duration. Motion expands from 14 to 32 rows. Relative posture uses only the accelerometer (ACC) and expands from 12 to 28 rows. Open **Values and calculation** for the table.
+
+![Sensor and feature family contributions to six-class Motion scores. The magnetic share is larger for Resting than for Foraging.](images/behaviour-importance.png)
+
+### Choose a grouping
+
+| View | What it shows |
+|---|---|
+| **Sensor & family** | The physical source of each family. All 20 predictors derived from vectorial dynamic body acceleration (VeDBA) belong to ACC. Contrasts are split by signal. |
+| **Feature families** | Related measurements such as jerk or periodicity. All cross-scale contrasts form one family. Motion has 12 families and Relative posture has 11. |
+| **Feature blocks** | Local statistics, temporal context including contrasts, motion and, where available, relative posture. |
+| **Time scales** | Extraction windows within each block, with a separate entry for each pair of windows used in a contrast. |
+| **Sensors** | Acceleration including posture, magnetometry where available, and VeDBA shown separately. |
+
+Each predictor appears once per view. Adding percentages across views would count the same predictors repeatedly. In **Sensor & family**, `n` counts predictors. The counts below apply to both class sets.
+
+| Model and source | 1 s | 3 s | 10 s | 30 s | 3−10 s | 3−30 s | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Motion · ACC including VeDBA | 40 | 21 | 21 | 9 | 4 | 4 | 99 |
+| Motion · MAG | 21 | 6 | 6 | 6 | 1 | 1 | 41 |
+| Relative posture · ACC including VeDBA | 40 | 25 | 25 | 9 | 4 | 4 | 107 |
+
+The widths refer to nominal centred windows. A **3−10 s** contrast subtracts the 10-second statistic from the 3-second statistic. A **3−30 s** contrast uses the 30-second statistic instead. Filtering and the 2-second static acceleration estimate can extend the raw signal used, while segment boundaries can shorten a window.
+
+<details>
+<summary>Definitions and predictor counts for the Feature families view</summary>
+
+| Feature family | Motion | Relative posture | Definition |
+|---|---:|---:|---|
+| Acceleration axes | 21 | 21 | One-second statistics for the three filtered acceleration axes. |
+| Magnetic axes | 21 | 0 | One-second statistics for the three filtered magnetic axes. |
+| Local VeDBA | 7 | 7 | One-second statistics for vectorial dynamic body acceleration. |
+| VeDBA context | 9 | 9 | VeDBA mean, standard deviation and change between halves of 3, 10 and 30 s windows. |
+| Acceleration context | 18 | 18 | Acceleration magnitude, vector variability, direction dispersion and angular differences over 3, 10 and 30 s. |
+| Magnetic context | 18 | 0 | Magnetic magnitude, vector variability, direction dispersion and angular differences over 3, 10 and 30 s. |
+| Cross-scale contrasts | 10 | 8 | Differences between a 3 s summary and its 10 or 30 s counterpart, including VeDBA, vector variability and direction dispersion. |
+| Magnitude variation | 12 | 12 | Interquartile range, upper-tail spread, range and coefficient of variation of acceleration magnitude. |
+| Dynamic acceleration | 6 | 6 | Root mean square and crest factor of dynamic acceleration. |
+| Jerk | 6 | 6 | Root mean square and 95th percentile of the rate of acceleration change. |
+| Orientation changes | 8 | 8 | Turn rates and variability of the static acceleration vector in the sensor frame. |
+| Periodicity | 4 | 4 | Spectral peak strength and dominant frequency over 3 and 10 s. These describe the measured signal and do not establish gait frequency. |
+| Relative posture | 0 | 8 | Extra direction and energy measures from the Relative posture fits only. |
+
+</details>
+
+### Export a figure or table
+
+- **Figure SVG** saves a scalable graphic for publication. **Figure PNG** saves a high-resolution raster image of the selected view.
+- **Group values CSV** gives the unrounded shares and feature counts for the displayed grouping. Select **Heatmap by window** first for separate rows by duration.
+- **Predictors CSV** gives one row per predictor and behaviour, with the physical source, family, block, time scale and contribution. Match `predictor` to `feature` in the [Motion](continuous-context-feature-definitions.csv) or [Relative posture](posture-feature-definitions.csv) dictionary for formulas and units.
+
+Import `window_seconds` as text in a spreadsheet. A vertical bar separates multiple widths in a group. The codes `3-10` and `3-30` are contrasts. Both CSV files include the model and sample checksums.
+
+### TreeSHAP calculation
 
 We sampled 256 eligible one-second windows per deer without replacement (1,792 windows, seed 42). This gives each animal equal weight. For each model we used the same windows for every class output, regardless of the observed or predicted behaviour. We reconstructed predictors using the complete recording for context and applied the saved training medians. We computed exact TreeSHAP contributions to each raw XGBoost class score and checked that the signed values plus the bias reconstructed that score.
 
-For each class we averaged the absolute contributions of each feature, excluded the bias and summed within feature families. We divided each sum by the total over all features for that class. Accelerometer includes posture where present. VeDBA is derived from acceleration and displayed separately. Feature counts and correlations can affect these percentages. They describe the fit trained on all seven deer. Use the held-out permutations or the paired retraining comparisons above to study predictive performance.
+For each class we averaged the absolute contributions of each predictor, excluded the bias and summed within each group. We divided each sum by the total over all predictors for that class. Taking absolute values discards the direction of the effect. Feature counts and correlations can affect the shares. The percentages describe a fit trained on all seven deer and cannot establish causality or predict the loss of accuracy if a sensor is removed. Use the held-out permutations or the paired retraining comparisons above to study predictive performance.
 
 Run `python -m scripts.build_sensor_shap` from the repository root with all 15 original recordings present to rebuild [the sensor report](../models/sensor_shap.json). It records the sampled offsets, source and model checksums, software versions, feature counts, margin checks and unrounded values. An optional `--cache` directory stores the sampled feature rows for repeated runs.
 

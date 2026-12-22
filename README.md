@@ -25,6 +25,7 @@ Choose **Code → Download ZIP** on GitHub. Extract the entire archive into a wr
 | Predict without labels | **Apply model → Run inference** with the preselected DT1 file, Motion, six classes and threshold zero. | Look for **4,749 predicted seconds and 287 bouts**. Zoom in on the activity trace. Download a CSV or DDMT ethogram and reopen the run in **Inference history**. |
 | Practice training | **Open training → Try synthetic data → Start training**. Keep the defaults and hold out each animal once. | **Evaluation** shows seven animal holdouts. **Inference** can use the saved model. The simulated data demonstrate the workflow and have no biological interpretation. |
 | Inspect the research | **Paper Example** shows observations and predictions for 15 recordings and 20 candidate models. | Choose DT1, file `032_DT1_3.txt`, and six-class Motion. **2,376 seconds** had eligible reference labels. The held-out model classified 1,020 correctly. |
+| Explore a model’s decisions | Choose six-class Motion in **Paper Example → Feature importance**. Select **Sensor & family** and **Heatmap by window**. | Explore [how 140 predictors contribute to each behaviour score](docs/full-cv.md#feature-importance-by-behaviour). The chart groups them into 32 rows. Export a figure or the underlying values without retraining. |
 
 **Why do the two DT1 views differ?** The packaged classifier learned from all seven deer and predicts through gaps in the annotations. The study withheld every DT1 recording while fitting the model used to score DT1. Use **Paper Example** for independent performance on those animals.
 
@@ -76,7 +77,7 @@ Run `python scripts/verify_results.py` from the project root with standard Pytho
 
 | Date | Version | What changed |
 | --- | --- | --- |
-| 22 Dec 2026 | **2.4.0** | Deer Studio becomes the sole application. Contextual help, a setup check, date-first import, streamed inference, resumable batches, DDMT downloads, workflow benchmark and independent score verification. |
+| 22 Dec 2026 | **2.4.0** | Deer Studio becomes the sole application. Contextual help, a setup check, date-first import, streamed inference, resumable batches, DDMT downloads, a workflow benchmark, independent score verification and [feature importance by behaviour](docs/full-cv.md#feature-importance-by-behaviour). |
 | 14 Dec 2026 | 2.3.0 | Separate study and custom models, synthetic training, local continuation, sensor contributions and larger recordings. |
 | 14 Dec 2026 | 2.2.0–2.2.1 | Live activity, external observations, local evaluation and Windows Python setup. |
 | 14 Dec 2026 | 2.1.0 | Folder imports, study recordings by animal, 300 timelines and optional CUDA detection. |

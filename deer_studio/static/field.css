@@ -2121,6 +2121,13 @@ button.primary:disabled, button.primary:disabled:hover {
 .sensor-shap .row {
   flex-wrap: wrap;
 }
+.sensor-shap .actions label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
 .sensor-shap .sensor-plot {
   max-width: 900px;
   margin: 12px auto 0;
@@ -2132,7 +2139,7 @@ button.primary:disabled, button.primary:disabled:hover {
   width: 100%;
   height: auto;
 }
-.sensor-plot g:hover rect {
+.sensor-plot g > rect:hover {
   stroke: #162f29;
   stroke-width: 2;
 }
@@ -2155,22 +2162,60 @@ button.primary:disabled, button.primary:disabled:hover {
   display: none;
 }
 @container (max-width: 690px) {
-  .sensor-shap .sensor-plot {
+  .sensor-shap:not(.matrix) .sensor-plot {
     display: none;
   }
-  .sensor-compact {
+  .sensor-shap:not(.matrix) .sensor-compact {
     display: block;
-    font-size: 12px;
+  }
+}
+@container (max-width: 899px) {
+  .by-source:not(.matrix) .sensor-plot {
+    display: none;
+  }
+  .by-source:not(.matrix) .sensor-compact {
+    display: block;
+  }
+  .sensor-compact {
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
-  .sensor-compact .row {
-    margin: 14px 0 4px;
-    gap: 4px 9px;
+  .sensor-shap .actions {
+    flex-wrap: wrap;
   }
-  .sensor-compact strong {
-    margin-right: auto;
+  .sensor-compact .stack {
+    margin: 12px 0;
+  }
+  .sensor-compact ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  .sensor-compact li {
+    display: flex;
+    justify-content: space-between;
+    gap: 5px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border);
   }
   .sensor-compact .dot {
-    margin-right: 4px;
+    margin-right: 6px;
   }
+}
+.sensor-shap.by-source .sensor-plot {
+  max-width: 1180px;
+}
+.sensor-shap.by-source .sensor-plot svg {
+  min-width: 900px;
+}
+.sensor-compact li.source-total {
+  color: white;
+  padding: 7px;
+  margin-top: 8px;
+  border-radius: 4px;
+}
+.sensor-compact li small {
+  display: block;
+  margin: 2px 0 0 15px;
+  font-size: 12px;
 }

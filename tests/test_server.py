@@ -69,7 +69,9 @@ def test_all_interface_files_served_with_current_hash_and_mime(client):
     policy = home.headers["Content-Security-Policy"]
     assert f"'sha256-{signature}'" in policy and "frame-ancestors 'none'" in policy
     assert "'unsafe-inline'" not in policy.split("style-src")[0]
-    assert {"field.js", "field.css", "field_slice_worker.js", "landscape.svg"} <= set(identity["assets"])
+    assert {"field.js", "field.css", "field_slice_worker.js", "landscape.svg",
+            "field_paper.js", "field_importance.js"} <= set(identity["assets"])
+    assert f'/static/field_importance.js?v={identity["build_id"]}' in home.text
     for name, asset in identity["assets"].items():
         response = client.get("/static/" + name)
         assert response.status_code == 200
