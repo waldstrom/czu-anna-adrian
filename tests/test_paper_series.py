@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from scripts.build_paper_series import score_part
-from validation_studio.study_models import ROOT, evaluation
+from deer_studio.study_models import ROOT, evaluation
 
 
 def test_every_held_out_window_contributes_once_to_each_model():

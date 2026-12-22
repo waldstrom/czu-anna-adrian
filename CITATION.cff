@@ -1,37 +1,48 @@
 cff-version: 1.2.0
-message: >-
-  Please cite the software using these metadata. The associated manuscript is
-  in preparation; update its citation when publication details are verified.
+message: Please cite the associated study and report Deer Studio v2.4.0 with the model and analysis settings used.
 type: software
 title: Deer Studio
-version: 2.3.0
+version: 2.4.0
 authors:
-  - family-names: Meyer
-    given-names: Adrian F.
-    affiliation: University of Applied Sciences and Arts Northwestern Switzerland (FHNW)
+- family-names: Meyer
+  given-names: Adrian F.
+  affiliation: Institute Geomatics, University of Applied Sciences and Arts Northwestern Switzerland (FHNW), Muttenz, Switzerland / Remote Sensing Laboratories, Department of Geography, University of Zurich,
+    Zurich, Switzerland
 repository-code: https://github.com/waldstrom/czu-anna-adrian
-license: MIT
-abstract: >-
-  Local software for multisensor red-deer behavior classification, grouped
-  validation, nested model tuning and reproducible evaluation reports.
-  Includes four XGBoost fits and held-out results from seven animals.
+license-url: https://github.com/waldstrom/czu-anna-adrian/blob/main/LICENSE
+abstract: Local classification of red deer behaviour from multisensor recordings, with four XGBoost models, custom training, animal-level validation and exportable time series.
 preferred-citation:
   type: unpublished
-  title: "Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach"
+  title: 'Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach'
   year: 2026
   authors:
-    - family-names: Pilská
-      given-names: Anna
-    - family-names: Ježek
-      given-names: Miloš
-    - family-names: Silovský
-      given-names: Václav
-    - family-names: Holton
-      given-names: Mark
-    - family-names: Wilson
-      given-names: Rory
-    - family-names: Bartoš
-      given-names: Luděk
-    - family-names: Meyer
-      given-names: Adrian F.
-  notes: In preparation, as stated in the existing repository. No publication DOI has been assigned in this metadata.
+  - family-names: Pilská
+    given-names: Anna
+    affiliation: Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic
+  - family-names: Ježek
+    given-names: Miloš
+    affiliation: Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic
+  - family-names: Olejarz
+    given-names: Astrid
+    affiliation: Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic
+  - family-names: Silovský
+    given-names: Václav
+    affiliation: Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic
+  - family-names: Holton
+    given-names: Mark
+    affiliation: Swansea Lab for Animal Movement, Biosciences, College of Science, Swansea University, Swansea, UK
+  - family-names: Wilson
+    given-names: Rory
+    affiliation: Swansea Lab for Animal Movement, Biosciences, College of Science, Swansea University, Swansea, UK
+  - family-names: Bartoš
+    given-names: Luděk
+    affiliation: Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic / Department of Ethology, Institute of Animal
+      Science, Prague, Czechia
+  - family-names: Bartošová
+    given-names: Jitka
+    affiliation: Department of Ethology, Institute of Animal Science, Prague, Czechia
+  - family-names: Meyer
+    given-names: Adrian F.
+    affiliation: Institute Geomatics, University of Applied Sciences and Arts Northwestern Switzerland (FHNW), Muttenz, Switzerland / Remote Sensing Laboratories, Department of Geography, University of
+      Zurich, Zurich, Switzerland
+  notes: Manuscript in preparation. Corresponding author Anna Pilská.

@@ -83,12 +83,12 @@ def verify_manifest(root, originals):
 
 
 def verify_preparation(root=ROOT):
-    """Use the same importer as Validation Studio and compare with the CV input."""
-    from validation_studio.revision_data import import_revision_dataset
+    """Reconstruct the analysis table and compare it with the archived input."""
+    from deer_studio.revision_data import import_revision_dataset
 
     study = read(root / "models/evaluation.json")
-    with tempfile.TemporaryDirectory(prefix="deer-review-") as temp:
-        result = import_revision_dataset(root / DATA, Path(temp) / "review.csv",
+    with tempfile.TemporaryDirectory(prefix="deer-verify-") as temp:
+        result = import_revision_dataset(root / DATA, Path(temp) / "assembled.csv",
                                          root / DATA.parent / "explanation_revision_data.xlsx")
         actual = result["audit"]["source"]["sha256"]
         if actual != study["input_sha256"]:

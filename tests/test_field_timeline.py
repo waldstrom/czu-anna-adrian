@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 
 from test_field_api import API, client, upload, wait_for_job
-from validation_studio import field_jobs, recordings
-from validation_studio.runtime import write_json
+from deer_studio import field_jobs, recordings
+from deer_studio.runtime import write_json
 
 ORIGIN = pd.Timestamp("2026-01-01")
 BASE = ORIGIN.value // 1_000_000

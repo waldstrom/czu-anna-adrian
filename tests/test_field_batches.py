@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio import field_batches, field_engine, field_jobs
-from validation_studio.runtime import write_json
+from deer_studio import field_batches, field_engine, field_jobs
+from deer_studio.runtime import write_json
 
 
 def recording(n=2200, animal="A", session="collar"):

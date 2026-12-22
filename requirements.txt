@@ -1,14 +1,2 @@
-pandas
-numpy
-pyyaml
-scipy
-xgboost
-scikit-learn
-matplotlib
-tensorboard
-optuna
-optuna-dashboard
-statsmodels
-PyPDF2
-tqdm
-openpyxl
+# For a manual CPU installation. The launchers set this up automatically.
+-r requirements-studio.txt

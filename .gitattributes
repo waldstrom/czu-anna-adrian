@@ -1,6 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 *.bat text eol=crlf
+*.sh text eol=lf
 *.ubj binary
 # Preserve raw input bytes, including DDMT line endings and the study hashes.
 example_data/revision-dataset/*.txt -text -diff

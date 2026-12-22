@@ -1,12 +1,12 @@
-"""Reviewer downloads and local imports of the archived animal recordings."""
+"""Study downloads and local imports of the archived animal recordings."""
 import hashlib
 
 from fastapi.testclient import TestClient
 import pytest
 
-from validation_studio import field_api
-from validation_studio.runtime import read_json, write_json
-from validation_studio.server import create_app
+from deer_studio import field_api
+from deer_studio.runtime import read_json, write_json
+from deer_studio.server import create_app
 
 STUDY = "/api/field/study/"
 SOURCES = "/api/field/sources"
@@ -82,3 +82,12 @@ def test_named_study_import_is_always_a_complete_local_source(client):
         assert response.status_code == 422
     assert client.post(SOURCES, params={"study_id": "032_DT1_3"}, content=b"external").status_code == 422
     assert client.get("/api/field/history").json()["sources"] == []
+
+
+@pytest.mark.parametrize("name", ["CITATION.cff", "LICENSE"])
+def test_study_metadata_downloads_match_the_distribution(client, name):
+    response = client.get(STUDY + name)
+    assert response.status_code == 200
+    assert response.content == (field_api.PROJECT / name).read_bytes()
+    assert name in response.headers["content-disposition"]
+    assert client.get(STUDY + ".gitignore").status_code == 404

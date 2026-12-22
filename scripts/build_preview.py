@@ -5,11 +5,11 @@ import tempfile
 
 import pandas as pd
 
-from validation_studio.field_api import SAMPLE
-from validation_studio.field_engine import run_field
-from validation_studio.field_jobs import trace
-from validation_studio.recordings import load_recording
-from validation_studio.runtime import digest
+from deer_studio.field_api import SAMPLE
+from deer_studio.field_engine import run_field
+from deer_studio.field_jobs import trace
+from deer_studio.recordings import load_recording
+from deer_studio.runtime import digest
 
 if __name__ == "__main__":
     frame, audit = load_recording(SAMPLE, paper_codes=True)

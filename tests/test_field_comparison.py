@@ -5,8 +5,8 @@ import json
 import pandas as pd
 import pytest
 
-from validation_studio import field_activity, metrics
-from validation_studio.field_comparison import compare, export_comparison
+from deer_studio import field_activity, metrics
+from deer_studio.field_comparison import compare, export_comparison
 
 CLASSES = ["Rest", "Move", "Run, fast"]
 

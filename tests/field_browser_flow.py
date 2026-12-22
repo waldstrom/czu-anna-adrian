@@ -321,7 +321,7 @@ def test_flow(page, url):
 
 def run_browser(test):
     with tempfile.TemporaryDirectory() as workspace, sync_playwright() as pw:
-        service = subprocess.Popen([sys.executable, "-m", "validation_studio", "--port", "0",
+        service = subprocess.Popen([sys.executable, "-m", "deer_studio", "--port", "0",
                                     "--data-dir", workspace], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    encoding="utf-8", errors="replace")
         try:

@@ -3,20 +3,14 @@
 Synthetic signals test the implementation, not behavioural model performance.
 """
 from copy import deepcopy
-import hashlib
-import json
-from pathlib import Path
-import tempfile
 import unittest
 
-import joblib
 import numpy as np
 import pandas as pd
 
-from validation_studio.engine import (default_config, _config_errors, _checkpoint_source_fingerprint,
-    _eligible, _folds, _prepare, _verify_feature_isolation, predict_csv, run_validation)
-from validation_studio.features import count_reconstructed_windows, extract_features, feature_spec
-from validation_studio.multitemporal_features import (_DurationMoments, build_context_features,
+from deer_studio.configuration import default_config
+from deer_studio.features import count_reconstructed_windows, extract_features, feature_spec
+from deer_studio.multitemporal_features import (_DurationMoments, build_context_features,
     CONTEXT_STATISTICS, CONTRAST_STATISTICS)
 
 
@@ -209,29 +203,13 @@ class MultitemporalIsolationTests(unittest.TestCase):
         local = [name for name in original.X if not name.startswith("ctx_")]
         pd.testing.assert_series_equal(original.X.loc[center,local], perturbed.X.loc[center,local])
 
-    def test_outer_and_inner_training_ignore_extreme_heldout_sensor_changes(self):
-        config = context_config()
-        rows = pd.concat([run_rows(seconds=24, animal=animal, segment=i+1, row_base=i*10000)
-                          for i,animal in enumerate("ABCD")], ignore_index=True)
-        outer = _folds(rows, config)[0]
-        inner = _folds(outer[1], config, inner=True)[0]
-        for _, training, _, _ in [outer, inner]:
-            original = extract_features(training, config)
-            changed = rows.copy()
-            selected = changed["_row_id"].isin(training["_row_id"])
-            changed.loc[~selected, SENSORS] = 1e12
-            repeated = extract_features(changed.loc[selected], config)
-            pd.testing.assert_frame_equal(original.X, repeated.X)
-            pd.testing.assert_frame_equal(original.meta, repeated.meta)
-            self.assertTrue(_verify_feature_isolation(training, original, config)["passed"])
-
-    def test_other_holes_missing_ordinals_sessions_and_recording_gaps_split_context(self):
+    def test_missing_ordinals_sessions_and_recording_gaps_split_context(self):
         config = context_config()
         config["other_policy"] = "exclude"
         rows = run_rows(seconds=40)
         hole = rows["_source_second_ns"] == ORIGIN+12*NS
         rows.loc[hole,"_label"] = "Other"
-        rows = _eligible(rows, config)
+        rows = rows.loc[~hole].copy()
         baseline = extract_features(rows, config)
         first_run = baseline.meta["window_start_ns"] < ORIGIN+12*NS
         self.assertTrue((baseline.meta.loc[first_run,"context_30s_end_ns"] <= ORIGIN+12*NS).all())
@@ -240,7 +218,6 @@ class MultitemporalIsolationTests(unittest.TestCase):
         changed.loc[after, SENSORS] = 1e12
         repeated = extract_features(changed, config)
         pd.testing.assert_frame_equal(baseline.X.loc[first_run], repeated.X.loc[first_run])
-        self.assertTrue(_verify_feature_isolation(rows, baseline, config)["passed"])
         # Different sessions and a genuine recording gap are separate segments.
         others = [run_rows(seconds=10, session="second", segment=2, row_base=10000, origin=ORIGIN),
                   run_rows(seconds=10, session="first", segment=3, row_base=20000, origin=ORIGIN+100*NS)]
@@ -263,100 +240,11 @@ class MultitemporalIsolationTests(unittest.TestCase):
         self.assertGreater(last, context_last)
         self.assertLessEqual(rows.loc[first,"_time_ns"], rows.loc[context_first,"_time_ns"]-NS)
         self.assertGreaterEqual(rows.loc[last,"_time_ns"], rows.loc[context_last,"_time_ns"]+NS)
-        self.assertTrue(_verify_feature_isolation(rows, baseline, config)["passed"])
         changed = rows.copy()
         outside = (changed["_row_id"] < first) | (changed["_row_id"] > last)
         changed.loc[outside, SENSORS] += 20
         repeated = extract_features(changed, config)
         np.testing.assert_allclose(baseline.X.loc[center], repeated.X.loc[center], rtol=1e-10, atol=1e-10, equal_nan=True)
-
-    def test_strict_config_guard_legacy_default_and_source_fingerprint(self):
-        config = context_config()
-        self.assertEqual(_config_errors(config), [])
-        changes = [({"timestamp_policy":"exact"}, {}), ({"timestamp_policy":"ordered_samples_within_second"}, {}),
-            ({}, {"multitemporal":"unknown"}), ({}, {"multitemporal":True}), ({}, {"window_seconds":3}),
-            ({}, {"stride_seconds":2}), ({}, {"target_hz":5}), ({}, {"feature_set":"invariant"}),
-            ({}, {"include_magnetometer":False}), ({}, {"include_vedba":False}), ({}, {"include_pose":True}),
-            ({}, {"transition_policy":"majority"})]
-        rows = run_rows(seconds=8)
-        for top, feature in changes:
-            invalid = deepcopy(config)
-            invalid.update(top)
-            invalid["features"].update(feature)
-            self.assertTrue(_config_errors(invalid), (top,feature))
-            with self.assertRaises(ValueError):
-                extract_features(rows, invalid)
-        invalid = deepcopy(config)
-        invalid["validation"]["strategy"] = "blocked_time"
-        self.assertTrue(_config_errors(invalid))
-        with self.assertRaisesRegex(ValueError, "animal"):
-            extract_features(rows, invalid)
-        off = deepcopy(config)
-        off["features"]["multitemporal"] = "off"
-        legacy = deepcopy(off)
-        del legacy["features"]["multitemporal"]
-        pd.testing.assert_frame_equal(extract_features(rows, off).X, extract_features(rows, legacy).X)
-        pd.testing.assert_frame_equal(extract_features(rows, off).meta, extract_features(rows, legacy).meta)
-        self.assertEqual(feature_spec(off), feature_spec(legacy))
-        self.assertEqual(default_config()["features"]["multitemporal"], "off")
-        source = Path(__file__).resolve().parents[1]/"validation_studio"/"multitemporal_features.py"
-        self.assertEqual(_checkpoint_source_fingerprint()["files"][source.name], hashlib.sha256(source.read_bytes()).hexdigest())
-
-
-class MultitemporalModelIntegrationTests(unittest.TestCase):
-    def test_tiny_xgboost_nested_run_saved_feature_order_and_unlabelled_inference(self):
-        config = context_config()
-        config["deployment"]["fit_final"] = True
-        raw = pd.concat([run_rows(seconds=14, counts=(4,7,11), animal=animal, segment=i+1, row_base=i*10000)
-                         for i,animal in enumerate("ABC")], ignore_index=True)
-        data = raw[SENSORS].copy()
-        data["animal_id"] = raw["_animal"]
-        data["session_id"] = raw["_session"]
-        data["timestamp"] = pd.to_datetime(raw["_source_second_ns"], utc=True).astype(str)
-        data["Category"] = raw["_label"]
-        config["columns"].update(animal_id="animal_id", timestamp="timestamp", session="session_id", label="Category",
-                                 **{column:column for column in SENSORS})
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            source = root/"source.csv"
-            data.to_csv(source, index=False)
-            output = root/"run"
-            result = run_validation(source, config, output)
-            self.assertEqual(result["status"], "completed")
-            self.assertEqual(len(result["folds"]), 3)
-            expected = [item["feature"] for item in feature_spec(config)]
-            self.assertEqual(len(expected), 104)
-            self.assertEqual(pd.read_csv(output/"feature_definitions.csv")["feature"].tolist(), expected)
-            manifest = json.loads((output/"pipeline_manifest.json").read_text())
-            self.assertEqual(manifest["feature_order"], expected)
-            oof = pd.read_csv(output/"predictions_oof.csv")
-            self.assertEqual(len(oof), 42)
-            self.assertIn("context_30s_fraction", oof)
-            isolation = json.loads((output/"partition_isolation.json").read_text())
-            self.assertTrue(all(item["training_features"]["multitemporal"] == "context_v1" for item in isolation["outer"]))
-            model = output/"models"/"xgboost_final.joblib"
-            bundle = joblib.load(model)
-            self.assertEqual(bundle["feature_names"], [name for name in expected if name not in bundle["dropped_all_missing_features"]])
-            unlabelled = data.loc[data["animal_id"] == "A"].drop(columns="Category")
-            unlabelled_path = root/"new_recording.csv"
-            unlabelled.to_csv(unlabelled_path, index=False)
-            prediction = predict_csv(unlabelled_path, model)
-            self.assertEqual(len(prediction), 14)
-            self.assertNotIn("label", prediction)
-            self.assertIn("context_30s_fraction", prediction)
-            self.assertTrue(prediction["prediction"].notna().all())
-            # Inference is identical if an unused arbitrary annotation column is present.
-            unlabelled["Category"] = [f"must-ignore-{i}" for i in range(len(unlabelled))]
-            unlabelled.to_csv(unlabelled_path, index=False)
-            repeated = predict_csv(unlabelled_path, model)
-            pd.testing.assert_frame_equal(prediction, repeated)
-            prepared, audit = _prepare(unlabelled_path, bundle["config"], for_inference=True)
-            self.assertTrue(audit["ok"], audit["errors"])
-            self.assertEqual(extract_features(prepared, bundle["config"]).X.columns.tolist(), expected)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 def test_shared_moment_tree_produces_exact_results_across_parallel_window_boundaries():

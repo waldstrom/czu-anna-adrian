@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import confusion_matrix, precision_recall_curve
 
-from validation_studio.study_models import MODEL_IDS, ROOT, _load
+from deer_studio.study_models import MODEL_IDS, ROOT, _load
 
 
 def read(path):

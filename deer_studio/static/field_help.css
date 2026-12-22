@@ -1,0 +1,75 @@
+button.field-info {
+  background: transparent;
+  border: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  margin: -3px 0 -3px 4px;
+  min-height: 0;
+  vertical-align: middle;
+  cursor: help;
+  color: var(--green);
+}
+.field-info::before {
+  content: "i";
+  background: #edf6f0;
+  font: bold 13px/16px Georgia, serif;
+  width: 16px;
+  height: 16px;
+  border: 1px solid #7aa496;
+  border-radius: 50%;
+  text-align: center;
+}
+.field-info:is(:hover, :focus-visible)::before {
+  background: var(--green);
+  color: white;
+}
+#field-tip {
+  position: fixed;
+  z-index: 1000;
+  width: max-content;
+  max-width: min(316px, 100vw - 16px);
+  color: white;
+  background: #123d34;
+  box-shadow: 0 4px 18px #0c372a33;
+  border-radius: 9px;
+  padding: 11px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#field-reference {
+  padding: 0 24px 20px;
+  overflow-wrap: anywhere;
+}
+#field-reference form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  padding: 18px 0 12px;
+  background: white;
+}
+#field-reference p {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+#field-reference dt {
+  font-weight: 650;
+  margin-top: 12px;
+  color: var(--deep);
+}
+#field-reference dd {
+  margin: 3px 0 0;
+}
+@media (max-width: 690px) {
+  header { flex-wrap: wrap; }
+  header .actions { position: static; }
+  header h1 { padding-right: 0; }
+  #field-reference { padding-inline: 14px; }
+}

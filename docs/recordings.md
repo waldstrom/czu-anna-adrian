@@ -1,6 +1,6 @@
 # Importing collar recordings
 
-Try **Pre-trained → Apply model → Files or folder → Use paper example** to inspect [a DDMT text export](../example_data/revision-dataset/032_DT1_3.txt). Review the trace, sample count, inferred rate and recording dates before running a model. The supplied file covers one deer and is suitable for trying prediction. Leave-one-animal-out validation requires multiple independent individuals.
+Try **Pre-trained → Apply model → Files or folder → Use paper example** to inspect [a DDMT text export](../example_data/revision-dataset/032_DT1_3.txt). Review the trace, sample count, inferred rate and recording dates before running a model. The supplied file covers one deer and is suitable for trying prediction. For a practice fit, use [seven synthetic animals](first-study.md#2-run-a-small-training-exercise). Leave-one-animal-out validation requires multiple independent individuals.
 
 ## Prepare your own files
 
@@ -16,7 +16,7 @@ Try **Pre-trained → Apply model → Files or folder → Use paper example** to
 
 **Run history → Saved imports → Select all** reopens a folder or group of recordings in import order, including all its available parts. Use the saved analysis above it to recover any later changes to ranges and animal IDs.
 
-![Selecting the complete 15-file study folder in the local import dialog](images/deer-folder-import.png)
+![Selecting a folder of two study recordings and checking the column mapping](images/deer-folder-import.png)
 
 ### Columns
 

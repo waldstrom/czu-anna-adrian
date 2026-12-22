@@ -2,6 +2,8 @@
 
 The browser app runs locally. Start with [installation](install.md) and [recording import](recordings.md). For model choice and the results on seven deer, see [full cross-validation](full-cv.md).
 
+Learn the controls with the [first study walkthrough](first-study.md). Hover or use Tab for tips, select a circled **i** for a section guide or open **Help** for the screen.
+
 ## Apply a model
 
 1. Choose **Pre-trained → Apply model** or **Custom model → Inference**. Open **Files or folder**. Import a recording, a folder or [just a time interval](recordings.md#import-a-time-interval). Check the animal, clock, source rate and [column mappings](recordings.md#columns). Match the units, collar placement and orientation used to train the model. Use a relative-posture model if any recording lacks a complete magnetometer triplet.
@@ -99,11 +101,11 @@ Choose **All animals**, the current animal, the current recording or **Visible t
 
 All selected files contribute to a single training set. The app extracts features in batches, then combines the eligible windows before it assigns animal folds or fits the model. Assign the same biological ID to every deployment of one animal. A reused recorder can represent several animals. Split its recordings by the source rows belonging to each individual. Avoid overlapping ranges and duplicated exports. Keep unlabelled periods as signal context where available. A single file or animal can train a model, but cannot provide an independent animal holdout.
 
-Choose **Train your own model** and select **Train a new model**. This workspace has its own recordings, labels and results. To explore the controls, select **Try synthetic data**. This generates seven simulated individuals with two sessions each. Clear the selection before working on research data. Use 2–32 distinct behaviours. Labels are case-sensitive after trimming. Blank labels, 0, Other, Not labelled and Unlabelled provide context only. The name Uncertain is reserved. A target second must be complete and consistently labelled. Check class counts after this filter, especially for short behaviours.
+Choose **Open training** and select **Train a new model**. This workspace has its own recordings, labels and results. To explore the controls, select **Try synthetic data**. This generates seven simulated individuals with two sessions each. Clear the selection before working on research data. Use 2–32 distinct behaviours. Labels are case-sensitive after trimming. Blank labels, 0, Other, Not labelled and Unlabelled provide context only. The name Uncertain is reserved. A target second must be complete and consistently labelled. Check class counts after this filter, especially for short behaviours.
 
 Use **Hold out each animal once** for 2–100 animals with eligible windows. Each fold trains on all remaining animals and must have at least two training classes. A class seen only in the held-out animal gets zero predicted probability in that fold. Review warnings and `folds.csv`. The app reports scores on the held-out windows, then fits a separate deployment model to all eligible windows. With validation disabled it produces the final model without performance claims.
 
-The desktop workflow uses fixed XGBoost settings for every fold, starting with 80 boosting rounds, depth 5, learning rate 0.1 and seed 42. Change the settings before a run. Repeatedly choosing settings from the same evaluation results introduces selection bias. For nested tuning use the linked Validation Studio workflow. The published full CV results describe that study procedure and cannot be transferred directly to your dataset.
+The desktop workflow uses fixed XGBoost settings for every fold, starting with 80 boosting rounds, depth 5, learning rate 0.1 and seed 42. Change the settings before a run. Repeatedly choosing settings from the same evaluation results introduces selection bias. Reserve independent animals when choosing settings. The [original nested study](full-cv.md#reproduce-the-evidence) used a separate tuning protocol. A local fit uses the settings you selected here.
 
 ### Continue a fit
 
@@ -118,13 +120,15 @@ Continuation keeps the original feature order, class mapping, imputation medians
 - Filtering, signal context and features stay within each animal, session and selected range. For calculated VeDBA the extractor applies a five-sample quadratic Savitzky–Golay filter, estimates static acceleration with a centred two-second mean and computes the length of the remaining three-axis acceleration vector. Centred context up to 30 seconds requires future observations, so these are offline predictions.
 - Training with magnetometry uses motion features. Without magnetometry it also uses relative posture. Each fitted model stores its exact schema. Undefined derived features, such as skewness of a constant signal, use the training partition’s median. Entirely undefined columns in that partition are dropped. Raw axes must be finite. Inference uses annotations only after generating the predictions.
 
+For the exact inputs used by the packaged fits, see the [140 Motion predictors](continuous-context-feature-definitions.csv) and [107 Relative posture predictors](posture-feature-definitions.csv). The run-specific dictionary travels with each fit as `feature_definitions.csv`.
+
 ## Explore the scores
 
 **Evaluation** lists local training runs and labelled inference with local models. Select a validated training run to inspect its out-of-fold predictions. A coloured band marks a held-out target. Both rows remain empty where no test window was eligible. Time coverage compares scored windows to complete recording seconds within sessions that have test predictions. Entirely skipped sections appear separately. The full PR curves, final-fit gain and fold table below the explorer retain the original validation population.
 
-![Local evaluation of three animals with the observed and held-out behaviour tracks](images/deer-evaluation.png)
+![Local evaluation of seven synthetic individuals for practice only](images/deer-evaluation.png)
 
-This illustration uses three recordings from DT1, DT3 and DT4, with eight boosting rounds. It demonstrates a small local fit. The published nested results for all seven animals are in **Paper Example → PR curves & importance**.
+This illustration shows the practice run with seven synthetic individuals. For held-out results from the seven real study animals, open **Paper Example → PR curves & importance**.
 
 Select **Test this model** to load a fresh selection of animals, attach their observations if needed and run inference. This also works with fine-tuned models and fits trained without validation. The result is a label comparison. It remains distinct from a held-out training fold.
 

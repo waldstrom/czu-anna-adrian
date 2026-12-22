@@ -17,11 +17,11 @@ import scipy
 import xgboost as xgb
 
 from scripts.build_study import read, require
-from validation_studio.features import extract_features, feature_spec
-from validation_studio.field_engine import _rows
-from validation_studio.recordings import load_recording
-from validation_studio.runtime import digest, write_json
-from validation_studio.study_models import MODEL_IDS, ROOT, evaluation, load_model
+from deer_studio.features import extract_features, feature_spec
+from deer_studio.field_engine import _rows
+from deer_studio.recordings import load_recording
+from deer_studio.runtime import digest, write_json
+from deer_studio.study_models import MODEL_IDS, ROOT, evaluation, load_model
 
 SECOND = 1_000_000_000
 PER_ANIMAL = 256
@@ -159,7 +159,7 @@ def build(source=SOURCE, cache=None):
                 and model["config"]["features"] == models[parent]["config"]["features"], f"{key} metadata")
         schemas[parent] = models[parent]
 
-    code = [Path(__file__), *(ROOT.parent / "validation_studio" / (stem + ".py") for stem in
+    code = [Path(__file__), *(ROOT.parent / "deer_studio" / (stem + ".py") for stem in
             ["features", "motion_features", "multitemporal_features", "field_engine", "recordings"])]
     metadata = {key: digest(ROOT / key / "model.json") for key in models}
     source_key = fingerprint([VERSIONS, metadata, [digest(f) for f in code]])

@@ -10,7 +10,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BATCH = "launch_validation_studio.bat"
+BATCH = "launch_deer_studio.bat"
 TOOL = r"""
 from pathlib import Path
 import os, shutil, sys
@@ -116,8 +116,10 @@ class WindowsBootstrap(unittest.TestCase):
     def test_installed_runtime_skips_installers(self):
         self.assertNotIn(" install ", self.launch("ready"))
 
-    def test_compatible_interpreter_after_unsuccessful_installations(self):
-        self.assertIn("py -3.11 -I scripts\\studio_setup.py --cpu", self.launch("compatible"))
+    def test_compatible_interpreter_skips_installations(self):
+        calls = self.launch("compatible")
+        self.assertIn("py -3.11 -I scripts\\studio_setup.py --cpu", calls)
+        self.assertNotIn(" install ", calls)
 
     def test_zero_status_from_every_tool_is_not_success(self):
         self.assertNotIn("--cpu", self.launch("missing", fail=True))

@@ -5,13 +5,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio import recordings
-from validation_studio.field_api import prepare
-from validation_studio.field_batches import sections
-from validation_studio.field_engine import run_field
-from validation_studio.field_jobs import frames, selections
-from validation_studio.field_stream import prepare_stream
-from validation_studio.recording_parts import prepare_parts
+from deer_studio import recordings
+from deer_studio.field_api import prepare
+from deer_studio.field_batches import sections
+from deer_studio.field_engine import run_field
+from deer_studio.field_jobs import frames, selections
+from deer_studio.field_stream import prepare_stream
+from deer_studio.recording_parts import prepare_parts
 
 
 HEADER = ("Category,Bookmark number,Acc_x,Acc_y,Acc_z,Mag_x,Mag_y,Mag_z,Date,Time hh:mm:ss,"

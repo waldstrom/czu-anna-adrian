@@ -6,10 +6,10 @@ import pandas as pd
 import pytest
 
 from test_field_api import API, client, upload
-from validation_studio import recordings
-from validation_studio.field_api import Range
-from validation_studio.field_calendar import DAY, recording_calendar
-from validation_studio.runtime import write_json
+from deer_studio import recordings
+from deer_studio.field_api import Range
+from deer_studio.field_calendar import DAY, recording_calendar
+from deer_studio.runtime import write_json
 
 MIDNIGHT = pd.Timestamp("2026-02-01")
 BASE = MIDNIGHT.value // 1_000_000

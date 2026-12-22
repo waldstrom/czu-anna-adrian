@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from test_field_activity import ORIGIN, predictions
-from validation_studio import field_activity as activity
+from deer_studio import field_activity as activity
 
 
 def test_calendar_midnight_gaps_overlapping_sessions_and_uncertainty(tmp_path):
@@ -101,8 +101,8 @@ def test_bounded_curve_preserves_early_and_late_extrema_in_all_channels():
 def test_profile_endpoint_exposes_completed_inference_only(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from validation_studio import field_api
-    from validation_studio.runtime import write_json
+    from deer_studio import field_api
+    from deer_studio.runtime import write_json
 
     desktop = field_api.Desktop(tmp_path)
     job = desktop.current = desktop.jobs / ("a" * 32)

@@ -195,7 +195,7 @@ def check_file_slice(page, workspace):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as workspace, sync_playwright() as pw:
-        service = subprocess.Popen([sys.executable, "-m", "validation_studio", "--port", "0",
+        service = subprocess.Popen([sys.executable, "-m", "deer_studio", "--port", "0",
                                     "--data-dir", workspace], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    encoding="utf-8", errors="replace")
         try:

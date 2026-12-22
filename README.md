@@ -1,84 +1,110 @@
-# Deer Studio · v2.3.0
+# Deer Studio · v2.4.0
 
-Apply red deer behaviour models to collar recordings, train a classifier for your own animals and inspect the evidence behind each prediction. The app runs in a local browser on Windows, Linux and macOS. Recordings and model fits stay on your computer.
+Turn collar recordings into a second-by-second record of red deer behaviour. Apply one of four XGBoost models, train a model with your own observations, or check how well a model transfers to animals it has never seen. Deer Studio runs in your browser on your computer. Your recordings, fits and exports stay local.
 
-[Study data by deer](example_data/README.md) · [Install](docs/install.md) · [Prepare recordings](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Full CV results](docs/full-cv.md) · [Manuscript and reviewer brief](docs/motion-6-manuscript.md) · [Models](models/) · [Version history](CHANGELOG.md)
+[Install](docs/install.md) · [Check your data](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Study results](docs/full-cv.md) · [Documentation](docs/README.md) · [Version timeline](#version-timeline) · [Citation](#citation) · [License](#license)
 
-![Deer Studio with the example recording, measured clock, observations, label gaps and predicted behaviour](docs/images/deer-studio.png)
+## Start here
 
-## Try the example
+Choose **Code → Download ZIP** on GitHub. Extract the entire archive into a writable folder. The download includes the original study recordings and fitted models. Allow several GB of free space for setup and local work. Connect to the internet for the first launch, then keep the terminal open while using Studio.
 
-1. Download the project using **Code → Download ZIP**. Extract the entire ZIP into a writable folder. Connect to the internet for the first launch.
-2. On **Windows**, double-click `launch_validation_studio.bat`. The launcher checks for Python 3.12 x64 and tries to install it for your account if needed. On **Linux or macOS**, install 64-bit Python 3.12 with pip and venv, then run `bash launch_validation_studio.sh` in the extracted folder. Leave the terminal open. See [setup and troubleshooting](docs/install.md) if a step fails.
-3. Choose **Apply model** under **Pre-trained**, then **Run inference** on the preselected [TXT recording](example_data/revision-dataset/032_DT1_3.txt). The six-class Motion model produces **4,749 one-second predictions and 287 bouts** at the default threshold. Download the [DDMT ethogram](docs/field-engine.md#load-predictions-in-ddmt), predictions, bouts or time budgets directly. **Inference history** reopens completed runs. **Export results** includes the feature tables and settings.
-4. Drag across the **Activity explorer** to zoom. Choose **Visible time range** under **Observed vs predicted**. The [example](docs/field-engine.md#compare-observations) has 2,376 comparable seconds, 2,371 seconds with label gaps and two transitions. DT1 contributed to the packaged model’s training. For an independent test on DT1, open **Paper Example**.
-5. Choose **Train your own model** for an empty workspace or **Try synthetic data** for a practice run. Custom **Inference** and **Evaluation** unlock after a local fit. The pre-trained models and their settings stay read only.
+| System | Start Deer Studio | Check setup without opening a browser |
+| --- | --- | --- |
+| Windows x64 | Double-click **launch_deer_studio.bat**. The launcher can install Python 3.12 for your account. | `.\launch_deer_studio.bat --cpu --setup-only` in PowerShell |
+| Linux x86-64 | Install 64-bit Python 3.12 with pip and venv. Run `bash launch_deer_studio.sh`. | `bash launch_deer_studio.sh --cpu --setup-only` |
+| macOS | Limited, untested CPU support. See [platform notes](docs/install.md#first-start). | Try the Linux check with Python 3.12 and OpenMP. |
 
-On Windows x64 and Linux x86-64 the [launcher](docs/install.md) automatically checks for NVIDIA hardware, installs a separate GPU-enabled XGBoost environment when detected and verifies a CUDA fit and prediction. CPU fallback is automatic. macOS uses CPU. The **Console** shows progress and diagnostics. Return to **Run history** to reopen results.
+**You can train on a CPU.** Both launchers create a local Python environment. If they detect an NVIDIA GPU, they try a separate CUDA environment and test it with a fit and prediction. Use `--cpu` to skip that step. [Setup and troubleshooting](docs/install.md) covers interpreter selection, upgrades, saved runs and offline restarts.
+
+![Choosing between a pre-trained classifier and training on your own data in Deer Studio](docs/images/deer-studio.png)
+
+## Try a complete analysis
+
+| Your goal | Where to start | How to check it worked |
+| --- | --- | --- |
+| Predict without labels | **Apply model → Run inference** with the preselected DT1 file, Motion, six classes and threshold zero. | Look for **4,749 predicted seconds and 287 bouts**. Zoom in on the activity trace. Download a CSV or DDMT ethogram and reopen the run in **Inference history**. |
+| Practice training | **Open training → Try synthetic data → Start training**. Keep the defaults and hold out each animal once. | **Evaluation** shows seven animal holdouts. **Inference** can use the saved model. The simulated data demonstrate the workflow and have no biological interpretation. |
+| Inspect the research | **Paper Example** shows observations and predictions for 15 recordings and 20 candidate models. | Choose DT1, file `032_DT1_3.txt`, and six-class Motion. **2,376 seconds** had eligible reference labels. The held-out model classified 1,020 correctly. |
+
+**Why do the two DT1 views differ?** The packaged classifier learned from all seven deer and predicts through gaps in the annotations. The study withheld every DT1 recording while fitting the model used to score DT1. Use **Paper Example** for independent performance on those animals.
+
+Hover over a control or move to it with **Tab** for a short explanation. Select a circled **i** for guidance on a section or **Help** for the current screen. **Esc** closes a tip or guide. The start page also has a **Will my recording work?** example.
+
+## Bring your own recordings
+
+Start with a few continuous minutes from one collar. Choose **Apply model → Files or folder** and inspect the column mapping, units, sampling rate, animal ID and gaps. A standard CSV can begin like this. Each row represents one sample.
+
+```csv
+Timestamp,Animal_ID,Recording_ID,Acc_x,Acc_y,Acc_z,Behaviour
+2026-04-11T09:00:00.000,003,collar-7,0.055,-0.989,0.122,Resting
+2026-04-11T09:00:00.100,003,collar-7,0.052,-0.991,0.126,Resting
+```
+
+- **Acceleration only** – supply three original axes in g and choose **Relative posture**. With three additional calibrated magnetic axes (`Mag_x`, `Mag_y`, `Mag_z`), you can also use **Motion**. Check tag orientation and units against training conditions.
+- **Timing** – use timestamps where possible. For clockless text, specify the source rate. Studio keeps measured times near 10 Hz (9–11 Hz) and resamples more distant rates. Read the [formats and clock guide](docs/recordings.md) before using unfamiliar binary files.
+- **Training labels** – omit `Behaviour` for unlabelled prediction. For training, supply labels in the sensor table or [a separate observation CSV](docs/recordings.md#separate-observations). Keep the same biological ID across deployments. Each animal holdout requires at least two behaviour classes in its training partition.
+- **Independent evaluation** – reserve new animals for testing when you tune settings. Compare observation coverage, confusion, class support and per-animal scores before interpreting predicted time budgets. [Plan a defensible analysis](docs/first-study.md).
+
+![Predictions, field observations and missing labels on the same time axis](docs/images/deer-explorer.png)
+
+### How much computing power do I need?
+
+For a first fit, start on the computer you already use. In a [Linux CPU check](docs/first-study.md#cpu-practice-run), the seven-animal practice dataset took about **four seconds** to import, evaluate and fit with two CPU threads. Real recording length, feature count, classes and folds determine the workload.
+
+For a long deployment, [import a time interval](docs/recordings.md#import-a-time-interval) or [queue a folder](docs/field-engine.md#batch-inference). Inference reads large recordings in blocks and writes outputs as it goes. Training combines eligible labelled windows in memory. A workstation with more memory helps with joint fits. NVIDIA acceleration can shorten repeated XGBoost fits. Feature extraction and exports still use the CPU. **Setup & hardware → Run benchmark** measures each stage on your computer.
 
 ## Which model should I use?
 
-Seven biological individuals provided 3,392,375 sensor observations and **103,135 eligible one-second targets**. Each of the 20 candidates held out each deer once. All 140 outer folds completed. These are pooled scores from the held-out animals. The four downloadable XGBoost models were fitted separately using all eligible data.
+The following results use held-out predictions from seven deer and 103,135 scored seconds per candidate. Pooled macro F1 weights behaviours equally after combining predictions. Mean animal macro F1 gives each deer equal weight.
 
-| Behaviour set | Model | Required sensors | Overall accuracy | Macro F1 |
-|---|---|---|---:|---:|
-| Six classes | [Motion](models/motion-6/) | Acceleration + magnetometry | 76.27% | **74.63%** |
-| Six classes | [Relative posture](models/posture-no-mag-6/) | Acceleration | **77.72%** | 72.50% |
-| Seven classes | [Motion](models/motion/) | Acceleration + magnetometry | 75.72% | **65.06%** |
-| Seven classes | [Relative posture](models/posture-no-mag/) | Acceleration | **77.43%** | 63.50% |
+| Model | Sensors | Accuracy | Pooled macro F1 | Mean animal macro F1 |
+| --- | --- | ---: | ---: | ---: |
+| [Motion · 6](models/motion-6/) | Acceleration + magnetometry | 76.27% | 74.63% | 75.07% |
+| [Relative posture · 6](models/posture-no-mag-6/) | Acceleration | 77.72% | 72.50% | 71.11% |
+| [Motion · 7](models/motion/) | Acceleration + magnetometry | 75.72% | 65.06% | 64.68% |
+| [Relative posture · 7](models/posture-no-mag/) | Acceleration | 77.43% | 63.50% | 62.62% |
 
-**Motion with six classes** is a useful starting point when both sensors are present. It combines Running and Trotting as Fast locomotion. Use seven classes if your research requires separate gaits. Running is difficult to distinguish in these data, with **24.5% F1** for seven-class Motion. With acceleration alone, choose **Relative posture**. Never invent magnetic readings.
+Six classes pool Running and Trotting as **Fast locomotion**. Use seven if you need separate gaits and can validate them locally. Running reached only 24.5% F1 for seven-class Motion. Six-class Motion accuracy ranged from 62.4% to 88.5% across deer. None of ten planned paired contrasts reached the Holm-adjusted 5% threshold.
 
-![Held-out Motion results with per-animal variation, precision–recall and variable importance](models/overview.png)
+[Study design and uncertainty](docs/full-cv.md) · [Recordings by deer](example_data/README.md) · [Model packages](models/README.md) · [By animal](models/animals.csv) · [By behaviour](models/classes.csv) · [All candidates](models/overall.csv)
 
-The highest accuracy and highest macro F1 favour different models. Accuracy gives frequent behaviours more influence. Macro F1 gives each class equal weight. Across animals, six-class Motion accuracy ranged from **62.4% to 88.5%**. None of the ten planned paired contrasts reached the Holm-adjusted 5% threshold. Check transfer to your collars, population and site before using predicted time budgets as scientific evidence.
+### Verify the scores
 
-[Methods, uncertainty and limitations](docs/full-cv.md) · [All scores](models/overall.csv) · [Per animal](models/animals.csv) · [Per class](models/classes.csv) · [PR curves](models/pr.csv) · [Permutation importance](models/importance.csv) · [Paired comparisons](models/comparisons.csv)
+Run `python scripts/verify_results.py` from the project root with standard Python. It reconstructs counts, time budgets and scores from **300 held-out timelines** and checks all 140 animal folds against the summary tables. No training or GPU is needed. [Reproducing the evidence](docs/full-cv.md#reproduce-the-evidence) separates these checks from raw input verification and the original nested search.
 
-## Work with your own data
+## Version timeline
 
-| Workspace | What you can do |
-|---|---|
-| **Pre-trained → Apply model** | Read a whole folder or individual DDMT CSV, TSV, TXT, COL or [supported Wildbyte binary recordings](docs/recordings.md#wildbyte-and-ddmt-binary-files). Follow batches live, zoom into paired timelines, page through every bout and [score a visible interval](docs/field-engine.md#compare-observations) against embedded labels or a separate CSV. |
-| **Pre-trained → Training details** | Inspect the fitted hyperparameters, predictor list, sensor requirements, behavior classes and validation protocol. |
-| **Custom model → Training** | Assign files or original row ranges to biological IDs. Fit XGBoost with optional leave-one-animal-out validation. Continue a saved local fit with additional labelled data. Use **Advanced validation** for feature and split controls. |
-| **Evaluation** | Explore your own animal holdouts, precision–recall curves and variable importance. Filter scores by animal, recording, time and confidence. Test the fit on a fresh set of labelled animals. |
-| **Paper Example** | Compare all [300 model and recording combinations](models/paper_series.csv). Inspect observed and predicted bouts for each file, export a timeline and replay the [raw DT1 example](example_data/). |
+| Date | Version | What changed |
+| --- | --- | --- |
+| 22 Dec 2026 | **2.4.0** | Deer Studio becomes the sole application. Contextual help, a setup check, date-first import, streamed inference, resumable batches, DDMT downloads, workflow benchmark and independent score verification. |
+| 14 Dec 2026 | 2.3.0 | Separate study and custom models, synthetic training, local continuation, sensor contributions and larger recordings. |
+| 14 Dec 2026 | 2.2.0–2.2.1 | Live activity, external observations, local evaluation and Windows Python setup. |
+| 14 Dec 2026 | 2.1.0 | Folder imports, study recordings by animal, 300 timelines and optional CUDA detection. |
+| 14 Dec 2026 | 2.0.0 | Local browser application, four packaged models, training, animal holdouts and time budgets. |
+| Jan 2026 | 1.4.0 | Cross-validation reports and Random Forest comparisons. |
+| Aug–Nov 2025 | 1.0–1.3 | DDMT workflow, confidence analysis, large-file handling and configurable exports. |
+| Jul–Aug 2025 | 0.1–0.3 | Parallel feature extraction, ethogram durations and chunked prediction. |
 
-**Timing matters.** The importer keeps the measured clock when a continuous recording averages **9–11 Hz**, including normal Wildbyte jitter. Only more distant rates are resampled to 10 Hz. The original 15 recordings averaged 10.388 Hz across observed intervals. Using native times reproduced every held-out class decision from all four model variants. A forced 10 Hz grid changed about 2.3–2.5% of decisions. [Sampling check](models/sampling.csv)
-
-Original acceleration axes are required. Magnetometry and supplied VeDBA are optional. Check the [column mappings](docs/recordings.md#columns) for units, transformations and ignored fields. Studio calculates VeDBA by default to match model training. For inference you can [use VeDBA from DDMT](docs/field-engine.md#choose-the-vedba-signal) and compare predictions against your observations. Binary support is experimental and limited to tested layouts. Compare a short interval with a calibrated DDMT export first.
-
-### Explore long recordings
-
-In **Apply model → Files or folder**, choose text recordings. The browser [opens a calendar](docs/recordings.md#import-a-time-interval) automatically for multiple files or a selection of at least 32 MiB. For one smaller file, choose **Choose dates first**. Select a day, adjust the hours and choose **Import interval** to copy only the matching rows. You can also skip the scan and import entire files.
-
-After import, compare calendar days, line up daily activity patterns and zoom into a curve in the [Time explorer](docs/field-engine.md#time-explorer). Select the period to classify. Inspect behaviour shares, confidence and disagreements across time or download the time bins as CSV. For whole-second DDMT clocks, check the [timing audit](docs/recordings.md#how-studio-handles-sampling) for unusually dense seconds and possible bookmark overlaps.
-
-### Process a folder
-
-Choose **Files or folder → Choose folder** in **Apply model** or **Training**. The browser includes subfolders. If each animal has a separate subfolder, you can fill missing IDs from its name. Studio prepares large files in parts automatically. Check the **Import report** and review IDs. **Run history → Saved imports** reopens the group.
-
-For [batch inference](docs/field-engine.md#batch-inference), check the dates first, then choose **Review batch**, select matching files and choose **Start batch**. Studio processes one recording at a time. **Pause after file** lets the active recording finish. Resume from **Run history**, retry failures or download completed DDMT ethograms and analysis CSVs as ZIPs. **Run together** combines the files in one analysis.
-
-Select up to 1,024 recordings per import. When an inference transfer totals at least 32 MiB, Studio indexes text recordings first and prepares selected sensor data in blocks during inference. Training and binary imports use full preparation. Check [storage and analysis limits](docs/recordings.md#oversized-recordings) before importing a whole deployment.
-
-Use **Setup & hardware → Run benchmark** to [measure preparation, inference and training](docs/field-engine.md#workflow-benchmark) on your computer and estimate CPU time for your recording hours.
-
-### Explore the full study
-
-![Study comparison across seven animal holdouts in Deer Studio](docs/images/deer-paper.png)
-
-The **Paper Example** view covers all 15 recordings and all 20 candidates offline. Filter by XGBoost or Random Forest, then click column headings to sort. **Back to final pick** restores six-class Motion with both sensors, ranked by mean per-deer macro F1. [Sensor contributions](docs/full-cv.md#sensor-contributions-by-behaviour) describe the four packaged fits. [Recording summaries](models/paper_series.csv) include per-class time budgets and bout counts. [Paired timelines](models/paper_series.json) preserve every scored interval and the gaps in between. Open **Study files** to download any original TXT or prepare selected animals for local inference and training.
-
-## Reproduce the study
-
-[All 15 original TXT recordings](example_data/README.md#find-a-deer) are included in `example_data/revision-dataset/` along with the [event codebook](example_data/explanation_revision_data.xlsx) in the parent directory. The project includes the [two earlier archives](example_data/README.md#earlier-datasets-kept-for-historical-analyses) separately. Use the [verification instructions](example_data/README.md#verify-the-source-data) to check the inputs without fitting a model. The [FULL report](docs/full-cv.md#reproduce-the-evidence) identifies the original Apollo software, the analysis settings and the reconstruction commands.
-
-**Validation Studio** opens the [experiment workbench](docs/quick-workbench.md) at `/overnight.html`. It supports nested tuning and recovery of earlier studies. The [advanced workspace](docs/validation-studio.md) remains at `/index.html`. The original [overnight queue](docs/overnight-revision.md) and [reviewer outputs](docs/reviewer-output-catalog.md) remain available. See the [documentation index](docs/README.md) for methods, historical pipelines and reproducibility checks.
+[Full version history and upgrade guidance](CHANGELOG.md). These are source milestones. The historical notes do not establish GitHub release tags.
 
 ## Citation
 
-[CITATION.cff](CITATION.cff) records the associated manuscript, *Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach*, by Anna Pilská, Miloš Ježek, Václav Silovský, Mark Holton, Rory Wilson, Luděk Bartoš and Adrian F. Meyer. The manuscript is in preparation. No publication DOI is asserted.
+**Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach**
 
-The [MIT license](LICENSE) covers the software. Confirm permission separately before redistributing animal observations, video, annotations or third-party materials.
+Anna Pilská<sup>1*</sup>, Miloš Ježek<sup>1</sup>, Astrid Olejarz<sup>1</sup>, Václav Silovský<sup>1</sup>, Mark Holton<sup>2</sup>, Rory Wilson<sup>2</sup>, Luděk Bartoš<sup>1,3</sup>, Jitka Bartošová<sup>3</sup>, Adrian F. Meyer<sup>4,5</sup>
+
+1. Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic
+2. Swansea Lab for Animal Movement, Biosciences, College of Science, Swansea University, Swansea, UK
+3. Department of Ethology, Institute of Animal Science, Prague, Czechia
+4. Institute Geomatics, University of Applied Sciences and Arts Northwestern Switzerland (FHNW), Muttenz, Switzerland
+5. Remote Sensing Laboratories, Department of Geography, University of Zurich, Zurich, Switzerland
+
+\* Corresponding author. Manuscript in preparation (2026).
+
+[CITATION.cff](CITATION.cff) contains the preferred study citation and separate software metadata. Report the software version, model, class definition, preprocessing and validation settings with your results.
+
+## License
+
+The [Deer Studio Scientific Use License 1.0](LICENSE) grants free, unlimited scientific use of the software and bundled model packages. Modified versions offered over a network must make their corresponding source available to users. Commercial use, including commercial SaaS, is reserved to Adrian F. Meyer and Anna Pilská and requires a separate written agreement with both.
+
+This is a custom source-available license. Earlier MIT permissions remain in force for copies already licensed that way. Study recordings, annotations, research tables, figures and third-party materials have separate rights. Check permissions before sharing them.

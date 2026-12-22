@@ -1,31 +1,86 @@
-MIT License
+Deer Studio Scientific Use License 1.0
+Effective for Deer Studio 2.4.0, 22 December 2026
 
 Copyright (c) 2026 Adrian F. Meyer
+Commercial licensing contacts and reserved commercial users
+Adrian F. Meyer and Anna Pilská
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Scope
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This license covers the Deer Studio software, its documentation and the four
+bundled model packages (model.json and model.ubj), to the extent the rights
+holders can license them. "Software" includes modified versions of those
+materials. This is a custom source-available license.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Study recordings, annotations, the event workbook, historical archives,
+research tables, figures and third-party materials are outside this grant.
+Obtain any permissions required for those materials separately. Dependencies
+are governed by their own licenses. Nothing here changes rights already
+granted for an earlier copy under another license, including the MIT License.
 
-Citation requested (in preparation, 2026):
-Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach
-2026 (in preparation)
-Anna Pilská (1)*, Miloš Ježek (1), Václav Silovský (1), Mark Holton (3), Rory Wilson (3),
-Luděk Bartoš (1,4), Adrian F. Meyer (2)
-1 Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic
-2 Institute Geomatics, University of Applied Sciences and Arts Northwestern Switzerland (FHNW), Muttenz, Switzerland
-3 Swansea Lab for Animal Movement, Biosciences, College of Science, Swansea University, Swansea, UK
-4 Department of Ethology, Institute of Animal Science, Prague, Czechia
+2. Scientific use
+
+Subject to the conditions below, the rights holders grant everyone a
+worldwide, royalty-free, nonexclusive license for the duration of the
+applicable rights to use, run, study, copy, modify and share the Software
+for scientific research, teaching, replication, peer assessment and other
+noncommercial purposes. There are no limits on users, installations, sites,
+records, analyses, computing capacity or duration. Registration and prior
+approval are unnecessary for these uses.
+
+Scientific work includes training and evaluating models, testing hypotheses,
+collaborating across institutions, and publishing results, including in
+paid journals. Employment, research funding, grants and institutional
+affiliation alone do not make a scientific use commercial. A scientific
+purpose does not authorize a commercial product or service under section 3.
+
+3. Commercial rights
+
+Commercial use of the Software is reserved to Adrian F. Meyer and Anna
+Pilská. Any other person or organization must obtain a separate written
+commercial license from both of them before such use. This includes selling
+or renting the Software, incorporating it into a commercial product,
+providing paid analysis or consulting with it, using it in commercial
+operations, or offering it through a commercial hosted service, API,
+software as a service (SaaS) or managed platform. This applies to original
+and modified versions, including free tiers of commercial offerings.
+Sharing source code does not confer commercial rights.
+
+4. Sharing and network access
+
+When distributing the Software, preserve the copyright and license notices,
+include this license and identify any changes and their dates. Offer every
+recipient the complete corresponding source at no charge under these same
+terms, without additional restrictions. Provide the source with each copy
+or a working download link for the exact version distributed.
+
+If you operate a modified version for users over a network, prominently
+offer those users a free download of its complete corresponding source
+through the service for as long as it is available. A research group may
+host the Software for noncommercial scientific use under these terms.
+
+Corresponding source means the preferred editable form of the covered
+Software and changes, including the scripts and instructions needed to
+build, install and run that version. It excludes independent dependencies,
+credentials, private recordings, personal data and research outputs.
+
+5. Research outputs and attribution
+
+This license claims no ownership of your inputs, predictions, trained
+models or publications. Output does not become subject to this license
+solely through use of the Software. Redistributing covered components
+within an output remains subject to sections 3 and 4. Please cite the study
+and identify the software version using CITATION.cff. Citation is requested
+as a scientific courtesy and is not a condition of the grant.
+
+6. Termination and disclaimer
+
+The permissions in this license terminate on breach and are reinstated
+when the breach is remedied within 30 days of notice. Compliant recipients
+retain their own permissions. No trademark rights or endorsement are granted.
+
+The Software is provided as is, without warranties of accuracy, fitness for
+a particular purpose, merchantability or noninfringement. You are responsible
+for validating results and for compliance with data and animal research
+requirements. To the extent permitted by law, the rights holders and
+contributors are not liable for losses or damages arising from its use.

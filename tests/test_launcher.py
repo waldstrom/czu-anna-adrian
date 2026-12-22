@@ -13,13 +13,14 @@ from urllib.request import ProxyHandler, build_opener
 import pytest
 import uvicorn
 
-from validation_studio import __main__ as launcher
-from validation_studio import server as service
+from deer_studio import __main__ as launcher
+from deer_studio import __version__, workspace_path
+from deer_studio import server as service
 
 
 def test_occupied_port_does_not_create_app_open_browser_or_touch_run(tmp_path, monkeypatch, capsys):
     workspace = tmp_path / "workspace"
-    status = workspace / "runs" / ("a" * 32) / "status.json"
+    status = workspace / "field" / "jobs" / ("a" * 32) / "status.json"
     status.parent.mkdir(parents=True)
     status.write_text('{"status":"running","id":"' + "a" * 32 + '"}')
     original = status.read_bytes()
@@ -31,7 +32,6 @@ def test_occupied_port_does_not_create_app_open_browser_or_touch_run(tmp_path, m
     assert result == 1
     assert calls == []
     assert status.read_bytes() == original
-    assert not (status.parent / "cancel.requested").exists()
     message = capsys.readouterr().err
     assert "already in use" in message
     assert "--port 8766" in message
@@ -144,15 +144,14 @@ def test_real_server_opens_empty_workspace_without_any_model_run(tmp_path, monke
         base = f"http://127.0.0.1:{captured['port']}"
         with opener.open(base + "/", timeout=3) as response:
             assert response.status == 200
-            assert b"validation" in response.read().lower()
+            assert b"Deer Studio" in response.read()
         with opener.open(base + "/api/bootstrap", timeout=3) as response:
             packet = json.load(response)
             assert packet["session_token"]
-            assert packet["config"]["models"]
-        with opener.open(base + "/api/runs", timeout=3) as response:
-            assert json.load(response) == {"runs": []}
-        assert list((workspace / "datasets").iterdir()) == []
-        assert list((workspace / "runs").iterdir()) == []
+            assert packet["service"]["version"] == __version__
+        with opener.open(base + "/api/field/history", timeout=3) as response:
+            assert json.load(response) == {"jobs": [], "sources": []}
+        assert {item.name for item in workspace.iterdir()} == {"field"}
     finally:
         if "server" in captured:
             captured["server"].should_exit = True
@@ -163,3 +162,38 @@ def test_real_server_opens_empty_workspace_without_any_model_run(tmp_path, monke
     assert browser_calls == []
 
 
+def test_workspace_path_prefers_explicit_or_existing_field_data(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CZU_STUDIO_DATA", raising=False)
+    current = tmp_path / ".deer_studio"
+    previous = tmp_path / ".validation_studio"
+    previous.mkdir()
+    assert workspace_path() == current
+    (previous / "field").mkdir()
+    assert workspace_path() == previous
+    current.mkdir()
+    (current / "setup.log").touch()
+    assert workspace_path() == previous
+    (current / "field").mkdir()
+    assert workspace_path() == current
+    monkeypatch.setenv("CZU_STUDIO_DATA", "recordings")
+    assert workspace_path() == tmp_path / "recordings"
+    assert workspace_path("separate") == tmp_path / "separate"
+
+
+def test_cli_rejects_network_binding_and_invalid_ports():
+    for arguments in (["--host", "0.0.0.0"], ["--port", "-1"], ["--port", "65536"]):
+        with pytest.raises(SystemExit) as error:
+            launcher.main(arguments)
+        assert error.value.code == 2
+
+
+def test_cli_reports_version_and_unwritable_folder(tmp_path, capsys):
+    with pytest.raises(SystemExit) as result:
+        launcher.main(["--version"])
+    assert result.value.code == 0
+    assert f"Deer Studio {__version__}" in capsys.readouterr().out
+    bad_folder = tmp_path / "recordings"
+    bad_folder.touch()
+    assert launcher.main(["--port", "0", "--data-dir", str(bad_folder)]) == 1
+    assert "writable" in capsys.readouterr().err

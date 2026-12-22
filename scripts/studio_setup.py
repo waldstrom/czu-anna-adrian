@@ -22,8 +22,8 @@ def runtime_problem(*, exact=False, tools=False):
         return "Studio needs 64-bit CPython."
     if exact and version != (3, 12):
         return "This interpreter is not Python 3.12."
-    if version < (3, 10) or (sys.platform == "win32" and version > (3, 14)):
-        return "Use Python 3.10 to 3.14 on Windows or 3.10 or later on Linux and macOS."
+    if not (3, 10) <= version <= (3, 14):
+        return "Use standard Python 3.10 to 3.14. Python 3.12 is recommended."
     if sys.platform == "win32" and sysconfig.get_platform() != "win-amd64":
         return "Use the Windows x64 installer."
     if sysconfig.get_config_var("Py_GIL_DISABLED") in (1, "1"):
@@ -64,7 +64,10 @@ def probe(args):
 def log(message):
     print(message, flush=True)
     try:
-        folder = ROOT / ".validation_studio"
+        folder = ROOT / ".deer_studio"
+        previous = ROOT / ".validation_studio"
+        if not (folder / "field").exists() and (previous / "field").is_dir():
+            folder = previous
         folder.mkdir(exist_ok=True)
         with (folder / "setup.log").open("a", encoding="utf-8") as stream:
             stream.write(f"{datetime.now().isoformat(timespec='seconds')} {message}\n")
@@ -143,7 +146,7 @@ def _prepare_cache(folder, python, stamp, label):
 
 def environment(cuda):
     label = "CUDA" if cuda else "CPU"
-    folder = ROOT / (".studio-cuda" if cuda else ".validation-venv")
+    folder = ROOT / (".studio-cuda" if cuda else ".studio-cpu")
     python = folder / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     common = ROOT / "requirements-studio-common.txt"
     requirements = ROOT / ("requirements-studio-cuda.txt" if cuda else "requirements-studio.txt")
@@ -158,7 +161,7 @@ def environment(cuda):
         subprocess.run([str(python), "-m", "pip", "install", "--only-binary=:all:",
                         "-r", str(requirements)], check=True)
         # A partial install or missing system library must never count as ready.
-        subprocess.run([str(python), "-c", "import xgboost, pandas, pyarrow, sklearn, fastapi, uvicorn"],
+        subprocess.run([str(python), "-c", "import xgboost, pandas, pyarrow, sklearn, fastapi, uvicorn, openpyxl"],
                        check=True)
         stamp.write_text(signature, encoding="ascii")
     return str(python)
@@ -195,7 +198,7 @@ def cuda_environment():
     # build checks. Native crashes are isolated from this launcher.
     for attempt in range(2):
         log("Checking XGBoost CUDA support with a small fit and prediction.")
-        probe = subprocess.run([python, "-m", "validation_studio.field_engine", "cuda"],
+        probe = subprocess.run([python, "-m", "deer_studio.field_engine", "cuda"],
                                env=dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                                         MKL_NUM_THREADS="1"), timeout=60, capture_output=True,
                                text=True, errors="replace")
@@ -227,18 +230,27 @@ def cuda_environment():
 def main(args):
     if args and args[0] in ("--probe-312", "--probe-compatible", "--probe-venv"):
         return probe(args)
-    problem = runtime_problem(tools=sys.platform == "win32")
+    problem = runtime_problem(tools=True)
     if problem:
         log(f"Cannot use {sys.executable} ({platform.python_version()}). {problem}")
         raise SystemExit("Install 64-bit Python 3.12 with pip and venv. See docs/install.md.")
     os.chdir(ROOT)
-    log(f"Using CPython {platform.python_version()} ({sysconfig.get_platform()}) at {sys.executable}")
+    if "--version" in args:
+        return subprocess.call([sys.executable, "-m", "deer_studio", "--version"])
     if "--help" in args or "-h" in args:
-        print("Launchers try NVIDIA CUDA automatically on Windows x64 and Linux x86-64. "
-              "Use --cpu to skip CUDA or --cuda to try it without hardware detection.", flush=True)
-        return subprocess.call([sys.executable, "-m", "validation_studio", "--help"])
+        print("Deer Studio launcher options\n"
+              "  --cpu          Skip the automatic NVIDIA check on Windows x64 and Linux x86-64.\n"
+              "  --cuda         Try NVIDIA acceleration directly, with CPU fallback.\n"
+              "  --setup-only   Install and test the environment without starting the server.\n"
+              "  --no-open      Start the server without opening a browser.\n", flush=True)
+        return subprocess.call([sys.executable, "-m", "deer_studio", "--help"])
+    log(f"Using CPython {platform.python_version()} ({sysconfig.get_platform()}) at {sys.executable}")
     if "--cpu" in args and "--cuda" in args:
         raise SystemExit("Choose either --cpu or --cuda, or omit both for automatic detection.")
+    if "--no-open" in args and "--open" in args:
+        raise SystemExit("Choose either --open or --no-open.")
+    if sys.platform == "darwin":
+        log("macOS support is limited and untested. Using CPU only.")
     cuda, detail = cuda_candidate(args)
     log(detail)
     if cuda:
@@ -257,9 +269,25 @@ def main(args):
             log(f"CPU setup failed ({exc}).")
             raise SystemExit("Check the error above and docs/install.md. Install Python 3.12 with pip "
                              "and venv. On macOS also check libomp.") from exc
+    if "--setup-only" in args:
+        profile = "CUDA" if cuda else "CPU"
+        log(f"Checking Deer Studio imports and {profile} training and prediction.")
+        try:
+            subprocess.run([python, "-c", "import deer_studio.server, pyarrow, uvicorn, openpyxl"],
+                           check=True, timeout=90)
+            if not cuda:  # CUDA already passed the fit and prediction check above.
+                subprocess.run([python, "-m", "deer_studio.field_engine", "cpu"], check=True,
+                               timeout=60, stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log(f"Deer Studio setup check failed ({exc}). See docs/install.md.")
+            return 1
+        log(f"Deer Studio is ready for {profile} training and prediction. Start the launcher without --setup-only.")
+        return 0
     log(f"Launching Deer Studio with {python}")
-    command = [python, "-m", "validation_studio", "--open",
-               *[arg for arg in args if arg not in ("--cuda", "--cpu")]]
+    command = [python, "-m", "deer_studio"]
+    if "--no-open" not in args:
+        command.append("--open")
+    command.extend(arg for arg in args if arg not in ("--cuda", "--cpu", "--open", "--no-open"))
     env = dict(os.environ, DEER_STUDIO_PROFILE="cuda" if cuda else "cpu", DEER_STUDIO_SETUP_DETAIL=detail)
     if sys.platform == "win32":
         return subprocess.call(command, env=env)

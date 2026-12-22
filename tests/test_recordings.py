@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio import recordings
-from validation_studio.recordings import load_recording, split_text
+from deer_studio import recordings
+from deer_studio.recordings import load_recording, split_text
 
 
 def test_sample_matches_study_and_forced_grid_is_opt_in():

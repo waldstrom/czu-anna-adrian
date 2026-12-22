@@ -1,1 +1,0 @@
-animal_id,site_id,sex,age_class,cohort_id,deployment_id,session_id,deployment_start_iso,deployment_end_iso,sensor_model,collar_model,sensor_mount_position,axis_convention,raw_acceleration_hz,raw_magnetometer_hz,input_processing_stage,calibration_protocol,calibration_record,notes

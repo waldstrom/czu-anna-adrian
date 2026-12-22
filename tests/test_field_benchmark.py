@@ -5,8 +5,8 @@ import time
 import pytest
 
 from test_field_api import API, client, recording, upload
-from validation_studio import field_api, field_benchmark as benchmark, field_engine
-from validation_studio.runtime import digest, read_json
+from deer_studio import field_api, field_benchmark as benchmark, field_engine
+from deer_studio.runtime import digest, read_json
 
 URL = f"{API}/benchmark"
 
