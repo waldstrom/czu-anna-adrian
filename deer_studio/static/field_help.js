@@ -19,7 +19,7 @@ const fieldHelp = (() => {
   const batch = "Process one file at a time with the same settings. Each file gets its own run. A failed file does not block the others. Keep the launcher running.";
   const exportRun = "Save the predictions or model together with the run settings, input checksums and feature definitions. Use these files to document your analysis.";
   const topics = {
-    citation: "Cite the associated study and report your Deer Studio version, model, sensor units, sampling rate and validation design. The software license covers code and model packages. Check recording permissions separately.",
+    citation: "Cite the associated study and report your Deer Studio version, model, sensor units, sampling rate and validation design. The same scientific-use terms cover the software, models and bundled datasets, even if you analyze the data in another tool.",
     pretrained: "Start with the built-in example or use a short recording of your own. " + model,
     training: "Learn the behaviours in your labels. An ordinary CPU can fit a small dataset. Try synthetic data to check the workflow before preparing field observations.",
     labelled: recording + " Training also requires behaviour labels, either in the sensor file or in a separate table.",
@@ -242,7 +242,7 @@ const fieldHelp = (() => {
   };
   const downloads = {
     "CITATION.cff": "Save the full paper citation with author affiliations and the Deer Studio software version.",
-    "LICENSE": "Read the scientific grant, network source-sharing rules and commercial licensing terms.",
+    "LICENSE": "Read the terms for the software, models and bundled datasets. When sharing recordings, include this license and the metadata needed to interpret the data.",
     "paper_example.csv": "Save DT1 predictions from the model that excluded this animal from training.",
     "overall.csv": "Pooled and animal-level performance summaries across study candidates.",
     "animals.csv": "Scores broken down by held-out deer. Use this to inspect variation between animals.",
