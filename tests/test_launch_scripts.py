@@ -13,7 +13,7 @@ from scripts import studio_setup as setup
 @pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX shell")
 @pytest.mark.parametrize("candidate", [True, False])
 def test_shell_ignores_nonfunctional_python(tmp_path, candidate):
-    launcher = tmp_path / "launch_validation_studio.sh"
+    launcher = tmp_path / "launch_deer_studio.sh"
     launcher.write_bytes((setup.ROOT / launcher.name).read_bytes())
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/studio_setup.py").write_bytes(Path(setup.__file__).read_bytes())
@@ -70,9 +70,9 @@ def test_stamp_requires_success_and_covers_shared_dependencies(project, monkeypa
     monkeypatch.setattr(setup.subprocess, "run", command)
     with pytest.raises(subprocess.CalledProcessError):
         setup.environment(False)
-    assert not (project / ".validation-venv/requirements.sha256").exists()
+    assert not (project / ".studio-cpu/requirements.sha256").exists()
     cpu = setup.environment(False)
-    assert Path(cpu).is_relative_to(project / ".validation-venv")
+    assert Path(cpu).is_relative_to(project / ".studio-cpu")
     assert calls[-2][-1] == str(project / "requirements-studio.txt")
     cached = len(calls)
     assert setup.environment(False) == cpu
@@ -107,7 +107,7 @@ def launch(monkeypatch, system="win32", arch="AMD64", options=(), *, inventory="
             return subprocess.CompletedProcess(args, 0, inventory)
         if args[1:3] == ["-m", "pip"]:
             return subprocess.CompletedProcess(args, 0)
-        assert args == ["CUDA python", "-m", "validation_studio.field_engine", "cuda"]
+        assert args == ["CUDA python", "-m", "deer_studio.field_engine", "cuda"]
         result = next(responses, "20.12")
         if isinstance(result, Exception):
             raise result
@@ -116,6 +116,7 @@ def launch(monkeypatch, system="win32", arch="AMD64", options=(), *, inventory="
         return subprocess.CompletedProcess(args, 0, result, "")
 
     monkeypatch.setattr(setup.sys, "platform", system)
+    monkeypatch.setattr(setup.sysconfig, "get_config_var", lambda name: 0)
     if system == "win32":
         monkeypatch.setattr(setup.sysconfig, "get_platform", lambda: "win-amd64")
     monkeypatch.setattr(setup.platform, "machine", lambda: arch)
@@ -128,18 +129,19 @@ def launch(monkeypatch, system="win32", arch="AMD64", options=(), *, inventory="
     (command, env), = commands
     profile = "cuda" if profiles[-1] else "cpu"
     assert env["DEER_STUDIO_PROFILE"] == profile
-    assert command == [f"{profile.upper()} python", "-m", "validation_studio", "--open", *server_args]
+    browser = [] if "--no-open" in options else ["--open"]
+    assert command == [f"{profile.upper()} python", "-m", "deer_studio", *browser, *server_args]
     return profiles, probes, env["DEER_STUDIO_SETUP_DETAIL"]
 
 
 @pytest.mark.parametrize("system,arch", [("win32", "AMD64"), ("linux", "x86_64")])
 def test_double_click_prefers_verified_cuda_even_with_existing_cpu(project, monkeypatch, system, arch):
-    (project / ".validation-venv").mkdir()
+    (project / ".studio-cpu").mkdir()
     calls, probes, detail = launch(monkeypatch, system, arch)
     assert calls == [True]
     assert [p[0] for p in probes] == ["nvidia-smi", "CUDA python"]
     assert "CUDA verified" in detail
-    log = (project / ".validation_studio/setup.log").read_text(encoding="utf-8")
+    log = (project / ".deer_studio/setup.log").read_text(encoding="utf-8")
     assert "RTX 3090" in log and "610.88" in log and detail in log
 
 
@@ -170,13 +172,62 @@ def test_hidden_gpu_and_conflicting_options(project, monkeypatch):
         setup.main(["--cuda", "--cpu"])
 
 
+def test_headless_launch_forwards_workspace_and_port(project, monkeypatch):
+    assert launch(monkeypatch, options=["--cpu", "--no-open"])[0] == [False]
+    with pytest.raises(SystemExit, match="either"):
+        setup.main(["--open", "--no-open"])
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_setup_only_checks_cached_cpu_without_starting_server(project, monkeypatch, success):
+    commands = []
+    def run(args, **kwargs):
+        commands.append(args)
+        if not success and args[-1] == "cpu":
+            raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(setup, "environment", lambda cuda: "test-python")
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    monkeypatch.setattr(setup.subprocess, "call", lambda *_a, **_k: pytest.fail("server started"))
+    monkeypatch.setattr(setup.os, "execve", lambda *_a, **_k: pytest.fail("server started"))
+    assert setup.main(["--cpu", "--setup-only"]) == (0 if success else 1)
+    imports, fit = commands
+    assert "deer_studio.server" in imports[-1]
+    assert fit == ["test-python", "-m", "deer_studio.field_engine", "cpu"]
+    log = (project / ".deer_studio/setup.log").read_text()
+    assert ("ready for CPU training" in log) == success
+
+
+def test_setup_log_respects_existing_workspace(project):
+    previous = project / ".validation_studio"
+    (previous / "field").mkdir(parents=True)
+    setup.log("prior workspace")
+    assert "prior workspace" in (previous / "setup.log").read_text()
+    current = project / ".deer_studio"
+    assert not current.exists()
+    (current / "field").mkdir(parents=True)
+    setup.log("current workspace")
+    assert "current workspace" in (current / "setup.log").read_text()
+    assert "current workspace" not in (previous / "setup.log").read_text()
+
+
+@pytest.mark.parametrize("switch", ["--help", "--version"])
+def test_display_only_commands_do_not_install_or_write_logs(project, monkeypatch, switch):
+    commands = []
+    monkeypatch.setattr(setup.subprocess, "call", lambda args: commands.append(args) or 0)
+    monkeypatch.setattr(setup, "environment", lambda *_: pytest.fail("installation triggered"))
+    assert setup.main([switch]) == 0
+    assert commands == [[sys.executable, "-m", "deer_studio", switch]]
+    assert not (project / ".deer_studio").exists()
+
+
 @pytest.mark.parametrize("outcome", [("CUDA driver unavailable",), subprocess.TimeoutExpired("probe", 60),
                                       "nan", "invalid"])
 def test_probe_failure_starts_cpu_and_records_reason(project, monkeypatch, outcome):
     profiles, _, detail = launch(monkeypatch, outcomes=[outcome])
     assert profiles == [True, False]
     assert "Using CPU" in detail
-    assert detail in (project / ".validation_studio/setup.log").read_text(encoding="utf-8")
+    assert detail in (project / ".deer_studio/setup.log").read_text(encoding="utf-8")
 
 
 def test_cuda_install_failure_uses_separate_cpu_environment(project, monkeypatch):
@@ -198,7 +249,7 @@ def test_wrong_cuda_wheel_is_repaired_once_then_rechecked(project, monkeypatch, 
     assert profiles == ([True] if repair_succeeds else [True, False])
     repairs = [cmd for cmd in probes if "--force-reinstall" in cmd]
     assert len(repairs) == 1 and repairs[0][0] == "CUDA python" and repairs[0][-1] == "xgboost==3.0.5"
-    assert sum("validation_studio.field_engine" in cmd for cmd in probes) == 2
+    assert sum("deer_studio.field_engine" in cmd for cmd in probes) == 2
 
 
 def test_missing_cuda_package_pin_falls_back_without_guessing_version(project, monkeypatch):
@@ -241,15 +292,15 @@ def test_unusable_python_fails_both_probes_and_regular_setup(project, monkeypatc
         monkeypatch.setitem(sys.modules, problem, None)
     for switch in ("--probe-312", "--probe-compatible"):
         assert setup.main([switch]) == 1
-    assert not (project / ".validation_studio").exists()
+    assert not (project / ".deer_studio").exists()
     with pytest.raises(SystemExit, match="Python 3.12"):
         setup.main(["--cpu"])
-    assert "bad.exe" in (project / ".validation_studio/setup.log").read_text()
-    assert not (project / ".validation-venv").exists()
+    assert "bad.exe" in (project / ".deer_studio/setup.log").read_text()
+    assert not (project / ".studio-cpu").exists()
 
 
 def _old_environment(project, cuda):
-    folder = project / (".studio-cuda" if cuda else ".validation-venv")
+    folder = project / (".studio-cuda" if cuda else ".studio-cpu")
     python = folder / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     python.parent.mkdir(parents=True)
     python.touch()
@@ -263,7 +314,7 @@ def _old_environment(project, cuda):
 @pytest.mark.parametrize("issue", ["version", "architecture", "broken", "missing", "timeout", "stub"])
 def test_preserves_and_rebuilds_stale_profiles(project, monkeypatch, cuda, issue):
     folder, python = _old_environment(project, cuda)
-    workspace = project / ".validation_studio"
+    workspace = project / ".deer_studio"
     workspace.mkdir()
     (workspace / "analysis").write_bytes(b"original")
     if issue == "version":

@@ -12,7 +12,7 @@ import pytest
 
 from test_field_api import API, client, wait_for_job
 from test_field_queue import BATCHES, _wait as wait_for_batch
-from validation_studio import field_api, field_jobs, recordings
+from deer_studio import field_api, field_jobs, recordings
 
 ORIGIN = pd.Timestamp("2026-01-31 23:55:00.300")
 PART = 3000

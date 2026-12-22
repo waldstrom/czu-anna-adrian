@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from validation_studio.study_models import ROOT, evaluation
+from deer_studio.study_models import ROOT, evaluation
 
 INK, SUB, RULE, PAPER = "#143632", "#49605c", "#d7e0dd", "#f9fbf8"
 GREEN = "#087363"

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from validation_studio import runtime
+from deer_studio import runtime
 
 
 def windows_error(code, source, destination):

@@ -1,23 +1,28 @@
-# Data directories
-data/
-processed_data/
+# Local recordings, application settings, and Python environments
+.deer_studio/
+.studio-cpu/
+.studio-cpu.backup-*/
+.studio-cuda/
+.studio-cuda.backup-*/
+.venv/
+.env
 
-# Experiment outputs
-experiments/
-processed_data_old/
-processed_data_*/
-/experiments_cv
-
-# Local validation workspace and launcher environment
+# Existing local data and older environments
 .validation_studio/
 .validation-venv/
 .validation-venv.backup-*/
-.pytest_cache/
-__pycache__/
-*.pyc
-
-# Separate compute environments
 .apollo-venv/
 .apollo-work/
-.studio-cuda/
-.studio-cuda.backup-*/
+data/
+processed_data/
+processed_data_old/
+processed_data_*/
+experiments/
+experiments_cv/
+
+# Tests and build output
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.coverage
+.DS_Store

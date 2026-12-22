@@ -1,4 +1,4 @@
-"""Verify the reviewer inventory from the original files and published study."""
+"""Verify the recording inventory from the original files and published study."""
 from pathlib import Path
 
 import pytest

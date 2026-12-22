@@ -9,8 +9,8 @@ import pandas as pd
 import pytest
 from openpyxl import Workbook
 
-from validation_studio import revision_data as rd
-from validation_studio.runtime import digest
+from deer_studio import revision_data as rd
+from deer_studio.runtime import digest
 
 
 HEADER = ["Filename", *rd.RAW_AXES, "Date", "Time hh:mm:ss.ddd", "Acc_x sm", "Marked event", ""]

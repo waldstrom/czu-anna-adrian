@@ -5,9 +5,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio.engine import _predict
-from validation_studio.metrics import basic_scores
-from validation_studio.study_models import MODEL_IDS, ROOT, _load, evaluation, load_model
+from deer_studio.study_models import _predict
+from deer_studio.metrics import basic_scores
+from deer_studio.study_models import MODEL_IDS, ROOT, _load, evaluation, load_model
 
 
 @pytest.mark.parametrize("key,width,expected", [

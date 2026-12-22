@@ -16,17 +16,17 @@ import numpy as np
 import pandas as pd
 
 from scripts.build_study import digest, read, require, verified
-from validation_studio.engine import _predict
-from validation_studio.features import extract_features
-from validation_studio.field_engine import _rows
-from validation_studio.metrics import basic_scores
-from validation_studio.study_models import MODEL_IDS, ROOT
+from deer_studio.study_models import _predict
+from deer_studio.features import extract_features
+from deer_studio.field_engine import _rows
+from deer_studio.metrics import basic_scores
+from deer_studio.study_models import MODEL_IDS, ROOT
 
 KEYS = ["model_id", "animal_id", "session_id", "window_start_ns", "window_end_ns"]
 
 
 def recording(task):
-    from validation_studio.recordings import load_recording
+    from deer_studio.recordings import load_recording
 
     path, animal, models, method = task
     data, _ = load_recording(path, paper_codes=True, force_10hz=method == "grid")

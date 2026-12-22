@@ -8,9 +8,9 @@ import pandas as pd
 import pytest
 
 from test_field_api import API, client, upload, wait_for_job
-from validation_studio.field_ethogram import codebook
-from validation_studio.runtime import write_json
-from validation_studio.server import create_app
+from deer_studio.field_ethogram import codebook
+from deer_studio.runtime import write_json
+from deer_studio.server import create_app
 
 
 def parse(data):

@@ -1,6 +1,8 @@
 # Study recordings and examples
 
-The [15 original DDMT exports](revision-dataset/) and [event codebook](explanation_revision_data.xlsx) are the complete source data for the paper’s FULL cross-validation run. The files are included in both the Git repository and its ZIP download. You can inspect the results, verify the inputs and prepare the recordings without retrieving an older revision.
+The [15 original DDMT exports](revision-dataset/) and [event codebook](explanation_revision_data.xlsx) are the complete source data for the paper’s FULL cross-validation run. The files are included in both the Git repository and its ZIP download. You can inspect the results, verify the inputs and prepare the recordings in a single download.
+
+The software [license](../LICENSE) excludes these research data. Confirm the applicable permissions before reusing or distributing the recordings or annotations.
 
 ## Find a deer
 
@@ -17,7 +19,7 @@ Each row is one biological individual and one outer validation fold. Files are i
 | **DT7** | 182 | [182_DT7.txt](revision-dataset/182_DT7.txt) · [182_DT7_2.txt](revision-dataset/182_DT7_2.txt) · [182_DT7_3.txt](revision-dataset/182_DT7_3.txt) | 702,242 | 23,912 |
 | **All seven** | **4 loggers** | **15 files** | **3,392,375** | **103,135** |
 
-The original filenames and directory layout are preserved for the paper scripts. DT5 starts at suffix `_2` in the recorded study inventory. Each source occurs exactly once. The [machine-readable index](recordings.json) includes recording times, measured rates, byte sizes, SHA-256 checksums and fold assignments. No time zone was supplied.
+The original filenames and directory layout are preserved to keep the study manifest and analysis scripts compatible. DT5 starts at suffix `_2` in the recorded study inventory. Each source occurs exactly once. The [machine-readable index](recordings.json) includes recording times, measured rates, byte sizes, SHA-256 checksums and fold assignments. No time zone was supplied.
 
 ## Explore or train
 
@@ -51,7 +53,7 @@ For a stronger check, rebuild the exact analysis input in temporary storage usin
 | File | Purpose |
 |---|---|
 | [merge_train_data_ID.zip](merge_train_data_ID.zip) | Earlier identified training export. Use `merge_train_data_ID/XGB_all_logger.csv` once. Its 1,111,106 labelled rows already include the four component CSVs in the archive. |
-| [animal_recording_metadata.csv](animal_recording_metadata.csv) | Author-provided recording bounds, counts and enclosures for the earlier whole-second CSV. See its [source audit](../docs/training-data-ID.md). The continuous TXT exports have their own clocks and row counts. |
+| [animal_recording_metadata.csv](animal_recording_metadata.csv) | Author-provided recording bounds, counts and enclosures for the earlier whole-second CSV. The continuous TXT exports have their own clocks and row counts. |
 | [red_deer_examples.zip](red_deer_examples.zip) | Original inference example containing `test_all_wo_other.csv`. |
 
 Keep these historical sources separate from the 15-file FULL analysis. Combining them would mix different preprocessing and time conventions and could duplicate observations.

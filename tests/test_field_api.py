@@ -9,10 +9,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio import field_api, field_jobs
-from validation_studio.runtime import write_json
-from validation_studio.server import create_app
-from validation_studio.study_models import ROOT
+from deer_studio import field_api, field_jobs
+from deer_studio.runtime import write_json
+from deer_studio.server import create_app
+from deer_studio.study_models import ROOT
 
 API = "/api/field"
 
@@ -186,7 +186,7 @@ def test_large_upload_admission_checks_storage_and_completeness(client, tmp_path
 
 
 def test_insufficient_space_mid_preparation_rolls_back(client, tmp_path, monkeypatch):
-    from validation_studio import recordings
+    from deer_studio import recordings
     data = recording()
     monkeypatch.setattr(recordings, "MAX_ROWS", 120)
 
@@ -248,7 +248,7 @@ def test_changed_inputs_are_rejected_before_fitting(client, tmp_path, member, fi
 
 
 def test_directory_upload_has_ordered_reusable_parts(client, tmp_path, monkeypatch):
-    from validation_studio import recordings
+    from deer_studio import recordings
     monkeypatch.setattr(recordings, "MAX_ROWS", 125)
     data = recording()
     collection = "9" * 32

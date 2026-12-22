@@ -13,9 +13,9 @@ import numpy as np
 import pandas as pd
 
 from scripts.build_study import digest, read, require, verified, write
-from validation_studio.metrics import basic_scores
-from validation_studio.revision_data import _file_identity
-from validation_studio.study_models import ROOT
+from deer_studio.metrics import basic_scores
+from deer_studio.revision_data import _file_identity
+from deer_studio.study_models import ROOT
 
 SECOND = 1_000_000_000
 BUDGETS = ("observed", "predicted", "observed_bouts", "predicted_bouts")

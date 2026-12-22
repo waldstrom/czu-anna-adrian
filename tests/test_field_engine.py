@@ -6,9 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio import engine, field_engine as field
-from validation_studio.features import extract_features
-from validation_studio.study_models import load_model
+from deer_studio import field_engine as field
+from deer_studio.features import extract_features
+from deer_studio.study_models import _predict, load_model
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ def test_training_isolated_by_animal_and_class_alignment(tmp_path, recordings):
 
 
 @pytest.mark.parametrize("native", [True, False])
-def test_inference_identical_to_studio_and_ignores_labels(tmp_path, recordings, native):
+def test_inference_matches_native_classifier_and_ignores_labels(tmp_path, recordings, native):
     sample = recordings.iloc[:280].copy()
     if native:
         # A logger alternating 90 and 102 ms has a mean rate of 10.42 Hz.
@@ -89,14 +89,14 @@ def test_inference_identical_to_studio_and_ignores_labels(tmp_path, recordings, 
     bundle = load_model("motion-6")
     cfg = bundle["config"]
     cfg["columns"] = {k: k if k in sample and k != "label" else None for k in cfg["columns"]}
-    sample.to_csv(tmp_path / "sample.csv", index=False)
-    rows, audit = engine._prepare(tmp_path / "sample.csv", cfg, for_inference=True)
-    assert audit["ok"], audit["errors"]
     prepared = field._rows(sample, cfg, inference=True)
-    np.testing.assert_array_equal(prepared["_sample_end_ns"], rows["_sample_end_ns"])
+    starts = sample.timestamp.astype("datetime64[ns]").astype("int64").to_numpy()
+    ends = np.r_[starts[1:], starts[-1] + int(np.median(np.diff(starts)))]
+    np.testing.assert_array_equal(prepared["_sample_end_ns"], ends)
     assert prepared["_segment"].nunique() == 1
-    batch = extract_features(rows, cfg)
-    _, expected = engine._predict(bundle, batch.X, bundle["classes"])
+    assert set(prepared["_label"]) == {"Predict"}
+    batch = extract_features(prepared, cfg)
+    _, expected = _predict(bundle, batch.X, bundle["classes"])
     output = pd.read_csv(tmp_path / "study/predictions.csv")
     assert set(output.samples) == ({10, 11} if native else {10})
     np.testing.assert_allclose(output.filter(regex="^probability_"), expected, atol=1e-7)

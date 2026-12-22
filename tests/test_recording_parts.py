@@ -5,12 +5,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio import recording_parts, recordings
-from validation_studio.field_api import prepare
-from validation_studio.field_batches import sections
-from validation_studio.field_jobs import frames, selections
-from validation_studio.recording_parts import prepare_parts
-from validation_studio.runtime import digest, read_json
+from deer_studio import recording_parts, recordings
+from deer_studio.field_api import prepare
+from deer_studio.field_batches import sections
+from deer_studio.field_jobs import frames, selections
+from deer_studio.recording_parts import prepare_parts
+from deer_studio.runtime import digest, read_json
 
 
 def _import(path, *, rate=None, start=0, stop=None, thumb=False):

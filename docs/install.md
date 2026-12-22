@@ -1,91 +1,116 @@
-# Start Deer Studio on your computer
+# Install Deer Studio
 
-**Run the launcher once.** It selects a suitable installation for your computer. All four study models, training and evaluation work on CPU. On Windows and Linux, Studio checks for an NVIDIA graphics card automatically.
+**You can train and apply models on a CPU.** Start with a short recording on your laptop or desktop. A workstation helps with long deployments and repeated model fits. You can measure both on your own machine before committing to a large job.
 
-1. On [GitHub](https://github.com/waldstrom/czu-anna-adrian), choose **Code → Download ZIP**. Extract the entire folder somewhere you can write files, such as Documents. Allow about 736 MiB for the extracted project, including all paper recordings and the historical examples. Keep several more GB free for installation, prepared data and exports.
-2. On **Windows**, go straight to the launcher. On **Linux or macOS**, first install 64-bit Python 3.12 with pip and venv. Use the [macOS installer](https://www.python.org/downloads/macos/) or your Linux distribution’s Python. On Ubuntu or Debian, install the corresponding `python3-venv` package if needed.
-3. Connect to the internet and start the launcher for your system. Leave the window open while Studio downloads the required packages. Later starts reuse the local [Python environment](https://docs.python.org/3/library/venv.html) while it remains compatible.
+## First start
 
-| System | Start here |
+1. On [GitHub](https://github.com/waldstrom/czu-anna-adrian), choose **Code → Download ZIP**. Extract the entire ZIP into a writable local folder. Leave several GB free for dependencies, recordings, prepared tables and exports.
+2. Connect to the internet for the first installation. Follow the row for your system. The launcher keeps Python packages in the project folder. Subsequent starts reuse them until the environment or requirements change.
+3. Leave the terminal open. When **Studio is ready** appears, your browser should open automatically. Otherwise copy the printed local URL into a modern browser. No account is needed.
+4. Press **Ctrl+C** in the terminal to stop the server after you finish. Closing a browser tab leaves local jobs running.
+
+| Platform | Start in the extracted folder |
 | --- | --- |
-| Windows | Double-click **launch_validation_studio.bat** in the extracted folder. Allow a few minutes for [automatic Python setup](#python-on-windows). |
-| Linux | Open a terminal in the extracted folder and run `bash launch_validation_studio.sh`. |
-| macOS | Open Terminal. Type `cd ` followed by a space, drag the extracted folder into Terminal and press Return. Run `bash launch_validation_studio.sh`. If XGBoost reports missing OpenMP, install [libomp](https://formulae.brew.sh/formula/libomp) with `brew install libomp` using [Homebrew](https://brew.sh/) and try again. |
+| Windows x64 | Double-click **launch_deer_studio.bat**. It looks for compatible Python installations and can install Python 3.12 for your Windows account. |
+| Linux x86-64 | Install 64-bit Python 3.12 with pip and venv, then run `bash launch_deer_studio.sh`. On Ubuntu or Debian, install your interpreter’s matching venv package if needed. |
+| macOS – limited and untested | CPU only. Try the [standard Python 3.12 installer](https://www.python.org/downloads/macos/) and `bash launch_deer_studio.sh` in Terminal. If XGBoost cannot load OpenMP, see [libomp](https://formulae.brew.sh/formula/libomp). |
 
-On Linux and macOS the launcher checks the installed Python versions, starting with 3.12. It skips versions that cannot run the setup checks. If none work, it asks you to install Python with pip and venv.
+### Check your installation
 
-The browser opens when the local server is ready. If needed, copy the URL printed after **Studio is ready** into your browser. Choose **Pre-trained → Apply model**. Keep the example, the six-class Motion model and the default confidence threshold. Choose **Run inference**. Check the timeline and **Export results**. This example uses a deer included in the deployment fit. Use **Paper Example** for held-out predictions and **Evaluation** for independent animal folds.
+For a quick test without opening a browser, run one of the following commands. It checks the application imports, trains a small XGBoost classifier on synthetic data and checks its predictions. It leaves your study data untouched. Omit the options for a normal launch.
 
-Press **Ctrl+C** in the launcher to stop the server. Recordings and analyses remain in `.validation_studio` by default. Keep this directory private and back it up before replacing the project folder. CPU and CUDA launchers use the same data directory. Run one instance per workspace.
+| Windows PowerShell | Linux terminal |
+| --- | --- |
+| `.\launch_deer_studio.bat --cpu --setup-only` | `bash launch_deer_studio.sh --cpu --setup-only` |
+
+For an end-to-end check, open **Pre-trained → Apply model**. Keep the example recording, six-class Motion and the default threshold. Select **Run inference**, inspect the timeline and export a CSV. This animal contributed to the fitted model. For held-out predictions, open **Paper Example**. To practice training before importing your own files, select **Try synthetic data**.
+
+## Bring your own study
+
+- [Check your columns, units and clock](recordings.md) with one short, representative file. Start with the three acceleration axes. Choose Relative posture if you lack magnetometry.
+- [Train a model](field-engine.md) with labeled records and stable biological animal IDs. Include repeated deployments under the same animal ID. Use held-out animals to estimate transfer to new individuals.
+- [Benchmark your workflow](field-engine.md#workflow-benchmark) in **Setup & hardware → Run benchmark**. The test measures preparation, feature extraction, inference, exports and a training fit. These are performance measurements. They do not estimate accuracy on your study.
+- For long deployments, [choose a time interval](recordings.md#import-a-time-interval) or [process one recording at a time](field-engine.md#batch-inference). Training combines the eligible windows in memory. Check the [analysis limits](field-engine.md#resource-use) before a joint fit.
+
+## Data and upgrades
+
+Recordings, fits and run history live in `.deer_studio/field` by default. Both CPU and CUDA use this workspace. An existing `.validation_studio/field` is reused in place if the new location has no `field` directory. This keeps earlier Deer Studio work accessible on upgrade.
+
+Stop Studio and back up your workspace before upgrading. When extracting a new copy, point it to the previous workspace with `--data-dir` or copy the **whole workspace** into the new project folder. Select the folder containing `field`, one level above your recordings and runs. Do not copy Python environments. Keep one running server per workspace and only open workspaces you trust.
+
+For a permanent study folder outside the application, run the same command each time. Paths containing spaces need quotes.
+
+```powershell
+.\launch_deer_studio.bat --data-dir "$HOME\Documents\Deer study"
+```
+
+```bash
+bash launch_deer_studio.sh --data-dir "$HOME/Deer study"
+```
+
+With no explicit path, the environment variable `CZU_STUDIO_DATA` overrides the default workspace. To use a different local port, append `--port 8766`. For a terminal without a desktop, append `--no-open` and open the printed URL in a browser on the same computer. The app listens on the local loopback address.
+
+## CPU and optional NVIDIA acceleration
+
+On Windows x64 and Linux x86-64 the launcher checks `nvidia-smi`. When it finds a GPU, it installs the [full XGBoost package](https://pypi.org/project/xgboost/3.0.5/#files) into `.studio-cuda` and verifies a fit and prediction. Linux GPU wheels need glibc 2.28 or newer. Expect a larger first download. Look for **CUDA verified** in the terminal.
+
+If the check fails, Studio explains the reason and tries the CPU environment in `.studio-cpu`. The CPU profile uses [CPU-only XGBoost](https://pypi.org/project/xgboost-cpu/3.0.5/#files) on Windows and Linux. Intel or AMD graphics need no special setup. On macOS the standard XGBoost package runs on CPU.
+
+| Option | When to use it |
+| --- | --- |
+| No options | Automatic device selection for normal use. |
+| `--cpu` | Skip GPU setup. Suitable for initial tests, small jobs and computers with limited storage. |
+| `--cuda` | Try NVIDIA setup directly if automatic detection failed. CPU fallback remains available. |
+| `--help` | List the launcher options and local server settings. |
+| `--version` | Display the Deer Studio version. |
+
+The **Automatic** setting uses verified CUDA for XGBoost. Data preparation, feature extraction and exports use the CPU. For short runs, GPU startup may take longer than the work it saves. Check the run console and `analysis.json` for the actual device. If a native driver crash ends a job, restart with `--cpu`.
 
 ## Python on Windows
 
-The launcher checks that Python 3.12 x64 can actually run the setup script and create environments with pip. If the check fails, it tries the [Python install manager](https://docs.python.org/3/using/windows.html#installing-runtimes) and then [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) for your Windows account. It checks again after each attempt. If installation is unavailable, it looks for a working standard x64 CPython 3.10–3.14. The console shows which Python it used before checking for NVIDIA hardware.
+The launcher prefers standard 64-bit CPython 3.12. It also accepts 3.10–3.14 when the required packages are available. It checks for working venv and ensurepip modules. If no interpreter passes, it tries the [Python install manager](https://docs.python.org/3/using/windows.html#installing-runtimes) and then [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) for your account.
 
-**Managed or offline computer** — To skip automatic Python installation, set `STUDIO_PYTHON` to the full path of an existing supported interpreter. For example, in PowerShell opened in the extracted folder, replace the example path with your own and run both lines. The first installation of Studio packages still requires access to those packages.
+On a managed computer, set `STUDIO_PYTHON` to the full path of an existing interpreter to bypass automatic Python installation. Package installation still requires access to an approved package source.
 
 ```powershell
 $env:STUDIO_PYTHON = "C:\Tools\Python312\python.exe"
-.\launch_validation_studio.bat
+.\launch_deer_studio.bat
 ```
 
-Close that PowerShell window or run `Remove-Item Env:STUDIO_PYTHON` to return to automatic selection. If a previous CPU or CUDA environment has a missing interpreter or an incompatible Python version, Studio saves it with a dated `.backup-` suffix before rebuilding it. The original recordings and runs stay in `.validation_studio`.
+Close the PowerShell window or run `Remove-Item Env:STUDIO_PYTHON` to restore automatic selection. On Linux the equivalent is `STUDIO_PYTHON=/usr/bin/python3.12 bash launch_deer_studio.sh`.
 
-## How Studio chooses the device
+## Troubleshooting
 
-On **Windows x64 and Linux x86-64**, a normal launch checks for NVIDIA cards with `nvidia-smi`. When it finds one, Studio installs the [full XGBoost 3.0.5 package](https://pypi.org/project/xgboost/3.0.5/#files) in `.studio-cuda`, even if you already installed the CPU version. Allow extra time and disk space for the first download. Each launch verifies CUDA by training a small model and making predictions in a separate process. Look for **CUDA verified** in the console.
+The terminal shows package download errors. The launcher records its main decisions in `.deer_studio/setup.log` in the project folder, or alongside an existing older workspace there. This log is separate from the run history selected by `--data-dir`.
 
-If setup or verification fails, Studio explains why and starts with the separate CPU environment in `.validation-venv`. It also uses CPU on macOS, including Apple Silicon, or if you have only Intel or AMD graphics. The [XGBoost installation guide](https://xgboost.readthedocs.io/en/release_3.0.0/install.html) lists supported platforms. Linux GPU wheels need glibc 2.28 or later.
-
-**Optional overrides** are useful on managed computers or when troubleshooting. Close Studio first and run one command from the extracted folder. The CUDA option tries setup even when the driver tool is missing. Studio still falls back to CPU if verification fails.
-
-| System | Skip GPU setup | Try CUDA directly |
-| --- | --- | --- |
-| Windows x64, PowerShell | `.\launch_validation_studio.bat --cpu` | `.\launch_validation_studio.bat --cuda` |
-| Linux x86-64 | `bash launch_validation_studio.sh --cpu` | `bash launch_validation_studio.sh --cuda` |
-
-### Check a run
-
-1. In **Setup & hardware**, run the benchmark. The inventory lists cards, drivers and free memory. The CUDA test checks that XGBoost actually trained on the first visible device and made finite predictions.
-2. Keep **Automatic** for inference and training. Choose **CPU** for short runs if GPU startup takes longer than the work itself. Signal processing, feature extraction and exports use the CPU.
-3. Check the device recorded in the run console and `analysis.json`. When initialization or a recoverable GPU operation fails, Studio reports the reason and restarts model computation on CPU, including all validation folds. An unexpected native worker crash can still end the job. Choose **CPU** and rerun it.
-
-The [workflow benchmark](field-engine.md#workflow-benchmark) measures DDMT preparation, feature extraction, inference, exports and a 200-round fit on 82,307 windows. The quick CUDA check at launch runs separately. If preparation fails, check the recording named in the error before troubleshooting the GPU.
-
-## If something goes wrong
-
-| Symptom | Next step |
+| Symptom | What to do |
 | --- | --- |
-| Windows reports “No runtime installed that matches 3.12” | Use the updated launcher and check your connection. If automatic installation is blocked, try `py install 3.12` in PowerShell with the Python install manager or use the [Windows Python installer](https://www.python.org/downloads/windows/). Choose 3.12 x64 and double-click the launcher again. |
-| No Python or no matching package | Check the interpreter printed in the console. Choose standard 64-bit Python 3.12 with pip and venv. Check `STUDIO_PYTHON` if you configured a specific interpreter. |
-| Missing DLL on Windows | Install the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) for your architecture and reopen the launcher. |
-| Missing `venv` or `ensurepip` on Linux | Install your distribution’s venv package for the Python version in use. On Ubuntu with its default Python, run `sudo apt install python3-venv` if you administer the computer. |
-| Port already in use | Stop the previous Studio. Alternatively choose a separate workspace with `--port 8766 --data-dir "second-study"` after the launcher name. |
-| GPU detected but probe says “built without CUDA” | This describes the installed XGBoost package. Close the previous launcher with **Ctrl+C**, start the updated launcher normally and look for **CUDA verified**. Studio tries one repair if it finds a CPU-only library in `.studio-cuda`. If detection failed, try the CUDA command above. |
-| Setup falls back to CPU | Read the reason in `.validation_studio/setup.log` in the project folder. The launcher window also shows full package download errors. Check internet access, free disk space and the driver. Restart to retry, or use the CPU command above to skip the download. |
-| GPU memory, driver or initialization error | Run `nvidia-smi`, close other GPU jobs you own, and check the [NVIDIA driver](https://www.nvidia.com/en-us/drivers/) and [XGBoost GPU requirements](https://xgboost.readthedocs.io/en/release_3.0.0/gpu/index.html). On managed machines, ask the administrator which GPU your process can use. Respect `CUDA_VISIBLE_DEVICES` assignments. Reduce tree depth or split recordings by deployment. |
-| Python changed or the project moved | Close Studio and any terminal using the old environment, then relaunch. Check `.validation_studio/setup.log` for the interpreter and any repair details. If repair fails, rename only the affected package folder (`.validation-venv` or `.studio-cuda`) and retry. Preserve `.validation_studio`, which contains your work. |
+| No usable Python on Windows | Install [Python 3.12 x64](https://www.python.org/downloads/windows/) or use `py install 3.12` with the Python install manager. Reopen the launcher. |
+| Missing DLL on Windows | Check the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) for x64. |
+| Missing venv or ensurepip on Linux | For the default Ubuntu Python, use `sudo apt install python3-venv` if you administer the computer. A different Python version needs its corresponding venv package. |
+| No matching package | Check the printed Python version, operating system, package source and internet access. Use standard 64-bit CPython 3.12 with binary wheels. Free-threaded builds are unsupported. |
+| Port in use | Stop the previous launcher or use `--port 0` for a free port with a separate workspace. Copy the new URL from the terminal. |
+| GPU unavailable or memory error | Try `--cpu`. For NVIDIA, check `nvidia-smi`, the [driver](https://www.nvidia.com/en-us/drivers/) and allocated devices. For large runs, shorten the interval or reduce tree depth. |
+| Python changed or project moved | Close Studio and any active environment, then relaunch. The launcher backs up incompatible virtual environments with a dated suffix. If needed, rename only `.studio-cpu` or `.studio-cuda` and retry. Preserve the data workspace. |
 
-For support, record the OS, Studio version, selected model, device, sampling audit and last console error. Remove private file paths, animal identifiers and other sensitive details before sharing.
+For support, include the OS, Studio version, device, model, sampling audit and last error. Remove sensitive paths, animal IDs and location details first.
 
 ## Manual CPU installation
 
-If the launcher cannot install packages, run each line separately from the extracted project folder to see which step fails. If a previous installation failed, rename the affected .validation-venv directory first. These commands require no shell activation.
+If you need to inspect each installation step, run these commands from the extracted project folder. They use a dedicated virtual environment without activation.
 
 **Windows PowerShell**
 
 ```powershell
-py -3.12 -m venv .validation-venv
-.\.validation-venv\Scripts\python.exe -m pip install -r requirements-studio.txt
-.\.validation-venv\Scripts\python.exe -m validation_studio --open
+py -3.12 -m venv .studio-cpu
+.\.studio-cpu\Scripts\python.exe -m pip install --only-binary=:all: -r requirements-studio.txt
+.\.studio-cpu\Scripts\python.exe -m deer_studio --open
 ```
 
-**Linux or macOS**
+**Linux or experimental macOS**
 
 ```bash
-python3.12 -m venv .validation-venv
-.validation-venv/bin/python -m pip install -r requirements-studio.txt
-.validation-venv/bin/python -m validation_studio --open
+python3.12 -m venv .studio-cpu
+.studio-cpu/bin/python -m pip install --only-binary=:all: -r requirements-studio.txt
+.studio-cpu/bin/python -m deer_studio --open
 ```
-
-For import formats and splitting, see [Recording import](recordings.md). For training choices and result files, see [Field analyses](field-engine.md).

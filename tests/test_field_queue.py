@@ -11,9 +11,9 @@ from zipfile import ZipFile
 from fastapi.testclient import TestClient
 
 from test_field_api import API, client
-from validation_studio import field_api, field_jobs, field_queue, recordings
-from validation_studio.runtime import read_json, write_json
-from validation_studio.server import create_app
+from deer_studio import field_api, field_jobs, field_queue, recordings
+from deer_studio.runtime import read_json, write_json
+from deer_studio.server import create_app
 
 BATCHES = f"{API}/batches"
 OPTIONS = {"model": "posture-no-mag-6", "device": "cpu", "threshold": .41, "vedba_source": "ddmt"}

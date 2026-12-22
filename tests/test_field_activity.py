@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio import field_activity as activity
-from validation_studio.field_batches import Section
+from deer_studio import field_activity as activity
+from deer_studio.field_batches import Section
 
 ORIGIN = pd.Timestamp("2026-01-01 23:59:57.001123456")
 

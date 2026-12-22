@@ -4,12 +4,12 @@ import pandas as pd
 import pytest
 
 from test_field_api import API, client, upload
-from validation_studio import recordings
-from validation_studio.field_api import Range, SAMPLE
-from validation_studio.field_calendar import DAY, recording_calendar
-from validation_studio.field_stream import prepare_stream
-from validation_studio.field_timeline import read_clock, recording_profile, time_ranges
-from validation_studio.recording_parts import prepare_parts
+from deer_studio import recordings
+from deer_studio.field_api import Range, SAMPLE
+from deer_studio.field_calendar import DAY, recording_calendar
+from deer_studio.field_stream import prepare_stream
+from deer_studio.field_timeline import read_clock, recording_profile, time_ranges
+from deer_studio.recording_parts import prepare_parts
 
 
 def _source(tmp_path, path, rate=None, paper=False, start=0, stop=None):

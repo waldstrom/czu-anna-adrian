@@ -10,9 +10,9 @@ import pytest
 
 from test_field_activity import predictions
 from test_field_api import API, client, wait_for_job
-from validation_studio import field_api
-from validation_studio.field_activity import ActivityStore
-from validation_studio.runtime import write_json
+from deer_studio import field_api
+from deer_studio.field_activity import ActivityStore
+from deer_studio.runtime import write_json
 
 LABELS = f"{API}/labels?name=observations.csv"
 HEADER = b"animal_id,start,end,label\n"
@@ -178,7 +178,7 @@ def test_malformed_and_overlapping_interval_files_never_start_jobs(client):
 
 
 def test_interval_upload_limits_and_tsv_metadata(client, monkeypatch):
-    from validation_studio import field_labels
+    from deer_studio import field_labels
 
     data = (HEADER + b"007,2026-01-01T00:00:01,2026-01-01T00:00:02,Resting\n").replace(b",", b"\t")
     assert client.post(f"{API}/labels?name=test.exe", content=data).status_code == 422

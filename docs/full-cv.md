@@ -90,7 +90,7 @@ We replayed the 15 original TXT files using the 28 outer-fold models behind the 
 
 ## Validation design and uncertainty
 
-FULL run `20261214T001521Z-ef91646f0d` completed on 14 December 2026. The continuous revision dataset comprised 3,392,375 samples across 15 sessions from seven biological individuals. Of these, 2,301,476 rows provided unlabelled context. Training and scoring excluded unlabelled and mixed one-second targets. Continuous signal on either side of eligible targets informed centred features up to 30 seconds wide. This is offline inference. The scores do not estimate accuracy on arbitrary unknown behaviours or the accuracy of recovered bout lengths.
+FULL run `20261214T001521Z-ef91646f0d` completed on 14 December 2026. The continuous recording dataset comprised 3,392,375 samples across 15 sessions from seven biological individuals. Of these, 2,301,476 rows provided unlabelled context. Training and scoring excluded unlabelled and mixed one-second targets. Continuous signal on either side of eligible targets informed centred features up to 30 seconds wide. This is offline inference. The scores do not estimate accuracy on arbitrary unknown behaviours or the accuracy of recovered bout lengths.
 
 Each of 20 model and task combinations held out each deer once, completing 140 outer folds. Each fold selected parameters over 12 trials with three inner grouped splits confined to the training animals. The run checked raw-row separation, group separation and feature support within partitions. Those checks cannot verify upstream processing. The original logger acquisition rate, orientation and sensor calibration should be checked against deployment records.
 
@@ -102,24 +102,30 @@ None of the ten planned paired animal-level comparisons reached the Holm-adjuste
 
 The run took 8 h 37 min 39 s on a host with four 32 GB V100 GPUs, 88 logical CPUs and eight threads per job. The [timing records](../models/timings.csv) are single measurements. Parallel jobs overlap and preprocessing can be shared. They do not predict desktop runtime.
 
+### Recompute scores from the held-out timelines
+
+From the project root, use `python scripts/verify_results.py`. This requires only standard Python. The [verification script](../scripts/verify_results.py) reads the 300 timelines, reconstructs behaviour durations, bout counts, confusion matrices and accuracy and macro F1 by animal and model, and compares these with the CSV and JSON summaries. For six-class Motion the expected values are 76.27% accuracy, 74.63% pooled macro F1 and 75.07% mean animal macro F1.
+
+This checks agreement among the released results. It does not inspect the raw inputs or establish how the training partitions were built. For independent checks of recording identity or the complete nested procedure, continue below.
+
 ### Check the data without training a model
 
 The project includes [all 15 original TXT recordings, grouped here by animal](../example_data/README.md#find-a-deer), the event-code workbook and the [original SHA-256 hashes](../models/provenance.json). The two historical ZIPs and the earlier metadata CSV have separate checksums. Keep them outside the FULL input.
 
-1. Open **Paper Example → Study files** to inspect the sources. Download the inventory, check the raw files or prepare entire animals locally. **Training** performs a fixed-setting fit. The [experiment workbench](quick-workbench.md) supports nested comparisons. Its default quick screening can select fewer models than the FULL run.
+1. Open **Paper Example → Study files** to inspect the sources. Download the inventory, check the raw files or prepare entire animals locally. **Training** performs a fixed-setting fit. The original nested search used an independent research scheduler.
 2. From the root of the extracted project, run `python scripts/build_recording_inventory.py --check`. This uses only the Python standard library. It checks the 19 originals and matches recording clocks, biological IDs, sample counts and held-out windows to the published results.
 3. To verify the assembled input, start Deer Studio once to install its dependencies. Use the corresponding Python executable below from the project root. This step assembles a temporary table from the 15 TXT files and the workbook. It leaves the recordings and saved analyses unchanged.
 
 | System | Command for a CPU installation |
 |---|---|
-| Windows PowerShell | `.\.validation-venv\Scripts\python.exe -m scripts.build_recording_inventory --check --assemble` |
-| Linux or macOS | `.validation-venv/bin/python -m scripts.build_recording_inventory --check --assemble` |
+| Windows PowerShell | `.\.studio-cpu\Scripts\python.exe -m scripts.build_recording_inventory --check --assemble` |
+| Linux, experimental macOS | `.studio-cpu/bin/python -m scripts.build_recording_inventory --check --assemble` |
 
-If the launcher selected CUDA, replace `.validation-venv` with `.studio-cuda`. The expected assembled CSV SHA-256 is `e9e1a8f8e892338e3827b7988316f4bd0e2f09df02386e715e8bda130de0d498`. It covers all 3,392,375 samples. The 103,135 scored seconds form a subset of the recording time.
+If the launcher selected CUDA, replace `.studio-cpu` with `.studio-cuda`. The expected assembled CSV SHA-256 is `e9e1a8f8e892338e3827b7988316f4bd0e2f09df02386e715e8bda130de0d498`. It covers all 3,392,375 samples. The 103,135 scored seconds form a subset of the recording time.
 
 ### Repeat the original nested search
 
-The published FULL run used the [Apollo scheduler at the recorded revision](https://github.com/waldstrom/czu-anna-adrian/tree/bd4511e51277a9f43a8b2b7d5ff07ad031129974). Its 23 recorded code hashes match [the study provenance](../models/provenance.json). Use a separate copy of that software for the historical run. The commands below read the inputs from **this** Studio checkout and put new outputs under the separate Apollo checkout. Start in a Git clone of this project on Linux x86-64. For a ZIP download you can instead extract the [pinned scheduler ZIP](https://github.com/waldstrom/czu-anna-adrian/archive/bd4511e51277a9f43a8b2b7d5ff07ad031129974.zip) as a sibling folder named `deer-full` and skip the two Git commands.
+The original FULL run used a dedicated research scheduler at commit `bd4511e51277a9f43a8b2b7d5ff07ad031129974`. The [provenance manifest](../models/provenance.json) records the code hashes and package versions. This step requires a clone with that commit in its history and a separate Linux x86-64 checkout. A ZIP containing only the current application supports verification of the data and results above. The scheduler is not part of the Deer Studio installation. Start in the project root.
 
 ```bash
 STUDIO="$PWD"
@@ -133,7 +139,7 @@ APOLLO_SETUP_PYTHON=python3.12 ./apollo.sh setup
 ./apollo.sh status
 ```
 
-The start command returns a run ID while training continues. Keep the host running. Adjust the GPU list, CPU budget and threads to your allocation. For CPU-only work, run `./apollo.sh doctor` without the probe and replace `--gpus 0,1,2,3` with `--cpu-only`. Different hardware and package builds may change numerical results. Keep the model set, trials and grouped splits fixed. See the [scheduler guide](https://github.com/waldstrom/czu-anna-adrian/blob/bd4511e51277a9f43a8b2b7d5ff07ad031129974/docs/apollo.md) for resource settings and monitoring.
+The start command returns a run ID while training continues. Keep the host running. Adjust the GPU list, CPU budget and threads to your allocation. For CPU-only work, run `./apollo.sh doctor` without the probe and replace `--gpus 0,1,2,3` with `--cpu-only`. Different hardware and package builds may change numerical results. Keep the model set, trials and grouped splits fixed. See `docs/apollo.md` in the separate scheduler checkout for resource settings and monitoring.
 
 ### Rebuild the tables and model packages
 
@@ -145,7 +151,7 @@ Back in the current Studio checkout, replace `YOUR_RUN_ID` with the returned ID.
 cd "$STUDIO"
 PY=../deer-full/.apollo-venv/bin/python
 RUN_DIR=../deer-full/.apollo-work/runs/YOUR_RUN_ID
-OUT=../review-models
+OUT=../replicated-models
 "$PY" -m scripts.build_study "$RUN_DIR" --output "$OUT"
 "$PY" -m scripts.build_paper_series "$RUN_DIR" --output "$OUT"
 "$PY" -m scripts.check_sampling "$RUN_DIR" example_data/revision-dataset --output "$OUT/sampling.csv"

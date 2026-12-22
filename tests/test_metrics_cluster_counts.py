@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 from sklearn.metrics import f1_score
 
-from validation_studio import metrics
+from deer_studio import metrics
 
 
 def _reference_scores(y, predicted):

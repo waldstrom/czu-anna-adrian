@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio import field_activity, field_batches, field_engine, recordings
+from deer_studio import field_activity, field_batches, field_engine, recordings
 
 SAMPLE = Path(__file__).resolve().parents[1] / "example_data/revision-dataset/032_DT1_3.txt"
 

@@ -1,14 +1,14 @@
 {
   "title": "Deer Studio",
   "upload_type": "software",
-  "description": "Local analysis software for red deer multisensor recordings. Includes four XGBoost models, leave-one-animal-out evaluation, training, fine-tuning and research exports. Software metadata prepared for author review.",
+  "description": "Local classification of red deer behaviour from multisensor recordings, with four XGBoost models, custom training, animal-level validation and exportable time series. The Deer Studio Scientific Use License 1.0 covers the software. See LICENSE for commercial permissions and exclusions. Associated study in preparation: Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach. Anna Pilská, Miloš Ježek, Astrid Olejarz, Václav Silovský, Mark Holton, Rory Wilson, Luděk Bartoš, Jitka Bartošová, Adrian F. Meyer.",
   "creators": [
     {
       "name": "Meyer, Adrian F.",
-      "affiliation": "University of Applied Sciences and Arts Northwestern Switzerland (FHNW)"
+      "affiliation": "Institute Geomatics, University of Applied Sciences and Arts Northwestern Switzerland (FHNW), Muttenz, Switzerland / Remote Sensing Laboratories, Department of Geography, University of Zurich, Zurich, Switzerland"
     }
   ],
-  "license": "MIT",
+  "license": "other-nc",
   "keywords": [
     "red deer",
     "biologging",
@@ -20,9 +20,51 @@
   "related_identifiers": [
     {
       "identifier": "https://github.com/waldstrom/czu-anna-adrian",
-      "relation": "isSupplementTo",
+      "relation": "isIdenticalTo",
       "scheme": "url"
     }
   ],
-  "version": "2.3.0"
+  "version": "2.4.0",
+  "contributors": [
+    {
+      "name": "Pilská, Anna",
+      "affiliation": "Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic",
+      "type": "Researcher"
+    },
+    {
+      "name": "Ježek, Miloš",
+      "affiliation": "Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic",
+      "type": "Researcher"
+    },
+    {
+      "name": "Olejarz, Astrid",
+      "affiliation": "Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic",
+      "type": "Researcher"
+    },
+    {
+      "name": "Silovský, Václav",
+      "affiliation": "Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic",
+      "type": "Researcher"
+    },
+    {
+      "name": "Holton, Mark",
+      "affiliation": "Swansea Lab for Animal Movement, Biosciences, College of Science, Swansea University, Swansea, UK",
+      "type": "Researcher"
+    },
+    {
+      "name": "Wilson, Rory",
+      "affiliation": "Swansea Lab for Animal Movement, Biosciences, College of Science, Swansea University, Swansea, UK",
+      "type": "Researcher"
+    },
+    {
+      "name": "Bartoš, Luděk",
+      "affiliation": "Department of Game Management and Wildlife Biology, Faculty of Forestry and Wood Sciences, Czech University of Life Sciences, Czech Republic / Department of Ethology, Institute of Animal Science, Prague, Czechia",
+      "type": "Researcher"
+    },
+    {
+      "name": "Bartošová, Jitka",
+      "affiliation": "Department of Ethology, Institute of Animal Science, Prague, Czechia",
+      "type": "Researcher"
+    }
+  ]
 }

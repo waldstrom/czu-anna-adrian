@@ -3,10 +3,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from validation_studio.field_engine import _config, _rows, run_field
-from validation_studio.field_observations import attach_observations
-from validation_studio.recording_parts import bridge_samples
-from validation_studio.recordings import load_recording
+from deer_studio.field_engine import _config, _rows, run_field
+from deer_studio.field_observations import attach_observations
+from deer_studio.recording_parts import bridge_samples
+from deer_studio.recordings import load_recording
 
 EPOCH = pd.Timestamp("2026-04-01T22:18:09.101000017")
 SECOND = 1_000_000_000
