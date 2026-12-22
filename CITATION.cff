@@ -10,7 +10,7 @@ authors:
     Zurich, Switzerland
 repository-code: https://github.com/waldstrom/czu-anna-adrian
 license-url: https://github.com/waldstrom/czu-anna-adrian/blob/main/LICENSE
-abstract: Local classification of red deer behaviour from multisensor recordings, with four XGBoost models, custom training, animal-level validation and exportable time series.
+abstract: Local classification of red deer behaviour from multisensor recordings, with four XGBoost models, custom training, animal-level validation and exportable time series. Includes the study recordings, the original nested model search and held-out predictions.
 preferred-citation:
   type: unpublished
   title: 'Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach'

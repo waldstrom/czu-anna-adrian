@@ -1,5 +1,9 @@
-"""Render the public study figures from the compact, published data only."""
+"""Render the study figures from published or locally rebuilt results."""
 from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
@@ -7,7 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from deer_studio.study_models import ROOT, evaluation
+from deer_studio.study_models import ROOT
 
 INK, SUB, RULE, PAPER = "#143632", "#49605c", "#d7e0dd", "#f9fbf8"
 GREEN = "#087363"
@@ -26,7 +30,7 @@ def text(fig, x, y, label, size=12, color=INK, weight="normal", **kw):
     fig.text(x, y, label, size=size, color=color, weight=weight, va="center", **kw)
 
 
-def overview(model, windows):
+def overview(model, windows, models_dir=ROOT):
     fig = plt.figure(figsize=(14, 8.6))
     text(fig, .045, .944, "Red deer behaviour", 24, INK, "bold")
     text(fig, .955, .944, "MOTION   /   6 CLASSES   /   XGBOOST", 12, GREEN, "bold", ha="right")
@@ -69,11 +73,11 @@ def overview(model, windows):
             fig.add_artist(plt.Line2D([.607, .607 + width * .348], [y - .03] * 2,
                                       lw=6, color=color, solid_capstyle="butt"))
     text(fig, .045, .036, "Nested leave-one-animal-out validation   /   Running and trotting pooled   /   AP = average precision", 11, SUB)
-    fig.savefig(ROOT / "overview.png", dpi=150)
+    fig.savefig(models_dir / "overview.png", dpi=150)
     plt.close(fig)
 
 
-def example(data):
+def example(data, models_dir=ROOT):
     fig = plt.figure(figsize=(14, 4.7))
     text(fig, .045, .90, "One recording from the held-out deer DT1", 20, INK, "bold")
     text(fig, .045, .80, "Motion   /   6 classes   /   14 March 2019   /   Gaps indicate time outside the scored windows", 12, SUB)
@@ -93,11 +97,18 @@ def example(data):
     ax.spines[:].set_visible(False)
     ax.set_axisbelow(True)
     ax.grid(axis="x", color=RULE)
-    fig.savefig(ROOT / "paper_example.png", dpi=150)
+    fig.savefig(models_dir / "paper_example.png", dpi=150)
     plt.close(fig)
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--models", type=Path, default=ROOT, help="Read study tables and save both figures here")
+    folder = parser.parse_args(argv).models
+    evidence = json.loads((folder / "evaluation.json").read_text(encoding="utf-8"))
+    overview(next(m for m in evidence["models"] if m["id"] == "motion-6"), evidence["windows"], folder)
+    example(pd.read_csv(folder / "paper_example.csv"), folder)
+
+
 if __name__ == "__main__":
-    evidence = evaluation()
-    overview(next(m for m in evidence["models"] if m["id"] == "motion-6"), evidence["windows"])
-    example(pd.read_csv(ROOT / "paper_example.csv"))
+    main()

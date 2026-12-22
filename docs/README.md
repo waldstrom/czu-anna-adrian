@@ -13,7 +13,7 @@
 | Interpret my results | [Evaluate a model](field-engine.md#explore-the-scores) · [Export file dictionary](field-engine.md#read-the-exports) · [DDMT ethograms](field-engine.md#load-predictions-in-ddmt) |
 | Estimate processing time | [Measure this computer](field-engine.md#workflow-benchmark) |
 | Revisit the red deer study | [Files by individual](../example_data/README.md) · [Fitted models](../models/README.md) · [Methods, uncertainty and limitations](full-cv.md) |
-| Check the analysis independently | [Recompute scores and verify original inputs](full-cv.md#reproduce-the-evidence) · [Development checks](testing.md) |
+| Check the analysis independently | [Recompute scores and verify original inputs](full-cv.md#reproduce-the-evidence) · [Run the nested search from the archive](../reproduction/README.md) · [Development checks](testing.md) |
 
 ## How to use the help in the app
 

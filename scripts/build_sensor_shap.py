@@ -21,7 +21,7 @@ from deer_studio.features import extract_features, feature_spec
 from deer_studio.field_engine import _rows
 from deer_studio.recordings import load_recording
 from deer_studio.runtime import digest, write_json
-from deer_studio.study_models import MODEL_IDS, ROOT, evaluation, load_model
+from deer_studio.study_models import MODEL_IDS, ROOT, _load, evaluation, load_model
 
 SECOND = 1_000_000_000
 PER_ANIMAL = 256
@@ -199,14 +199,15 @@ def sensor_shares(model, features):
                 views=views, predictors=predictors)
 
 
-def build(source=SOURCE, cache=None):
-    study = evaluation()
-    series = read(ROOT / "paper_series.json")
-    hashes = {r["name"]: r["sha256"] for r in read(ROOT / "provenance.json")["source_hashes"]
+def build(source=SOURCE, cache=None, models_dir=ROOT):
+    study = evaluation() if models_dir == ROOT else read(models_dir / "evaluation.json")
+    series = read(models_dir / "paper_series.json")
+    hashes = {r["name"]: r["sha256"] for r in read(models_dir / "provenance.json")["source_hashes"]
               if r["name"].endswith(".txt")}
     plan = sample_plan(series, study, hashes)
     sessions = {s["id"]: s for s in series["sessions"]}
-    models = {key: load_model(key) for key in MODEL_IDS}
+    models = {key: load_model(key) if models_dir == ROOT else _load(models_dir / key, key)
+              for key in MODEL_IDS}
     schemas = {}
     for key, model in models.items():
         parent = key.removesuffix("-6")
@@ -217,7 +218,7 @@ def build(source=SOURCE, cache=None):
 
     code = [Path(__file__), *(ROOT.parent / "deer_studio" / (stem + ".py") for stem in
             ["features", "motion_features", "multitemporal_features", "field_engine", "recordings"])]
-    metadata = {key: digest(ROOT / key / "model.json") for key in models}
+    metadata = {key: digest(models_dir / key / "model.json") for key in models}
     source_key = fingerprint([VERSIONS, metadata, [digest(f) for f in code]])
     chunks = {}
     missing = []
@@ -250,11 +251,17 @@ def build(source=SOURCE, cache=None):
                 samples=plan, models=results)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--models", type=Path, default=ROOT, help="Directory with the study tables and fitted models")
     parser.add_argument("--source", type=Path, default=SOURCE)
     parser.add_argument("--cache", type=Path, help="Optional directory for sampled feature tables, one per recording")
-    parser.add_argument("--output", type=Path, default=ROOT / "sensor_shap.json")
-    args = parser.parse_args()
-    write_json(args.output, build(args.source, args.cache))
-    print(f"Wrote {args.output}")
+    parser.add_argument("--output", type=Path, help="Override the default <models>/sensor_shap.json")
+    args = parser.parse_args(argv)
+    output = args.output or args.models / "sensor_shap.json"
+    write_json(output, build(args.source, args.cache, args.models))
+    print(f"Wrote {output}")
+
+
+if __name__ == "__main__":
+    main()

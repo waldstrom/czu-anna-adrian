@@ -6,7 +6,7 @@ These milestones follow the versions recorded in the source. Several releases sh
 
 ## 2.4.0 · 22 December 2026
 
-- Deer Studio is the only application. The local server exposes its own workspace, recording tools, model runs and diagnostics. The former experiment interface, background experiment scheduler, standalone random-split pipelines and internal report material have been retired from this distribution.
+- Deer Studio is the only application. The local server exposes its own workspace, recording tools, model runs and diagnostics. The [original nested search](reproduction/README.md) runs separately from the command line. Its pinned environment, scientific source and archive checks let researchers repeat the study from the ZIP. The former experiment interface and standalone random-split pipelines are retired.
 - Use `launch_deer_studio.bat` or `bash launch_deer_studio.sh`. The launchers support CPU setup checks, optional CUDA verification and a browser-free startup. Python module users can run `python -m deer_studio --open`. [Platform notes](docs/install.md)
 - A column example on the start screen, keyboard and pointer tooltips, section guides and page-level help explain imports, model settings, animal holdouts and downloads. **Paper Example** includes offline citation and license downloads.
 - [Choose recording dates](docs/recordings.md#import-a-time-interval) before transferring large text exports. Inspect column mappings, units, ignored fields and dense whole-second clocks. Compare supplied DDMT VeDBA with the default calculation.
