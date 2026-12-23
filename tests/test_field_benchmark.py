@@ -1,6 +1,8 @@
 """Setup benchmarks should measure field workloads without creating research runs."""
 import shutil
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +26,61 @@ def _wait(client, timeout=320):
             return report
         time.sleep(.1)
     pytest.fail(f"Benchmark still running after {timeout}s. Last stage: {report['stage']}")
+
+
+@pytest.fixture
+def active_benchmark(tmp_path):
+    desktop = SimpleNamespace(lock=threading.RLock(), importing=threading.Lock())
+    desktop.importing.acquire()
+    job = benchmark.Benchmark(desktop)
+    job.path = tmp_path
+    job.started = time.perf_counter()
+    job.cancelled = False
+    job.process = SimpleNamespace(wait=lambda timeout: None, returncode=0)
+    job.result = benchmark.new_report()
+    return job
+
+
+def test_poll_keeps_last_progress_during_windows_replacement(active_benchmark, monkeypatch):
+    job = active_benchmark
+    path = job.path / "progress.json"
+    benchmark.write_json(path, {**job.result, "stage": "CPU · Feature extraction"})
+    previous = job.get()
+    assert previous["stage"] == "CPU · Feature extraction"
+    with monkeypatch.context() as patch:
+        def locked(file, *args, **kwargs):
+            assert file == path
+            raise PermissionError(13, "Permission denied", str(file))
+
+        patch.setattr(type(path), "read_text", locked)
+        report = job.get()
+        assert report["status"] == "running" and report["stage"] == previous["stage"]
+        assert report["elapsed_s"] >= previous["elapsed_s"]
+    benchmark.write_json(path, {**job.result, "stage": "CPU · Model training"})
+    assert job.get()["stage"] == "CPU · Model training"
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_final_progress_lock_is_retried_and_releases_worker(active_benchmark, monkeypatch, persistent):
+    job = active_benchmark
+    attempts = []
+
+    def read_progress(path):
+        attempts.append(path)
+        if persistent or len(attempts) == 1:
+            raise PermissionError(13, "Permission denied", str(path))
+        return {**job.result, "status": "completed", "stage": "Completed"}
+
+    monkeypatch.setattr(benchmark, "read_json", read_progress)
+    job._watch()
+    assert not job.running and not job.desktop.importing.locked()
+    if persistent:
+        assert len(attempts) == 4
+        assert job.get()["status"] == "failed"
+        assert "Permission denied" in job.get()["error"]
+    else:
+        assert len(attempts) == 2
+        assert job.get()["status"] == "completed"
 
 
 def test_real_cpu_benchmark_reports_workloads_without_altering_history(client, monkeypatch):

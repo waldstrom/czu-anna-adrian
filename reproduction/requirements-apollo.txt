@@ -1,0 +1,18 @@
+# HP Apollo Linux x86_64 / CPython 3.11-3.12 / glibc >= 2.28.
+# The full manylinux wheel includes the CUDA algorithms. XGBoost 3.0.5
+# supports Volta; setup checks the wheel's embedded CUDA major at runtime.
+xgboost==3.0.5
+nvidia-nccl-cu12==2.26.2
+numpy==2.2.6
+scipy==1.15.3
+pandas==2.2.3
+scikit-learn==1.6.1
+threadpoolctl==3.6.0
+joblib==1.5.1
+optuna==4.4.0
+pyarrow==20.0.0
+psutil==7.0.0
+matplotlib==3.10.3
+openpyxl==3.1.5
+PyYAML==6.0.2
+pytest==8.4.1

@@ -2,7 +2,7 @@
 
 Turn collar recordings into a second-by-second record of red deer behaviour. Apply one of four XGBoost models, train a model with your own observations, or check how well a model transfers to animals it has never seen. Deer Studio runs in your browser on your computer. Your recordings, fits and exports stay local.
 
-[Install](docs/install.md) · [Check your data](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Study results](docs/full-cv.md) · [Documentation](docs/README.md) · [Version timeline](#version-timeline) · [Citation](#citation) · [License](#license)
+[Install](docs/install.md) · [Check your data](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Study results](docs/full-cv.md) · [Repeat the model search](reproduction/README.md) · [Documentation](docs/README.md) · [Version timeline](#version-timeline) · [Citation](#citation) · [License](#license)
 
 ## Start here
 
@@ -72,6 +72,10 @@ Six classes pool Running and Trotting as **Fast locomotion**. Use seven if you n
 ### Verify the scores
 
 Run `python scripts/verify_results.py` from the project root with standard Python. It reconstructs counts, time budgets and scores from **300 held-out timelines** and checks all 140 animal folds against the summary tables. No training or GPU is needed. [Reproducing the evidence](docs/full-cv.md#reproduce-the-evidence) separates these checks from raw input verification and the original nested search.
+
+### Repeat the study from the ZIP
+
+The [research runner](reproduction/README.md) reads the 15 original recordings and the event workbook included here. It repeats the nested search for all 20 model configurations, with one deer held out at a time. Use `python reproduction/verify.py` to check source, input and model checksums before training. The full search runs separately from Deer Studio on Linux x86-64. No Git history is needed.
 
 ## Version timeline
 

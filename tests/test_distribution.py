@@ -46,7 +46,7 @@ def test_feature_dictionaries(family, filename, width):
 
 def test_document_links():
     documents = [ROOT / "README.md", ROOT / "CHANGELOG.md"]
-    for folder in ("docs", "models", "example_data"):
+    for folder in ("docs", "models", "example_data", "reproduction"):
         documents.extend((ROOT / folder).glob("*.md"))
     for doc in documents:
         for dest in re.findall(r'\]\(([^)]+)\)', doc.read_text(encoding="utf-8")):

@@ -8,3 +8,6 @@ example_data/revision-dataset/*.txt -text -diff
 example_data/animal_recording_metadata.csv -text
 example_data/*.xlsx binary
 example_data/*.zip binary
+# Preserve the paper's Python source checksums on Windows checkouts too.
+reproduction/validation_studio/*.py text eol=lf
+reproduction/requirements-apollo.txt text eol=lf

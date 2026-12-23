@@ -6,10 +6,11 @@ Use standard 64-bit Python 3.12 from the extracted project root. On Linux the co
 
 ```sh
 python scripts/verify_results.py
+python reproduction/verify.py
 python scripts/build_recording_inventory.py --check
 ```
 
-The first command compares timelines with summary tables and works without any raw recordings. The second checks the full archive, including every original recording and both historical ZIP files. [Study methods](full-cv.md#reproduce-the-evidence) covers assembling the input table and independently reproducing the research analysis.
+The first command compares timelines with summary tables and works without any raw recordings. The second verifies the original search code, package pins, 16 study inputs and four fitted models. The third checks the full recording archive, including every original recording and both historical ZIP files. [Study methods](full-cv.md#reproduce-the-evidence) covers assembling the input table and independently reproducing the research analysis.
 
 ## Check a CPU installation
 

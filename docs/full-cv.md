@@ -184,36 +184,24 @@ If the launcher selected CUDA, replace `.studio-cpu` with `.studio-cuda`. The ex
 
 ### Repeat the original nested search
 
-The original FULL run used a dedicated research scheduler at commit `bd4511e51277a9f43a8b2b7d5ff07ad031129974`. The [provenance manifest](../models/provenance.json) records the code hashes and package versions. This step requires a clone with that commit in its history and a separate Linux x86-64 checkout. A ZIP containing only the current application supports verification of the data and results above. The scheduler is not part of the Deer Studio installation. Start in the project root.
-
-```bash
-STUDIO="$PWD"
-git fetch origin bd4511e51277a9f43a8b2b7d5ff07ad031129974
-git worktree add --detach ../deer-full bd4511e51277a9f43a8b2b7d5ff07ad031129974
-cd ../deer-full
-APOLLO_SETUP_PYTHON=python3.12 ./apollo.sh setup
-./apollo.sh doctor --probe
-./apollo.sh start --preset full --data "$STUDIO/example_data/revision-dataset" \
-  --gpus 0,1,2,3 --cpu-budget 88 --threads-per-job 8 --trials 12 --inner-splits 3
-./apollo.sh status
-```
-
-The start command returns a run ID while training continues. Keep the host running. Adjust the GPU list, CPU budget and threads to your allocation. For CPU-only work, run `./apollo.sh doctor` without the probe and replace `--gpus 0,1,2,3` with `--cpu-only`. Different hardware and package builds may change numerical results. Keep the model set, trials and grouped splits fixed. See `docs/apollo.md` in the separate scheduler checkout for resource settings and monitoring.
+Use the [included Linux runner](../reproduction/README.md) from the extracted ZIP. It includes the study software and pinned package versions, and reads the files already in `example_data/`. The guide covers the optional plan check, CPU and GPU commands, progress monitoring and recovery. No additional source download is required.
 
 ### Rebuild the tables and model packages
 
-Wait for all 140 folds to complete. Retain the full local run directory, including `plan.json`, `submission.json`, `scheduler.json` and `outputs/`. The separate report export omits scheduler records needed for verification. Only read trusted locally generated runs because joblib can execute code during loading.
+Wait for the run to reach COMPLETED after all 140 folds, the final fits and the report job. Retain the full local run directory, including `plan.json`, `submission.json`, `scheduler.json` and `outputs/`. The separate report export omits scheduler records needed for verification. Only read trusted locally generated runs because joblib can execute code during loading.
 
-Back in the current Studio checkout, replace `YOUR_RUN_ID` with the returned ID. Use a fresh output directory to keep the published files intact.
+From the top level of the extracted archive, replace `YOUR_RUN_ID` with the returned ID. Use a fresh output directory to keep the published files intact.
 
 ```bash
-cd "$STUDIO"
-PY=../deer-full/.apollo-venv/bin/python
-RUN_DIR=../deer-full/.apollo-work/runs/YOUR_RUN_ID
-OUT=../replicated-models
+PY=reproduction/.apollo-venv/bin/python
+RUN_DIR="${APOLLO_HOME:-$PWD/reproduction/.apollo-work}/runs/YOUR_RUN_ID"
+OUT="$RUN_DIR/replicated-models"
 "$PY" -m scripts.build_study "$RUN_DIR" --output "$OUT"
 "$PY" -m scripts.build_paper_series "$RUN_DIR" --output "$OUT"
+"$PY" scripts/verify_results.py --models "$OUT"
 "$PY" -m scripts.check_sampling "$RUN_DIR" example_data/revision-dataset --output "$OUT/sampling.csv"
+"$PY" -m scripts.build_sensor_shap --models "$OUT"
+"$PY" -m scripts.build_study_figures --models "$OUT"
 ```
 
 Compare `overall.csv`, `animals.csv`, `classes.csv` and `paper_series.csv` with the [published files](../models/). Verify 20 model configurations, seven outer animal folds per model, 103,135 test seconds per model and 300 recording summaries. The publisher checks file hashes, split separation, trial counts, confusion matrices and average precision against the saved predictions. It also checks native XGBoost probabilities against the trusted refits. Timestamps and run identifiers vary across repetitions.
