@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from time import perf_counter
+from time import perf_counter, sleep
 
 from fastapi import HTTPException
 from joblib import cpu_count
@@ -206,8 +206,24 @@ class Benchmark:
         with self.desktop.lock:
             if not self.running:
                 return self.result
-            report = read_json(self.path / "progress.json") or self.result
-            return {**report, "status": "running", "elapsed_s": self.elapsed()}
+            # Windows can deny a read during the worker's atomic replacement.
+            # Serve the last snapshot without delaying the next poll or stop.
+            try:
+                self.result = read_json(self.path / "progress.json") or self.result
+            except PermissionError:
+                pass
+            return {**self.result, "status": "running", "elapsed_s": self.elapsed()}
+
+    def _final_report(self):
+        # No more polls after cleanup. Retry briefly, then let the watchdog
+        # report persistent errors rather than declaring a stale result final.
+        path = self.path / "progress.json"
+        for delay in (.025, .05, .1):
+            try:
+                return read_json(path)
+            except PermissionError:
+                sleep(delay)
+        return read_json(path)
 
     def elapsed(self):
         return round(perf_counter() - self.started, 2)
@@ -259,7 +275,7 @@ class Benchmark:
             self.process.wait()
         with self.desktop.lock:
             try:
-                self.result = read_json(self.path / "progress.json") or self.result
+                self.result = self._final_report() or self.result
                 if self.cancelled:
                     _finish(self.result, "cancelled")
                 elif timeout:
