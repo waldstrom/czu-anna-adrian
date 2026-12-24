@@ -6,7 +6,8 @@
 # Preserve raw input bytes, including DDMT line endings and the study hashes.
 example_data/revision-dataset/*.txt -text -diff
 example_data/*.xlsx binary
-models/oof/*/*.gz binary
+models/oof/*/*.parquet binary
+models/oof/*/probability_columns.json text eol=lf
 # Git-only files stay out of the versioned distribution.
 /.github export-ignore
 /.gitignore export-ignore

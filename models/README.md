@@ -25,7 +25,7 @@ These fits use all 103,135 eligible one-second windows from seven study animals.
 
 ## Held-out probabilities and ROC AUC
 
-The [candidate](roc_auc/overall.csv), [behaviour](roc_auc/classes.csv) and [animal](roc_auc/animals.csv) tables use the original outer folds. Join them to the other study files on `model_id` (called `id` in `overall.csv`). The [reproducibility guide](../REPRODUCIBILITY.md#roc-auc) explains which inputs are needed to verify probability ranks.
+The [candidate](roc_auc/overall.csv), [behaviour](roc_auc/classes.csv) and [animal](roc_auc/animals.csv) tables use the original outer folds. Join them to the other study files on `model_id` (called `id` in `overall.csv`). The [out-of-fold tables](oof/) contain all 20 candidates’ scores for each held-out second. See [how to read one candidate](../REPRODUCIBILITY.md#read-one-candidate) and [verify the ROC AUC results](../REPRODUCIBILITY.md#roc-auc).
 
 ## Check the predictors and results
 

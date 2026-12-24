@@ -1,0 +1,9 @@
+{
+  "probability_0": "Foraging",
+  "probability_1": "Resting",
+  "probability_2": "Running",
+  "probability_3": "Sleeping",
+  "probability_4": "Trotting",
+  "probability_5": "Vigilance",
+  "probability_6": "Walking"
+}

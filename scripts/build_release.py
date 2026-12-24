@@ -12,19 +12,15 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def archive(root, target, prefix, extra):
-    """Only add explicitly verified probability files to the committed tree."""
+def archive(root, target, prefix, required):
+    """Archive the committed tree and check its coverage before handing it over."""
     subprocess.run(["git", "-c", "core.autocrlf=false", "archive", "--format=zip", f"--prefix={prefix}/",
                     f"--output={target}", "HEAD"], cwd=root, check=True)
-    with ZipFile(target, "a") as bundle:
-        names = set(bundle.namelist())
-        for path in extra:
-            name = f"{prefix}/{path.relative_to(root).as_posix()}"
-            if name not in names:
-                bundle.write(path, name)
-    # Reopen the finished ZIP so validation uses the stored directory and paths,
-    # including the forward slashes written for files added on Windows.
     with ZipFile(target) as finished:
+        names = set(finished.namelist())
+        missing = {f"{prefix}/{path.relative_to(root).as_posix()}" for path in required} - names
+        if missing:
+            raise ValueError(f"Missing committed release file: {min(missing)}")
         if any(name.lower().endswith(".zip") for name in finished.namelist()):
             raise ValueError("Unexpected nested ZIP in the committed tree")
         bad_member = finished.testzip()
@@ -32,7 +28,7 @@ def archive(root, target, prefix, extra):
             raise ValueError(f"ZIP integrity check failed for {bad_member}")
 
 
-def build(root, allow_missing_oof=False):
+def build(root):
     if not (root / ".git").exists():
         raise ValueError("Build the release from a Git checkout")
     subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=root, check=True)
@@ -44,22 +40,17 @@ def build(root, allow_missing_oof=False):
     if target.exists():
         raise ValueError(f"Move the previous archive first: {target}")
     oof = root / "models/oof"
-    if not oof.exists() and not allow_missing_oof:
-        raise ValueError("Missing models/oof. Import the Apollo outputs with scripts/roc_auc.py first.")
-    for script in ("reproduction/verify.py", "scripts/verify_results.py"):
+    if not oof.is_dir():
+        raise ValueError("Missing models/oof. Restore the full study checkout.")
+    for script in ("reproduction/verify.py", "scripts/verify_results.py", "scripts/roc_auc.py"):
         subprocess.run([sys.executable, script], cwd=root, check=True)
-    extra = []
-    if oof.exists():
-        subprocess.run([sys.executable, "scripts/roc_auc.py"], cwd=root, check=True)
-        models = json.loads((root / "models/evaluation.json").read_bytes())["models"]
-        extra = [oof / model["id"] / filename for model in models
-                 for filename in ("predictions_oof.csv.gz", "probability_columns.json")]
-    else:
-        print("Preview only. This ZIP omits the full out-of-fold probabilities.")
+    models = json.loads((root / "models/evaluation.json").read_bytes())["models"]
+    required = [oof / model["id"] / filename for model in models
+                for filename in ("predictions_oof.parquet", "probability_columns.json")]
     target.parent.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as tmp:
         staged = Path(tmp) / target.name
-        archive(root, staged, prefix, extra)
+        archive(root, staged, prefix, required)
         staged.rename(target)
     with target.open("rb") as stream:
         print(hashlib.file_digest(stream, "sha256").hexdigest(), target)
@@ -68,9 +59,8 @@ def build(root, allow_missing_oof=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--allow-missing-oof", action="store_true",
-                        help="Build a preview before the original Apollo files have been imported")
+    parser.parse_args()
     try:
-        build(ROOT, parser.parse_args().allow_missing_oof)
+        build(ROOT)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))

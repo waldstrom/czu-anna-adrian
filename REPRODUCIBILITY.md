@@ -35,36 +35,39 @@ Every outer fold excludes one deer and all its recordings. The four distributed 
 
 These tables retain the full precision of the original Apollo `metrics_summary.json` reports. The pooled macro is the mean of the one-versus-rest AUCs after combining the seven holdouts. The mean per deer first averages within each deer over behaviours with both positive and negative examples, then gives all seven deer equal weight.
 
-The timelines contain discrete predictions. Recomputing AUC requires the probability ranks for every scored second. The single DT1 example and the sampled precision–recall curves cannot supply those ranks.
+The [out-of-fold predictions](models/oof/) include **2,062,700 rows**. Each of the 20 candidates has 103,135 one-second windows. A row identifies the test animal, recording, fold, time interval, observed and predicted behaviour, and the probabilities for every class. The original sensor-window metadata is preserved. Join across candidates by `session_id` and `window_start_ns` within the same behaviour definition.
 
-If the archive includes `models/oof/`, use Python with the [Studio dependencies](docs/install.md) or the [research environment](reproduction/README.md#prepare-the-research-environment). The following command reads the compressed predictions, checks the original CSV hashes, class mappings, holdouts, supports and average precision, then recomputes the three tables. Omit `--out` to verify without exporting. The output folder must be new.
+Use Python with the [Studio dependencies](docs/install.md) or the [research environment](reproduction/README.md#prepare-the-research-environment). Run this from the project root to verify the original Apollo CSV hashes, class maps, fold coverage, class counts and average precision, then recompute the AUCs. The script compares all 130 class scores, 140 deer scores and both macro averages for every candidate to an absolute tolerance of `1e-9`. Omit `--out` to check without exporting.
 
 ```sh
 python scripts/roc_auc.py --out reproduced-auc
 ```
 
-### Import the original Apollo predictions
+### Read one candidate
 
-For a checkout without `models/oof/`, the required inputs are `predictions_oof.csv` and `probability_columns.json` under `outputs/cv/<candidate-id>/` for each of the 20 IDs in [overall.csv](models/overall.csv). Keep the CSVs byte-for-byte intact. In Bash on the original host, set `APOLLO_HOME` to the workspace containing `runs/` and run
+Each folder contains a compressed Parquet table and the original JSON mapping from probability columns to behaviour names. Use the mapping for that candidate because the six- and seven-class tasks have different labels. For example, this prints the first few six-class Motion predictions for the held-out deer DT1.
 
-```bash
-(
-  cd "${APOLLO_HOME:?Set APOLLO_HOME}/runs/20261214T001521Z-ef91646f0d/outputs" || exit 1
-  set -- cv/*/{predictions_oof.csv,probability_columns.json}
-  [ "$#" -eq 40 ] || { echo "Expected 20 CSVs and 20 class maps" >&2; exit 1; }
-  tar -czf "$HOME/Deer-Studio-OOF.tar.gz" -- "$@"
-)
+```python
+from pathlib import Path
+import json
+import pandas as pd
+
+folder = Path("models/oof/motion-6")
+columns = json.loads((folder / "probability_columns.json").read_text())
+data = pd.read_parquet(folder / "predictions_oof.parquet")
+dt1 = data.loc[data.animal_id == "DT1", ["timestamp", "label", "prediction", *columns]]
+print(dt1.rename(columns=columns).head())
 ```
 
-Transfer that file to the analysis host. From the project root, with the archive in your home directory, run
+The Parquet tables preserve every original score. XGBoost probabilities fit exactly in 32 bits. Random Forest probabilities retain 64 bits. To recover the original CSV bytes for any candidate, use `original_csv` from [scripts/roc_auc.py](scripts/roc_auc.py). Its SHA-256 must match `predictions_sha256` in [overall.csv](models/overall.csv).
 
-```bash
-mkdir apollo-input
-tar -xzf "$HOME/Deer-Studio-OOF.tar.gz" -C apollo-input
-python scripts/roc_auc.py --import-cv apollo-input/cv
+```python
+from hashlib import sha256
+from scripts.roc_auc import original_csv
+
+raw = original_csv(folder / "predictions_oof.parquet")
+print(sha256(raw).hexdigest())
 ```
-
-The importer verifies all 20 candidates and compares 130 class scores, 140 deer scores and both macro averages per candidate within an absolute tolerance of `1e-9`. It creates `models/oof/<candidate-id>/predictions_oof.csv.gz` and the corresponding JSON maps only after all checks pass. It refuses to overwrite an existing package.
 
 ## Repeat the full experiment
 
@@ -72,6 +75,4 @@ Follow the [Linux runner instructions](reproduction/README.md) for CPU or GPU ex
 
 ## Build the Zenodo ZIP
 
-Maintainers can run `python scripts/build_release.py` from a clean Git checkout with the verified probabilities present. This creates `dist/Deer-Studio-2.4.0.zip`, rooted at `Deer-Studio-2.4.0/`, and prints its SHA-256. It packages committed files and the 40 verified probability files. Git configuration, CI workflows, local workspaces and untracked training outputs stay outside the ZIP.
-
-For a preview before the probabilities arrive, use `python scripts/build_release.py --allow-missing-oof`. The script refuses to overwrite a previous ZIP.
+From a clean Git checkout, use the Studio or research Python environment and run `python scripts/build_release.py`. It verifies the inputs, held-out scores and probability tables, then writes `dist/Deer-Studio-2.4.0.zip` under one `Deer-Studio-2.4.0/` folder and prints the SHA-256. Only committed files are packaged. Git settings, CI workflows, local workspaces and untracked training outputs stay outside the ZIP. Move any previous ZIP before rebuilding.

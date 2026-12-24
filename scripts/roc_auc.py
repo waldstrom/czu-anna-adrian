@@ -6,7 +6,6 @@ to the original run's outputs/cv directory. No model fitting is involved.
 from __future__ import annotations
 
 import argparse
-import gzip
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -16,17 +15,46 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from sklearn.metrics import average_precision_score, roc_auc_score
 
 
 MODELS = Path(__file__).resolve().parents[1] / "models"
 CSV = "predictions_oof.csv"
+PARQUET = "predictions_oof.parquet"
 MAP = "probability_columns.json"
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def original_csv(path):
+    """Restore the exact Apollo CSV representation, including the original decimal precision."""
+    frame = pd.read_parquet(path, engine="pyarrow")
+    probs = [c for c in frame if c.startswith("probability_")]
+    frame[probs] = frame[probs].astype("float64")
+    return frame.to_csv(index=False, lineterminator="\n").encode("utf-8")
+
+
+def pack_csv(raw, path):
+    """Retain every column and reject any conversion that changes the source bytes."""
+    frame = pd.read_csv(BytesIO(raw), float_precision="round_trip", keep_default_na=False)
+    probs = [c for c in frame if c.startswith("probability_")]
+    # XGBoost emits single-precision scores. Keep doubles whenever narrowing would lose data.
+    scores = frame[probs]
+    if np.array_equal(scores.to_numpy(), scores.to_numpy(dtype="float32")):
+        frame[probs] = scores.astype("float32")
+    table = pa.Table.from_pandas(frame, preserve_index=False)
+    enc = {c: "DELTA_BINARY_PACKED" for c in frame.select_dtypes(include="integer")}
+    if "timestamp" in frame:
+        enc["timestamp"] = "DELTA_BYTE_ARRAY"
+    enc.update({c: "BYTE_STREAM_SPLIT" for c in probs})
+    pq.write_table(table, path, compression="zstd", compression_level=5,
+                   use_dictionary=[c for c in table.column_names if c not in enc], column_encoding=enc)
+    require(original_csv(path) == raw, f"{path.parent.name} did not round-trip to the original CSV")
 
 
 def aucs(data, columns):
@@ -128,7 +156,7 @@ def verify(root=MODELS, import_cv=None):
             folder = (import_cv or package) / key
             mapping = (folder / MAP).read_bytes()
             raw = ((folder / CSV).read_bytes() if import_cv is not None
-                   else gzip.decompress((folder / (CSV + ".gz")).read_bytes()))
+                   else original_csv(folder / PARQUET))
             row, labels, deer = candidate(raw, mapping, model, sessions)
             overall.append(row)
             classes.extend(labels)
@@ -137,7 +165,7 @@ def verify(root=MODELS, import_cv=None):
                 dest = staged / key
                 dest.mkdir(parents=True)
                 (dest / MAP).write_bytes(mapping)
-                (dest / (CSV + ".gz")).write_bytes(gzip.compress(raw, compresslevel=6, mtime=0))
+                pack_csv(raw, dest / PARQUET)
         tables = dict(overall=pd.DataFrame(overall), classes=pd.DataFrame(classes), animals=pd.DataFrame(animals))
         compare(root / "roc_auc", tables)
         if import_cv is not None:

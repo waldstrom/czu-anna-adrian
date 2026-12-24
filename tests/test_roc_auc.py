@@ -1,6 +1,5 @@
 """Small held-out scores with ties and a different absent class on each deer."""
 from contextlib import redirect_stdout
-import gzip
 from hashlib import sha256
 from io import StringIO
 import json
@@ -14,12 +13,12 @@ from scripts import roc_auc
 
 
 RAW = b"""session_id,animal_id,fold,window_start_ns,label,model,probability_0,probability_1,probability_2
-s1,DT1,1,100,A,xgboost,.8,.1,.1
-s1,DT1,1,200,A,xgboost,.8,.1,.1
-s1,DT1,1,300,B,xgboost,.8,.1,.1
-s2,DT2,2,100,C,xgboost,.1,.1,.8
-s2,DT2,2,200,A,xgboost,.7,.1,.2
-s2,DT2,2,300,C,xgboost,.2,.1,.7
+s1,DT1,1,100,A,xgboost,0.8,0.1,0.1
+s1,DT1,1,200,A,xgboost,0.8,0.1,0.1
+s1,DT1,1,300,B,xgboost,0.8,0.1,0.1
+s2,DT2,2,100,C,xgboost,0.1,0.1,0.8
+s2,DT2,2,200,A,xgboost,0.7,0.1,0.2
+s2,DT2,2,300,C,xgboost,0.2,0.1,0.7
 """
 # Deliberately reverse JSON key order. Column names, not insertion order, identify the classes.
 MAP = b'{"probability_2":"C","probability_1":"B","probability_0":"A"}'
@@ -62,14 +61,14 @@ class TestRocAuc(unittest.TestCase):
         study = self.study
         with redirect_stdout(StringIO()):
             roc_auc.main(["--models", str(study), "--import-cv", str(study / "cv"), "--out", str(study / "out")])
-        path = study / "oof/candidate-0/predictions_oof.csv.gz"
-        self.assertEqual(gzip.decompress(path.read_bytes()), RAW)
+        path = study / "oof/candidate-0/predictions_oof.parquet"
+        self.assertEqual(roc_auc.original_csv(path), RAW)
         with self.assertRaisesRegex(ValueError, "Refusing to replace"):
             roc_auc.verify(study, study / "cv")
         (study / "cv").rename(study / "offline")
         for name, computed in roc_auc.verify(study).items():
             pd.testing.assert_frame_equal(pd.read_csv(study / "out" / f"{name}.csv"), computed)
-        path.write_bytes(gzip.compress(RAW + b"\n"))
+        roc_auc.pack_csv(RAW.replace(b"s1,DT1,1,100", b"s1,DT1,1,101"), path)
         with self.assertRaisesRegex(ValueError, "candidate-0.*SHA-256"):
             roc_auc.verify(study)
 
@@ -91,9 +90,9 @@ class TestRocAuc(unittest.TestCase):
         for source, replacement, message in [
             (b"s2,DT2,2", b"s2,DT2,1", "fold coverage"),
             (b"s1,DT1,1,200", b"s1,DT1,1,100", "duplicate windows"),
-            (b".8,.1,.1", b".9,.1,.1", "invalid probabilities"),
-            (b".8,.1,.1", b"NaN,.1,.1", "invalid probabilities"),
-            (b".8,.1,.1", b".1,.1,.8", "average precision"),
+            (b"0.8,0.1,0.1", b"0.9,0.1,0.1", "invalid probabilities"),
+            (b"0.8,0.1,0.1", b"NaN,0.1,0.1", "invalid probabilities"),
+            (b"0.8,0.1,0.1", b"0.1,0.1,0.8", "average precision"),
         ]:
             raw = RAW.replace(source, replacement)
             model = dict(MODEL, predictions_sha256=sha256(raw).hexdigest())
@@ -122,5 +121,4 @@ class TestStudyAuc(unittest.TestCase):
             self.assertTrue(deer.eligible_classes.between(2, len(pooled)).all())
             self.assertAlmostEqual(overall.loc[key, "pooled_macro_auc"], pooled.auc_ovr.mean(), places=10)
             self.assertAlmostEqual(overall.loc[key, "mean_deer_macro_auc"], deer.macro_auc.mean(), places=10)
-        if (root / "oof").exists():
-            roc_auc.verify(root)
+        roc_auc.verify(root)

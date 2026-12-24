@@ -11,7 +11,7 @@ from scripts import build_release
 
 @unittest.skipUnless(shutil.which("git"), "Packaging requires Git")
 class TestRelease(unittest.TestCase):
-    def test_archive_keeps_only_tracked_files_and_explicit_additions(self):
+    def test_archive_requires_committed_predictions_and_excludes_local_files(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
 
@@ -35,19 +35,24 @@ class TestRelease(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Missing models/oof"):
                 build_release.build(root)
             (root / "personal.csv").write_text("local work")
-            extra = root / "models/oof/test/predictions_oof.csv.gz"
-            extra.parent.mkdir(parents=True)
-            extra.write_bytes(b"test")
-            (extra.parent / "cache.joblib").write_bytes(b"cache")
+            prediction = root / "models/oof/test/predictions_oof.parquet"
+            prediction.parent.mkdir(parents=True)
+            prediction.write_bytes(b"test")
+            (prediction.parent / "cache.joblib").write_bytes(b"cache")
             prefix = "Deer-Studio-2.4.0"
             target = root / "test.zip"
-            build_release.archive(root, target, prefix, [extra])
+            with self.assertRaisesRegex(ValueError, "Missing committed release file"):
+                build_release.archive(root, target, prefix, [prediction])
+            git("add", "models/oof/test/predictions_oof.parquet")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false",
+                "commit", "-m", "verified predictions")
+            build_release.archive(root, target, prefix, [prediction])
             with ZipFile(target) as z:
                 self.assertIsNone(z.testzip())
-                self.assertEqual(z.read(f"{prefix}/models/oof/test/predictions_oof.csv.gz"), extra.read_bytes())
+                self.assertEqual(z.read(f"{prefix}/models/oof/test/predictions_oof.parquet"), prediction.read_bytes())
                 self.assertEqual({i.filename for i in z.infolist() if not i.is_dir()}, {
                     f"{prefix}/README.md", f"{prefix}/.zenodo.json",
-                    f"{prefix}/models/oof/test/predictions_oof.csv.gz",
+                    f"{prefix}/models/oof/test/predictions_oof.parquet",
                 })
             (root / "old.zip").write_bytes(b"unused")
             git("add", "old.zip")

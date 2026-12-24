@@ -71,7 +71,7 @@ Six classes pool Running and Trotting as **Fast locomotion**. Use seven if you n
 
 ### Verify the scores
 
-Start with the [reproducibility guide](REPRODUCIBILITY.md) for the file checks, expected results, [ROC AUC tables](models/roc_auc/overall.csv) and original model search.
+Start with the [reproducibility guide](REPRODUCIBILITY.md) for the file checks, expected results, [ROC AUC tables](models/roc_auc/overall.csv) and original model search. The [out-of-fold predictions](models/oof/) contain all class probabilities for 2,062,700 windows across 20 candidates. [Read a Parquet table](REPRODUCIBILITY.md#read-one-candidate) or run `python scripts/roc_auc.py` in the Studio environment to reproduce the scores.
 
 Run `python scripts/verify_results.py` from the project root with standard Python. It reconstructs counts, time budgets and scores from **300 held-out timelines** and checks all 140 animal folds against the summary tables. No training or GPU is needed. [Reproducing the evidence](docs/full-cv.md#reproduce-the-evidence) separates these checks from raw input verification and the original nested search.
 
