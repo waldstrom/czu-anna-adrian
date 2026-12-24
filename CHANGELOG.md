@@ -6,6 +6,7 @@ These milestones follow the versions recorded in the source. Several releases sh
 
 ## 2.4.0 · 22 December 2026
 
+- The [versioned study archive](REPRODUCIBILITY.md) includes the 16 original study inputs, the software citation and the ROC AUC tables for 20 candidates. Historical datasets are excluded.
 - Deer Studio is the only application. The local server exposes its own workspace, recording tools, model runs and diagnostics. The [original nested search](reproduction/README.md) runs separately from the command line. Its pinned environment, scientific source and archive checks let researchers repeat the study from the ZIP. The former experiment interface and standalone random-split pipelines are retired.
 - Use `launch_deer_studio.bat` or `bash launch_deer_studio.sh`. The launchers support CPU setup checks, optional CUDA verification and a browser-free startup. Python module users can run `python -m deer_studio --open`. [Platform notes](docs/install.md)
 - A column example on the start screen, keyboard and pointer tooltips, section guides and page-level help explain imports, model settings, animal holdouts and downloads. **Paper Example** includes offline citation and license downloads.

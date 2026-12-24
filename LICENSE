@@ -12,7 +12,7 @@ software, documentation, four bundled model packages and bundled datasets.
 These items and their modified versions are the "Materials".
 
 The bundled datasets include the recordings, annotations, event workbook,
-metadata and historical archives in example_data/ and the study tables,
+and metadata in example_data/ and the study tables,
 predictions and other machine-readable results in models/. The same terms
 apply to extracts and to datasets used independently of Deer Studio.
 

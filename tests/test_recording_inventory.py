@@ -1,9 +1,29 @@
 """Verify the recording inventory from the original files and published study."""
+import json
 from pathlib import Path
 
 import pytest
 
-from scripts.build_recording_inventory import INVENTORY, ROOT, build, inspect_recording, read
+from scripts.build_recording_inventory import (
+    CODEBOOK, INVENTORY, ROOT, build, inspect_recording, read, verify_manifest,
+)
+
+
+def test_manifest_only_contains_study_sources(tmp_path):
+    originals = read(ROOT / "models/provenance.json")["source_hashes"]
+    recordings = verify_manifest(ROOT, originals)
+    assert len(recordings) == 15
+    manifest = CODEBOOK.parent / "archive.json"
+    archive = read(ROOT / manifest)
+    assert len(archive) == 16
+    (tmp_path / manifest.parent).mkdir()
+    (tmp_path / manifest).write_text(json.dumps({**archive, "extra.zip": "0" * 64}), encoding="utf-8")
+    with pytest.raises(ValueError, match="archive.json"):
+        verify_manifest(tmp_path, originals)
+    (tmp_path / manifest).write_text(json.dumps(archive), encoding="utf-8")
+    (tmp_path / CODEBOOK).write_bytes(b"corrupted workbook")
+    with pytest.raises(ValueError, match="SHA-256"):
+        verify_manifest(tmp_path, originals)
 
 
 def test_all_originals_match_study_and_archive():

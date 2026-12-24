@@ -69,7 +69,7 @@ def test_modified_or_unknown_study_data_is_never_published(client, tmp_path, mon
                      client.post(SOURCES, params={"sample": True})]:
         assert response.status_code == 409 and "Checksum mismatch" in response.text
     (path.parent / "123_DT1.txt").write_bytes(b"unlisted")
-    for name in ("123_DT1.txt", "168_DT2.txt", "merge_train_data_ID.zip", "README.md", "model.ubj"):
+    for name in ("123_DT1.txt", "168_DT2.txt", "unlisted.zip", "README.md", "model.ubj"):
         assert client.get(STUDY + name).status_code == 404
     for stem in ("123_DT1", "168_DT2", "032_DT1_3.txt", "../032_DT1_3", "archive"):
         assert client.post(SOURCES, params={"study_id": stem}).status_code in (404, 422)
@@ -82,6 +82,16 @@ def test_named_study_import_is_always_a_complete_local_source(client):
         assert response.status_code == 422
     assert client.post(SOURCES, params={"study_id": "032_DT1_3"}, content=b"external").status_code == 422
     assert client.get("/api/field/history").json()["sources"] == []
+
+
+@pytest.mark.parametrize("name", ["overall.csv", "classes.csv", "animals.csv"])
+def test_roc_auc_exports_are_distinct_from_classification_tables(client, name):
+    alias = "roc_auc_" + name
+    response = client.get(STUDY + alias)
+    assert response.status_code == 200
+    assert response.content == (field_api.MODELS / "roc_auc" / name).read_bytes()
+    assert alias in response.headers["content-disposition"]
+    assert client.get(STUDY + "roc_auc_evaluation.json").status_code == 404
 
 
 @pytest.mark.parametrize("name", ["CITATION.cff", "LICENSE"])

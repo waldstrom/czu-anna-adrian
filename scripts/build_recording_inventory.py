@@ -10,6 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path("example_data/revision-dataset")
 INVENTORY = DATA.parent / "recordings.json"
+CODEBOOK = DATA.parent / "explanation_revision_data.xlsx"
 
 
 def read(path):
@@ -63,23 +64,19 @@ def inspect_recording(path, expected_hash, session):
 
 
 def verify_manifest(root, originals):
-    """The two early ZIPs and CSV are preserved separately from the FULL inputs."""
-    base = root / DATA.parent
-    archive = read(base / "archive.json")
-    full = {("revision-dataset/" if v["name"].endswith(".txt") else "") + v["name"]: v["sha256"]
-            for v in originals}
-    legacy = {"red_deer_examples.zip", "merge_train_data_ID.zip", "animal_recording_metadata.csv"}
-    if set(archive) != set(full) | legacy or any(archive.get(k) != value for k, value in full.items()):
-        raise ValueError("archive.json disagrees with the study sources or legacy file inventory")
-    for name, expected in archive.items():
-        if name.endswith(".txt"):
-            continue  # Checked while counting the original samples.
-        digest = hashlib.sha256()
-        with (base / name).open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != expected:
-            raise ValueError(f"{name} SHA-256 mismatch")
+    """Match the archive exactly to the 15 FULL recordings and their codebook."""
+    archive = read(root / DATA.parent / "archive.json")
+    sources = {item["name"]: item["sha256"] for item in originals}
+    recordings = {name: sha for name, sha in sources.items() if name.endswith(".txt")}
+    if len(originals) != 16 or len(recordings) != 15 or CODEBOOK.name not in sources:
+        raise ValueError("Expected 15 distinct study recordings and the event codebook")
+    expected = {f"{DATA.name}/{name}": sha for name, sha in recordings.items()}
+    expected[CODEBOOK.name] = sources[CODEBOOK.name]
+    if archive != expected:
+        raise ValueError("archive.json disagrees with the study sources")
+    if hashlib.sha256((root / CODEBOOK).read_bytes()).hexdigest() != sources[CODEBOOK.name]:
+        raise ValueError(f"{CODEBOOK.name} SHA-256 mismatch")
+    return recordings  # Checked while counting the original samples.
 
 
 def verify_preparation(root=ROOT):
@@ -88,8 +85,7 @@ def verify_preparation(root=ROOT):
 
     study = read(root / "models/evaluation.json")
     with tempfile.TemporaryDirectory(prefix="deer-verify-") as temp:
-        result = import_revision_dataset(root / DATA, Path(temp) / "assembled.csv",
-                                         root / DATA.parent / "explanation_revision_data.xlsx")
+        result = import_revision_dataset(root / DATA, Path(temp) / "assembled.csv", root / CODEBOOK)
         actual = result["audit"]["source"]["sha256"]
         if actual != study["input_sha256"]:
             raise ValueError(f"Prepared CSV SHA-256 {actual} differs from the FULL run")
@@ -100,8 +96,7 @@ def build(root=ROOT):
     study = read(root / "models/evaluation.json")
     series = read(root / "models/paper_series.json")
     originals = read(root / "models/provenance.json")["source_hashes"]
-    verify_manifest(root, originals)
-    hashes = {item["name"]: item["sha256"] for item in originals if item["name"].endswith(".txt")}
+    hashes = verify_manifest(root, originals)
     sessions = {s["id"] + ".txt": s for s in series["sessions"]}
     if (series["run_id"] != study["run_id"] or len(sessions) != len(series["sessions"])
             or len(sessions) != study["sessions"] or sessions.keys() != hashes.keys()):

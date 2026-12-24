@@ -23,6 +23,10 @@ These fits use all 103,135 eligible one-second windows from seven study animals.
 ![Held-out performance of six-class Motion](overview.png)
 
 
+## Held-out probabilities and ROC AUC
+
+The [candidate](roc_auc/overall.csv), [behaviour](roc_auc/classes.csv) and [animal](roc_auc/animals.csv) tables use the original outer folds. Join them to the other study files on `model_id` (called `id` in `overall.csv`). The [reproducibility guide](../REPRODUCIBILITY.md#roc-auc) explains which inputs are needed to verify probability ranks.
+
 ## Check the predictors and results
 
 The [Motion dictionary](../docs/continuous-context-feature-definitions.csv) and [Relative posture dictionary](../docs/posture-feature-definitions.csv) list the exact predictors in model order for the six- and seven-class versions. The two other dictionaries describe the [raw motion](../docs/raw-motion-feature-definitions.csv) and [104-feature context](../docs/multitemporal-feature-definitions.csv) experiments. Those variants are separate from the four fitted packages.
