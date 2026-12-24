@@ -19,6 +19,7 @@ class TestRelease(unittest.TestCase):
                 subprocess.run(["git", *args], check=True, cwd=root, capture_output=True)
 
             git("init")
+            git("config", "core.autocrlf", "true")
             for name in (".gitignore", ".gitattributes"):
                 source = build_release.ROOT / name
                 if not source.exists():
@@ -42,6 +43,8 @@ class TestRelease(unittest.TestCase):
             target = root / "test.zip"
             build_release.archive(root, target, prefix, [extra])
             with ZipFile(target) as z:
+                self.assertIsNone(z.testzip())
+                self.assertEqual(z.read(f"{prefix}/models/oof/test/predictions_oof.csv.gz"), extra.read_bytes())
                 self.assertEqual({i.filename for i in z.infolist() if not i.is_dir()}, {
                     f"{prefix}/README.md", f"{prefix}/.zenodo.json",
                     f"{prefix}/models/oof/test/predictions_oof.csv.gz",

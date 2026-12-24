@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def archive(root, target, prefix, extra):
     """Only add explicitly verified probability files to the committed tree."""
-    subprocess.run(["git", "archive", "--format=zip", f"--prefix={prefix}/",
+    subprocess.run(["git", "-c", "core.autocrlf=false", "archive", "--format=zip", f"--prefix={prefix}/",
                     f"--output={target}", "HEAD"], cwd=root, check=True)
     with ZipFile(target, "a") as bundle:
         names = set(bundle.namelist())
@@ -22,10 +22,14 @@ def archive(root, target, prefix, extra):
             name = f"{prefix}/{path.relative_to(root).as_posix()}"
             if name not in names:
                 bundle.write(path, name)
-        if any(name.endswith(".zip") for name in names):
+    # Reopen the finished ZIP so validation uses the stored directory and paths,
+    # including the forward slashes written for files added on Windows.
+    with ZipFile(target) as finished:
+        if any(name.lower().endswith(".zip") for name in finished.namelist()):
             raise ValueError("Unexpected nested ZIP in the committed tree")
-        if bundle.testzip() is not None:
-            raise ValueError("ZIP integrity check failed")
+        bad_member = finished.testzip()
+        if bad_member is not None:
+            raise ValueError(f"ZIP integrity check failed for {bad_member}")
 
 
 def build(root, allow_missing_oof=False):
