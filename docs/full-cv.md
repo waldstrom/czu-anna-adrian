@@ -22,6 +22,12 @@ Each score below uses predictions made while the corresponding deer was held out
 
 See [all 20 candidates](../models/overall.csv), [per-animal results](../models/animals.csv) and [matched comparisons](../models/comparisons.csv). In the comparisons file, `accuracy` and `pooled_macro_f1` are pooled, and `animal_macro_f1` is the equal-animal mean.
 
+### ROC AUC on unseen deer
+
+Six-class Motion achieved **0.941880** pooled macro ROC AUC and **0.953945** mean per-deer macro ROC AUC. Pooling compares scores across deer. The second measure compares scores within each deer and then gives each deer equal weight. Both use one-versus-rest probabilities. A behaviour must have both positive and negative examples in the group being evaluated.
+
+[All 20 candidates](../models/roc_auc/overall.csv) · [130 pooled behaviour scores](../models/roc_auc/classes.csv) · [140 held-out deer scores](../models/roc_auc/animals.csv) · [Recompute from probabilities](../REPRODUCIBILITY.md#roc-auc)
+
 ## What the scores mean in the field
 
 For six-class Motion, precision answers “When the model called this behaviour, how often was it right?” Recall answers “How many of the observed examples did it detect?” Average precision (AP) summarises the one-versus-rest precision–recall curve over the full set of held-out scores.
@@ -169,10 +175,10 @@ This checks agreement among the released results. It does not inspect the raw in
 
 ### Check the data without training a model
 
-The project includes [all 15 original TXT recordings, grouped here by animal](../example_data/README.md#find-a-deer), the event-code workbook and the [original SHA-256 hashes](../models/provenance.json). The two historical ZIPs and the earlier metadata CSV have separate checksums. Keep them outside the FULL input.
+The project includes [all 15 original TXT recordings, grouped here by animal](../example_data/README.md#find-a-deer), the event-code workbook and the [original SHA-256 hashes](../models/provenance.json).
 
 1. Open **Paper Example → Study files** to inspect the sources. Download the inventory, check the raw files or prepare entire animals locally. **Training** performs a fixed-setting fit. The original nested search used an independent research scheduler.
-2. From the root of the extracted project, run `python scripts/build_recording_inventory.py --check`. This uses only the Python standard library. It checks the 19 originals and matches recording clocks, biological IDs, sample counts and held-out windows to the published results.
+2. From the root of the extracted project, run `python scripts/build_recording_inventory.py --check`. This uses only the Python standard library. It checks the 16 inputs and matches recording clocks, biological IDs, sample counts and held-out windows to the published results.
 3. To verify the assembled input, start Deer Studio once to install its dependencies. Use the corresponding Python executable below from the project root. This step assembles a temporary table from the 15 TXT files and the workbook. It leaves the recordings and saved analyses unchanged.
 
 | System | Command for a CPU installation |
@@ -199,9 +205,10 @@ OUT="$RUN_DIR/replicated-models"
 "$PY" -m scripts.build_study "$RUN_DIR" --output "$OUT"
 "$PY" -m scripts.build_paper_series "$RUN_DIR" --output "$OUT"
 "$PY" scripts/verify_results.py --models "$OUT"
+"$PY" scripts/roc_auc.py --models "$OUT" --import-cv "$RUN_DIR/outputs/cv"
 "$PY" -m scripts.check_sampling "$RUN_DIR" example_data/revision-dataset --output "$OUT/sampling.csv"
 "$PY" -m scripts.build_sensor_shap --models "$OUT"
 "$PY" -m scripts.build_study_figures --models "$OUT"
 ```
 
-Compare `overall.csv`, `animals.csv`, `classes.csv` and `paper_series.csv` with the [published files](../models/). Verify 20 model configurations, seven outer animal folds per model, 103,135 test seconds per model and 300 recording summaries. The publisher checks file hashes, split separation, trial counts, confusion matrices and average precision against the saved predictions. It also checks native XGBoost probabilities against the trusted refits. Timestamps and run identifiers vary across repetitions.
+The ROC AUC step checks the new run against its own summaries and saves compressed probabilities under `$OUT/oof/`. Compare the three files in `$OUT/roc_auc/` with the [original ROC AUC tables](../models/roc_auc/). Compare `overall.csv`, `animals.csv`, `classes.csv` and `paper_series.csv` with the [published files](../models/). Verify 20 model configurations, seven outer animal folds per model, 103,135 test seconds per model and 300 recording summaries. The publisher checks file hashes, split separation, trial counts, confusion matrices and average precision against the saved predictions. It also checks native XGBoost probabilities against the trusted refits. Timestamps and run identifiers vary across repetitions.

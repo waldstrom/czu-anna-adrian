@@ -2,7 +2,7 @@
 
 Turn collar recordings into a second-by-second record of red deer behaviour. Apply one of four XGBoost models, train a model with your own observations, or check how well a model transfers to animals it has never seen. Deer Studio runs in your browser on your computer. Your recordings, fits and exports stay local.
 
-[Install](docs/install.md) · [Check your data](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Study results](docs/full-cv.md) · [Repeat the model search](reproduction/README.md) · [Documentation](docs/README.md) · [Version timeline](#version-timeline) · [Citation](#citation) · [License](#license)
+[Install](docs/install.md) · [Check your data](docs/recordings.md) · [Train and predict](docs/field-engine.md) · [Study results](docs/full-cv.md) · [Reproduce the study](REPRODUCIBILITY.md) · [Documentation](docs/README.md) · [Version timeline](#version-timeline) · [Citation](#citation) · [License](#license)
 
 ## Start here
 
@@ -71,6 +71,8 @@ Six classes pool Running and Trotting as **Fast locomotion**. Use seven if you n
 
 ### Verify the scores
 
+Start with the [reproducibility guide](REPRODUCIBILITY.md) for the file checks, expected results, [ROC AUC tables](models/roc_auc/overall.csv) and original model search. The [out-of-fold predictions](models/oof/) contain all class probabilities for 2,062,700 windows across 20 candidates. [Read a Parquet table](REPRODUCIBILITY.md#read-one-candidate) or run `python scripts/roc_auc.py` in the Studio environment to reproduce the scores.
+
 Run `python scripts/verify_results.py` from the project root with standard Python. It reconstructs counts, time budgets and scores from **300 held-out timelines** and checks all 140 animal folds against the summary tables. No training or GPU is needed. [Reproducing the evidence](docs/full-cv.md#reproduce-the-evidence) separates these checks from raw input verification and the original nested search.
 
 ### Repeat the study from the ZIP
@@ -106,7 +108,9 @@ Anna Pilská<sup>1*</sup>, Miloš Ježek<sup>1</sup>, Astrid Olejarz<sup>1</sup>
 
 \* Corresponding author. Manuscript in preparation (2026).
 
-[CITATION.cff](CITATION.cff) contains the preferred study citation and separate software metadata. Report the software version, model, class definition, preprocessing and validation settings with your results.
+**Software** · Pilská, A. & Meyer, A. F. (2026). *Deer Studio – Software, data and models for classifying red deer behaviour from multisensor biologging* (v2.4.0). Zenodo. [10.5281/zenodo.25597833](https://doi.org/10.5281/zenodo.25597833).
+
+[CITATION.cff](CITATION.cff) credits the two software creators and lists the nine-author manuscript as a separate reference. Report the software version, model, class definition, preprocessing and validation settings with your results.
 
 ## License
 

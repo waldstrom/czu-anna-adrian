@@ -21,11 +21,13 @@ def test_version_and_citation():
     assert f"version: {__version__}" in text
     assert f"v{__version__}" in readme
     assert __version__ in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    names = re.findall(r"family-names: (.*)\n\s+given-names: (.*)", text.split("preferred-citation:")[1])
+    names = re.findall(r"family-names: (.*)\n\s+given-names: (.*)", text.split("references:")[1])
     assert len(names) == 9
     for source in (readme, paper, archive["description"]):
         positions = [source.index(f"{first} {last}") for last, first in names]
         assert positions == sorted(positions)
+    doi = re.search(r"^doi: (.+)$", text, re.M)[1]
+    assert doi in readme and doi in paper and doi in archive["notes"]
     assert "license-url:" in text and (ROOT / "LICENSE").is_file()
 
 
@@ -45,7 +47,7 @@ def test_feature_dictionaries(family, filename, width):
 
 
 def test_document_links():
-    documents = [ROOT / "README.md", ROOT / "CHANGELOG.md"]
+    documents = [ROOT / "README.md", ROOT / "CHANGELOG.md", ROOT / "REPRODUCIBILITY.md"]
     for folder in ("docs", "models", "example_data", "reproduction"):
         documents.extend((ROOT / folder).glob("*.md"))
     for doc in documents:

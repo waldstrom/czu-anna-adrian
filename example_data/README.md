@@ -1,8 +1,8 @@
-# Study recordings and examples
+# Study recordings and event codes
 
 The [15 original DDMT exports](revision-dataset/) and [event codebook](explanation_revision_data.xlsx) are the complete source data for the paper’s FULL cross-validation run. The files are included in both the Git repository and its ZIP download. You can inspect the results, verify the inputs and prepare the recordings in a single download.
 
-The [Deer Studio Scientific Use License 1.0](../LICENSE) allows free, unlimited scientific use of these recordings, annotations, event codes, metadata and historical datasets, including use outside Deer Studio. Commercial use, including commercial SaaS and training commercial models, is reserved to Adrian F. Meyer and Anna Pilská. Anyone else needs written permission from both.
+The [Deer Studio Scientific Use License 1.0](../LICENSE) allows free, unlimited scientific use of these recordings, annotations, event codes and metadata, including use outside Deer Studio. Commercial use, including commercial SaaS and training commercial models, is reserved to Adrian F. Meyer and Anna Pilská. Anyone else needs written permission from both.
 
 When sharing a dataset or an extract, include the license and notices, document changes and dates, and provide the data in editable, machine-readable form with the metadata needed to interpret them. Please [cite the study](../CITATION.cff).
 
@@ -42,7 +42,7 @@ The original clock averages 10.388 Hz across within-file intervals. Keep measure
 
 ## Verify the source data
 
-The [checksum manifest](archive.json) covers all 19 original files. From the project root the following check uses Python's standard library. It compares the raw bytes with the recorded study hashes, checks logger and deer identifiers on each row, and reconciles the recording inventory with the [study results](../models/evaluation.json).
+The [checksum manifest](archive.json) covers all 16 study inputs, the 15 original TXT files and their event codebook. Run the following command from the project root using Python's standard library. It compares the raw bytes with the recorded study hashes, checks logger and deer identifiers on each row, and reconciles the recording inventory with the [study results](../models/evaluation.json).
 
 ```sh
 python scripts/build_recording_inventory.py --check
@@ -50,12 +50,6 @@ python scripts/build_recording_inventory.py --check
 
 For a stronger check, rebuild the exact analysis input in temporary storage using [the Studio environment](../docs/full-cv.md#reproduce-the-evidence). Both checks leave the originals unchanged. Keep local analysis files and edited data outside the source directory.
 
-## Earlier datasets kept for historical analyses
-
-| File | Purpose |
-|---|---|
-| [merge_train_data_ID.zip](merge_train_data_ID.zip) | Earlier identified training export. Use `merge_train_data_ID/XGB_all_logger.csv` once. Its 1,111,106 labelled rows already include the four component CSVs in the archive. |
-| [animal_recording_metadata.csv](animal_recording_metadata.csv) | Author-provided recording bounds, counts and enclosures for the earlier whole-second CSV. The continuous TXT exports have their own clocks and row counts. |
-| [red_deer_examples.zip](red_deer_examples.zip) | Original inference example containing `test_all_wo_other.csv`. |
-
-Keep these historical sources separate from the 15-file FULL analysis. Combining them would mix different preprocessing and time conventions and could duplicate observations.
+```sh
+python -m scripts.build_recording_inventory --check --assemble
+```

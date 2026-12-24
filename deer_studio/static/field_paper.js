@@ -294,6 +294,11 @@ function paper() {
    </section>
    ${state.series ? paperExplorer(m) : `<section class="panel">${state.paperError ? esc(state.paperError) + button("retry-study", "Retry") : "Loading held-out recording timelines…"}</section>`}
    <section class="panel">
+     <h2>ROC AUC on unseen deer</h2>
+     <p>These tables cover all 20 candidates. Pooled macro AUC averages one-versus-rest scores across behaviours. The per-deer measure averages seven animal scores, omitting behaviours without both positive and negative examples within each deer.</p>
+     <div class="downloads">${studyLink("roc_auc_overall.csv", "ROC AUC by model")}${studyLink("roc_auc_classes.csv", "ROC AUC by behaviour")}${studyLink("roc_auc_animals.csv", "ROC AUC by deer")}</div>
+   </section>
+   <section class="panel">
      <div class="row"><h2>Sampling sensitivity${fieldHelp("sampling", "Sampling sensitivity")}</h2>${studyLink("sampling.csv", "Sampling results")}</div>
      <p>The 15 recordings averaged 10.388 Hz. Retaining their measured times reproduced every held-out prediction for the four packaged variants. Forcing a 10 Hz grid changed 2.3–2.5% of decisions.</p>
      <small>FULL run · ${esc(study.run_id)} · four Tesla V100 GPUs</small>
@@ -310,6 +315,7 @@ function paper() {
      <h2>Cite this work${fieldHelp("citation", "citation and use")}</h2>
      <p><b>Machine-Learning Classification of Red Deer Behaviour Using Multisensor Biologging: An XGBoost Approach</b></p>
      <p>Anna Pilská, Miloš Ježek, Astrid Olejarz, Václav Silovský, Mark Holton, Rory Wilson, Luděk Bartoš, Jitka Bartošová and Adrian F. Meyer. Manuscript in preparation (2026).</p>
+     <p><b>Software</b> · Pilská, A. &amp; Meyer, A. F. (2026). Deer Studio 2.4.0. Zenodo. DOI 10.5281/zenodo.25597833.</p>
      <p>Scientific use of the software, models and bundled datasets is free and unlimited. Commercial use, including commercial SaaS, is reserved to Adrian F. Meyer and Anna Pilská. Anyone else needs written permission from both.</p>
      <div class="downloads">${studyLink("CITATION.cff", "Citation & affiliations")}${studyLink("LICENSE", "License terms")}</div>
    </section>`;

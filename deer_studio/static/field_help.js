@@ -245,9 +245,12 @@ const fieldHelp = (() => {
     run: "Run the current model for the selected interval and save a new result.",
   };
   const downloads = {
-    "CITATION.cff": "Save the full paper citation with author affiliations and the Deer Studio software version.",
+    "CITATION.cff": "Save the software citation, DOI and separate manuscript reference with all author affiliations.",
     "LICENSE": "Read the terms for the software, models and bundled datasets. When sharing recordings, include this license and the metadata needed to interpret the data.",
     "paper_example.csv": "Save DT1 predictions from the model that excluded this animal from training.",
+    "roc_auc_overall.csv": "Compare pooled and mean per-deer macro ROC AUC across 20 candidates.",
+    "roc_auc_classes.csv": "One-versus-rest ROC AUC for each behaviour, pooled across held-out deer.",
+    "roc_auc_animals.csv": "Inspect macro ROC AUC, scored seconds and the number of eligible behaviours for each deer.",
     "overall.csv": "Pooled and animal-level performance summaries across study candidates.",
     "animals.csv": "Scores broken down by held-out deer. Use this to inspect variation between animals.",
     "classes.csv": "Behaviour-specific support, precision, recall and F1.",

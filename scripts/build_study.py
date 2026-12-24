@@ -12,6 +12,7 @@ import pandas as pd
 from sklearn.metrics import confusion_matrix, precision_recall_curve
 
 from deer_studio.study_models import MODEL_IDS, ROOT, _load
+from scripts.roc_auc import write_summaries
 
 
 def read(path):
@@ -158,7 +159,7 @@ def summarize(folder, row, plan, submission):
              "classes": classes, "confusion": matrix.tolist(), "animals": individuals,
              "importance": [i for i in imp if i["scope"] == "feature"],
              "predictions_sha256": hashes["predictions_oof.csv"]}
-    return model, imp, pd.read_csv(folder / "timings.csv").assign(id=folder.name)
+    return model, imp, pd.read_csv(folder / "timings.csv").assign(id=folder.name), results
 
 
 def paper_example(cv, dest):
@@ -196,10 +197,11 @@ def build(run, dest):
     dest.mkdir(parents=True, exist_ok=True)
     cv = run / "outputs/cv"
     models, importance_rows, timings = [], [], []
+    summaries = {}
     for row in paper.itertuples():
         folder = cv / row.stage_id
         print("Verifying", row.stage_id, flush=True)
-        model, imp, timing = summarize(folder, row, plan, submission)
+        model, imp, timing, summaries[row.stage_id] = summarize(folder, row, plan, submission)
         if model["packaged"]:
             package(folder, dest / folder.name, row.input_sha256)
         models.append(model)
@@ -232,6 +234,7 @@ def build(run, dest):
                           for r, p in c["pr"])
     for filename, rows in [("overall", overview), ("classes", classes), ("pr", curves), ("animals", animals)]:
         pd.DataFrame(rows).to_csv(dest / f"{filename}.csv", index=False)
+    write_summaries(dest / "roc_auc", {m["id"]: summaries[m["id"]] for m in models})
     paper_example(cv, dest)
     return evidence
 

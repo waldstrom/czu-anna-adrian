@@ -21,8 +21,13 @@ experiments/
 experiments_cv/
 
 # Tests and build output
+/dist/
+/Deer-Studio-*.zip
+/Deer-Studio-*.tar.gz
 .pytest_cache/
 __pycache__/
 *.py[cod]
 .coverage
 .DS_Store
+/apollo-input/
+/reproduced-auc/

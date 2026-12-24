@@ -109,10 +109,10 @@ def _find(root, key):
     return root / key
 
 
-def _send(root, name, allowed):
+def _send(root, name, allowed, *, download_as=None):
     if name not in allowed or not (root / name).is_file() or (root / name).is_symlink():
         raise HTTPException(404, "Unknown file or incomplete analysis.")
-    return FileResponse(root / name, filename=name)
+    return FileResponse(root / name, filename=download_as or name)
 
 
 def _batch_zip(stream, jobs, batch, kind):
@@ -371,6 +371,9 @@ def router(desktop):
             return FileResponse(path, filename=path.name)
         if name in {"CITATION.cff", "LICENSE"}:
             return _send(PROJECT, name, {"CITATION.cff", "LICENSE"})
+        if name.startswith("roc_auc_"):
+            return _send(MODELS / "roc_auc", name.removeprefix("roc_auc_"),
+                         {"overall.csv", "classes.csv", "animals.csv"}, download_as=name)
         if name in EXAMPLE_FILES:
             return _send(EXAMPLES, name, EXAMPLE_FILES)
         return _send(MODELS, name, STUDY_FILES)

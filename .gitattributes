@@ -5,9 +5,13 @@
 *.ubj binary
 # Preserve raw input bytes, including DDMT line endings and the study hashes.
 example_data/revision-dataset/*.txt -text -diff
-example_data/animal_recording_metadata.csv -text
 example_data/*.xlsx binary
-example_data/*.zip binary
+models/oof/*/*.parquet binary
+models/oof/*/probability_columns.json text eol=lf
+# Git-only files stay out of the versioned distribution.
+/.github export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
 # Preserve the paper's Python source checksums on Windows checkouts too.
 reproduction/validation_studio/*.py text eol=lf
 reproduction/requirements-apollo.txt text eol=lf
